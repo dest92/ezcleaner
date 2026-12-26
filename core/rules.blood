@@ -12,8 +12,25 @@ pub const CATEGORIES: [Category; 6] = [.Temp, .Browser, .App, .Shader, .Thumbnai
 @derive(Copy, Eq, Show)
 pub enum Base { Local, Roaming }
 
+/// A program that owns a cache. While it runs, its cache is left alone.
+@derive(Copy, Eq, Show)
+pub enum App { Chrome, Edge, Discord, Nuget, Dotnet, MsBuild, VisualStudio }
+
+/// The image name of the program's process.
+pub fn App.exe(a: App) -> str {
+    match a {
+        .Chrome => "chrome.exe",
+        .Edge => "msedge.exe",
+        .Discord => "discord.exe",
+        .Nuget => "nuget.exe",
+        .Dotnet => "dotnet.exe",
+        .MsBuild => "msbuild.exe",
+        .VisualStudio => "devenv.exe",
+    }
+}
+
 /// One exact allowlisted directory: a known folder plus literal components.
-pub struct Root { pub base: Base, pub parts: Vec<str> }
+pub struct Root { pub base: Base, pub parts: Vec<str>, pub owners: Vec<App> = [] }
 
 /// The developer cache is offered but not selected.
 pub fn Category.on_by_default(c: Category) -> bool {
@@ -36,13 +53,33 @@ pub fn Category.roots(c: Category) -> Vec<Root> {
     match c {
         .Temp => [Root { base: .Local, parts: ["Temp"] }],
         .Browser => [
-            Root { base: .Local, parts: ["Google", "Chrome", "User Data", "Default", "Cache", "Cache_Data"] },
-            Root { base: .Local, parts: ["Microsoft", "Edge", "User Data", "Default", "Cache", "Cache_Data"] },
+            Root { base: .Local, parts: ["Google", "Chrome", "User Data", "Default", "Cache", "Cache_Data"],
+                owners: [.Chrome] },
+            Root { base: .Local, parts: ["Microsoft", "Edge", "User Data", "Default", "Cache", "Cache_Data"],
+                owners: [.Edge] },
         ],
-        .App => [Root { base: .Roaming, parts: ["Discord", "GPUCache"] }],
+        .App => [Root { base: .Roaming, parts: ["Discord", "GPUCache"], owners: [.Discord] }],
         .Shader => [Root { base: .Local, parts: ["D3DSCache"] }],
         .Thumbnails => [Root { base: .Local, parts: ["Microsoft", "Windows", "Explorer"] }],
-        .Nuget => [Root { base: .Local, parts: ["NuGet", "v3-cache"] }],
+        .Nuget => [Root { base: .Local, parts: ["NuGet", "v3-cache"],
+            owners: [.Nuget, .Dotnet, .MsBuild, .VisualStudio] }],
+    }
+}
+
+/// True when games and apps rebuild the cache the next time they start.
+pub fn Category.slower_first_launch(c: Category) -> bool {
+    match c {
+        .Shader => true,
+        .Temp | .Browser | .App | .Thumbnails | .Nuget => false,
+    }
+}
+
+/// True when the totals are only an estimate: files in use are not detected, so cleanup
+/// may find less than this.
+pub fn Category.estimate(c: Category) -> bool {
+    match c {
+        .Temp => true,
+        .Browser | .App | .Shader | .Thumbnails | .Nuget => false,
     }
 }
 

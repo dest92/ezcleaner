@@ -65,6 +65,17 @@ test "only the developer cache is unchecked and only Temp needs a week" {
     for c in CATEGORIES { assert (c.kind() is .Temp) == (c is .Temp) }
 }
 
+test "owners, the slow cache and the estimate" {
+    for c in CATEGORIES {
+        assert c.slower_first_launch() == (c is .Shader)
+        assert c.estimate() == (c is .Temp)
+        for root in c.roots() {
+            let owned = c is .Browser || c is .App || c is .Nuget
+            assert root.owners.is_empty() == !owned
+        }
+    }
+}
+
 test "totals saturate and disqualify" {
     let t = Total {}
     t.count(std.u64.MAX)
