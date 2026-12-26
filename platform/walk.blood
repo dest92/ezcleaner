@@ -2,48 +2,63 @@
 /// report each entry left alone.
 namespace platform
 
-/// A directory still to be entered, with its own age.
-priv struct Sub { name: str, age: core.Age }
+/// A directory still to be entered: its own age, what was listed and the place it is in.
+priv struct Sub { name: str, age: core.Age, seen: Seen, up: u64 }
 
 /// An open directory and the directories in it still to be entered. One per level, so the
 /// walk holds as many handles as it is deep.
 priv struct Frame { dir: Dir, subs: Vec<Sub> }
 
 /// The first level of a root: each entry here is a group in a grouped category.
-priv fn scan_entries(mut walk: Walk, guards: Guards, root: Dir, entries: [Entry],
+priv fn scan_entries(mut walk: Walk, guards: Guards, root: Dir, base: u64, entries: [Entry],
     mut total: core.Total, mut skips: Vec<Skip>, watch: Progress -> bool) needs { Disk } {
     let names = lower_names(entries)
-    let grouped = walk.seen.category.grouped()
     for e in entries {
         if walk.stopped { return }
-        let child = "${root.path}\\${e.name}"
-        let veto: Option<core.Reason> = if twin(names, e.name) {
-            .Some(.Unsafe)
-        } else if restart_hits_entry(walk.seen.category, guards.pending.view_of(), child) {
-            .Some(.Pending)
-        } else {
-            .None
-        }
-        // The first-level folder's own times count for its group.
-        walk.tainted = .None
-        let group = core.Total.new()
-        if visit(mut walk, root, e, veto, mut group, mut skips) is .Descend {
-            let first = Sub { name: e.name.clone(), age: age_of(walk, e) }
-            walk_tree(mut walk, root, first, mut group, mut skips, watch)
-        }
-        // A group cut short may hide something recent, so it counts for nothing.
-        if grouped && walk.stopped { return }
-        if grouped {
-            if walk.tainted is .Some(why) {
-                group.disqualify(why)
-                skips.push(Skip { category: walk.seen.category, path: .Some(child.clone()), reason: why })
-            } else {
-                // Only now is the group known to count.
-                found(mut walk, group.files, group.bytes)
-            }
-        }
-        total.add(group)
+        scan_entry(mut walk, guards, root, base, names, e, mut total, mut skips, watch)
     }
+}
+
+/// One entry of the first level with everything below it. The run repeats this for a group.
+priv fn scan_entry(mut walk: Walk, guards: Guards, root: Dir, base: u64, names: Map<str, bool>, e: Entry,
+    mut total: core.Total, mut skips: Vec<Skip>, watch: Progress -> bool) needs { Disk } {
+    let grouped = walk.seen.category.grouped()
+    let from = walk.plan.items.len()
+    let places = walk.plan.places.len()
+    let child = "${root.path}\\${e.name}"
+    let veto: Option<core.Reason> = if twin(names, e.name) {
+        .Some(.Unsafe)
+    } else if restart_hits_entry(walk.seen.category, guards.pending.view_of(), child) {
+        .Some(.Pending)
+    } else {
+        .None
+    }
+    // The first-level folder's own times count for its group.
+    walk.tainted = .None
+    walk.place = base
+    let group = core.Total.new()
+    if visit(mut walk, root, e, veto, mut group, mut skips) is .Descend {
+        let first = sub_of(walk, e)
+        walk_tree(mut walk, root, first, mut group, mut skips, watch)
+    }
+    // A group cut short may hide something recent, so it counts for nothing and shows nothing.
+    if grouped && walk.stopped { return plan_cut(mut walk.plan, from, places) }
+    if grouped {
+        if walk.tainted is .Some(why) {
+            group.disqualify(why)
+            plan_cut(mut walk.plan, from, places)
+            skips.push(Skip { category: walk.seen.category, path: .Some(child.clone()), reason: why })
+        } else {
+            // Only now is the group known to count.
+            found(mut walk, group.files, group.bytes)
+            plan_unit(mut walk.plan, core.Root { base: .Local, parts: [] }, root.path, .Some(e.name.clone()), base, from, places)
+        }
+    }
+    total.add(group)
+}
+
+priv fn sub_of(walk: Walk, e: Entry) -> Sub {
+    Sub { name: e.name.clone(), age: age_of(walk, e), seen: seen_of(walk.plan, e), up: walk.place }
 }
 
 priv fn age_of(walk: Walk, e: Entry) -> core.Age { core.age(walk.now_s, e.created_s, e.modified_s, e.changed_s) }
@@ -80,7 +95,7 @@ priv fn enter(mut walk: Walk, parent: Dir, sub: Sub, mut frames: Vec<Frame>,
     }
     let path = "${parent.path}\\${sub.name}"
     // It was listed a moment ago, so a missing one changed under us.
-    let dir: Dir = try { Disk.open_dir(parent, sub.name)? } catch {
+    let dir: Dir = try { Disk.open_dir(parent, sub.name, sub.seen.id)? } catch {
         Fault.Missing => return refuse(mut walk, mut total, .Changed, path, mut skips),
         Fault.Refused { why } => return refuse(mut walk, mut total, why, path, mut skips),
     }
@@ -95,23 +110,25 @@ priv fn enter(mut walk: Walk, parent: Dir, sub: Sub, mut frames: Vec<Frame>,
             return refuse(mut walk, mut total, why, path, mut skips)
         }
     }
-    if entries.is_empty() { empty_dir(mut walk, path, sub.age, mut total, mut skips) }
+    if entries.is_empty() { empty_dir(mut walk, path, sub, mut total, mut skips) }
+    walk.place = if entries.is_empty() { sub.up } else { plan_place(mut walk.plan, sub.up, sub.name, sub.seen.id) }
     let names = lower_names(entries)
     let subs: Vec<Sub> = []
     for e in entries {
         let veto: Option<core.Reason> = if twin(names, e.name) { .Some(.Unsafe) } else { .None }
         if visit(mut walk, dir, e, veto, mut total, mut skips) is .Descend {
-            subs.push(Sub { name: e.name.clone(), age: age_of(walk, e) })
+            subs.push(sub_of(walk, e))
         }
     }
     frames.push(Frame { dir: move dir, subs: move subs })
 }
 
 /// An empty directory below a root is an item of its own, with the same age rule.
-priv fn empty_dir(mut walk: Walk, path: str, age: core.Age, mut total: core.Total,
+priv fn empty_dir(mut walk: Walk, path: str, sub: Sub, mut total: core.Total,
     mut skips: Vec<Skip>) {
-    if core.eligible(walk.seen.category.kind(), age) {
+    if core.eligible(walk.seen.category.kind(), sub.age) {
         total.count_dir()
+        offer(mut walk, sub.name, sub.up, sub.seen, true)
     } else if !walk.seen.category.grouped() {
         refuse(mut walk, mut total, .Clock, path, mut skips)
     }
@@ -186,5 +203,11 @@ priv fn count(mut walk: Walk, dir: Dir, e: Entry, mut total: core.Total, mut ski
         Fault.Refused { why } => return refuse(mut walk, mut total, why, path, mut skips),
     }
     total.count(e.bytes)
+    offer(mut walk, e.name, walk.place, seen_of(walk.plan, e), false)
     if !grouped { found(mut walk, 1, e.bytes) }
+}
+
+/// Adds a row. `plan_cut` takes it back when its group turns out to be disqualified.
+priv fn offer(mut walk: Walk, name: str, place: u64, seen: Seen, dir: bool) {
+    walk.plan.items.push(Item { name: name.clone(), place, seen, dir })
 }

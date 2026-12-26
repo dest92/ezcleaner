@@ -1,0 +1,61 @@
+/// The only place that can delete, and the lock on it.
+///
+/// While `RELEASED` is false, nothing is deleted or even opened for deletion unless it lies
+/// inside a folder that this very process created: see `yard`. A real folder never does.
+namespace platform
+
+/// The lock. Only the Orchestrator turns it, in a reviewed change of its own.
+priv const RELEASED: bool = false
+
+/// Opening for the run, the one call that deletes, and the folder for a yard.
+priv shareable extern service DeleteApi {
+    // In native/clean.c.
+    fn hold_at(parent: i64, @ptr name: [u16], units: u64, how: i32) -> i64 = "ez_hold_at";
+    fn dispose(handle: i64, class: u32, @ptr data: [u8], bytes: u32) -> i32 = "SetFileInformationByHandle";
+    fn make_dir(@ptr path: [u16], security: u64) -> i32 = "CreateDirectoryW";
+}
+
+/// Where deletion is allowed while the lock is on.
+pub service Fence {
+    /// True when one of these directories, held open now, is the yard.
+    fn holds(way: [FileId]) -> bool;
+}
+
+/// Nowhere. The one the app provides.
+pub layer Fence.Shut: Fence { fn holds(_way: [FileId]) -> bool { false } }
+
+/// Inside one yard.
+pub layer Fence.Around(yard: Yard): Fence {
+    fn holds(way: [FileId]) -> bool {
+        for id in way { if id == yard.id { return true } }
+        false
+    }
+}
+
+/// A folder that did not exist before `yard` made it, so all it holds was put there after.
+pub struct Yard { pub path: str, priv id: FileId }
+
+/// Creates `parent\yard`. Fails when it exists already.
+pub fn yard(parent: str) -> Yard needs { Kernel32, DeleteApi } fails { Fault } {
+    let up = open_followed(parent.replace("/", "\\"))?
+    defer close_handle(up)
+    let path = "${real_path(up)?}\\yard"
+    let wide = std.sys.utf8_to_utf16_nul("\\\\?\\${path}")
+    if DeleteApi.make_dir(wide.view_of(), 0) == 0 { fail fault(Kernel32.last_error()) }
+    let h = open_at(up, "yard", false)?
+    defer close_handle(h)
+    if !read_entries(h)?.is_empty() || real_path(h)? != path { fail Fault.Refused(.Changed) }
+    Yard { path, id: identity(h)? }
+}
+
+/// Asked before anything is opened for deletion, and again by `erase`.
+priv fn permitted(pins: Pins) -> bool needs { Fence } { RELEASED || Fence.holds(pins.ids.view_of()) }
+
+/// Deletes the object behind `h`, held below `pins`, when it closes. There is no other
+/// deletion: never by path, never a tree, never a second attempt.
+priv fn erase(h: i64, pins: Pins, facts: core.Facts) needs { DeleteApi, Kernel32, Fence } fails { Fault } {
+    if !permitted(pins) { fail Fault.Refused(.Denied) }
+    if !core.allow(facts) { fail Fault.Refused(.Changed) }
+    // FileDispositionInfo: one BOOLEAN.
+    if DeleteApi.dispose(h, 4, [1u8], 1) == 0 { fail fault(Kernel32.last_error()) }
+}

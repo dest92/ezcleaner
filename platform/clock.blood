@@ -10,7 +10,10 @@ priv const DRIFT_MS: i64 = 1_000
 
 /// UTC and the tick count, read together.
 @derive(Copy)
-priv struct Sample { tick_ms: u64, utc_ms: i64 }
+pub struct Sample { priv tick_ms: u64, priv utc_ms: i64 }
+
+/// The UTC of a sample in whole seconds, the "now" of every age. `0` makes every age invalid.
+priv fn now_s_of(s: Sample) -> u64 { if s.utc_ms > 0 { s.utc_ms.to_u64() / 1_000 } else { 0 } }
 
 priv fn refuse_elevated() needs { Machine } fails { Blocked } {
     let elevated = try { Machine.elevated()? } catch { Unreadable { .. } => true }

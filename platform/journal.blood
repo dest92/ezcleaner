@@ -1,0 +1,193 @@
+/// The journal: an intent is on disk before its row is touched, a result after it. It holds
+/// the last batch and the one write before it, in two pages of a file that never grows, so a
+/// full disk can still be cleaned. It is only ever read to report. Nothing in it is replayed.
+namespace platform
+
+/// The journal can no longer be trusted or written. A run must stop.
+@derive(Copy)
+pub struct Lost {}
+
+/// The bytes behind the journal, checked and held by this process alone.
+pub shareable service Store {
+    fn load() -> Vec<u8> fails { Lost };
+    fn put(at: u64, bytes: [u8]) fails { Lost };
+    /// Everything put so far survives a power cut.
+    fn flush() fails { Lost };
+}
+
+/// One row of a run, as the journal knows it. There is no path.
+@derive(Copy, Eq)
+pub struct Mark { pub row: u64, pub id: FileId }
+
+pub const JOURNAL_BYTES: u64 = 8_192
+/// The most rows between two flushes.
+pub const BATCH: u64 = 64
+priv const PAGE: u64 = 4_096
+// "EZJ" and the format version, little endian.
+priv const MAGIC: u64 = 0x014A_5A45
+// After five words. A code for each row the page can have, zero for none, then the rows.
+priv const RESULTS_AT: u64 = 40
+priv const MARKS_AT: u64 = 104
+
+/// `Settled` without rows is a run that has done nothing yet. `Reset` tells that what was
+/// there is lost.
+@derive(Copy, Eq)
+priv enum Step { Settled, Intent, Reset }
+
+/// One batch, whole. `results` has a code for each row once it is settled.
+priv struct Page { seq: u64, run: u64, step: Step, marks: Vec<Mark>, results: Vec<u8> }
+
+/// `Dead` follows a failed write: what reached the disk is not known.
+@derive(Copy, Eq)
+priv enum Phase { Idle, Ready, Dead }
+
+/// The writing end. `unknown` counts rows of the last batch without a result, and `gap`
+/// tells that a write was cut or a page damaged. Both stay until the next run starts.
+pub struct Journal {
+    pub unknown: u64
+    pub gap: bool
+    priv next: u64
+    priv run: u64 = 0
+    priv batch: Vec<Mark> = []
+    priv phase: Phase = .Idle
+}
+
+priv fn Step.code(s: Step) -> u64 { match s { .Settled => 1, .Intent => 2, .Reset => 3 } }
+
+priv fn result_code(o: Outcome) -> u8 {
+    match o { .Requested | .Removed => 1, .Skipped { .. } => 2, .Unknown => 3, .Unattempted => 4 }
+}
+
+priv fn empty_page(seq: u64, step: Step) -> Page { Page { seq, run: seq, step, marks: [], results: [] } }
+
+priv fn encode(p: Page) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for v in [MAGIC, p.seq, p.run, p.step.code(), p.marks.len()] { push_word(mut out, v) }
+    for r in p.results { out.push(r) }
+    out.resize_u8(MARKS_AT, 0)
+    for m in p.marks { for v in [m.row, m.id.volume, m.id.high, m.id.low] { push_word(mut out, v) } }
+    seal_page(mut out, PAGE)
+    out
+}
+
+/// `.None` unless every byte, the checksum too, is as `encode` writes it.
+priv fn decode(raw: [u8]) -> Option<Page> {
+    let n = word(raw, 32)
+    if n > BATCH { return .None }
+    let step: Step = match word(raw, 24) { 1 => .Settled, 2 => .Intent, 3 => .Reset, _ => return .None }
+    let marks: Vec<Mark> = []
+    for i in 0..n {
+        let at = MARKS_AT + 32 * i
+        let id = FileId { volume: word(raw, at + 8), high: word(raw, at + 16), low: word(raw, at + 24) }
+        marks.push(Mark { row: word(raw, at), id })
+    }
+    let results: Vec<u8> = if step == .Settled { [b for b in raw[RESULTS_AT..RESULTS_AT + n]] } else { [] }
+    for r in results { if r == 0 || r > 4 { return .None } }
+    let p = Page { seq: word(raw, 8), run: word(raw, 16), step, marks, results }
+    if same_bytes(encode(p).view_of(), raw) { .Some(p) } else { .None }
+}
+
+/// The file before its first run: two pages that say nothing.
+priv fn virgin() -> Vec<u8> {
+    let out = encode(empty_page(0, .Settled))
+    for b in encode(empty_page(1, .Settled)) { out.push(b) }
+    out
+}
+
+/// True for what a first write that was cut may leave. Damage can look the same.
+priv fn unreserved(data: [u8]) -> bool {
+    let whole = virgin()
+    if data.len() > whole.len() || same_bytes(data, whole.view_of()) { return false }
+    for i in 0..data.len() { if data[i] != 0 && data[i] != whole[i] { return false } }
+    true
+}
+
+/// Reserves the space on first use, or reads what the last run left. Starts no run. Only an
+/// empty file is surely a first use. One that may be is set up again, and says so.
+pub fn journal() -> Journal needs { Store } fails { Lost } {
+    let data = Store.load()?
+    if data.is_empty() {
+        Store.put(0, virgin().view_of())?
+        Store.flush()?
+        data = virgin()
+    }
+    try { judge(data.view_of())? } catch { Lost { .. } => {
+        if !unreserved(data.view_of()) { fail Lost {} }
+        start_over(data.view_of())?
+        judge(Store.load()?.view_of())?
+    } }
+}
+
+/// What the last run left, from the bytes alone.
+priv fn judge(data: [u8]) -> Journal fails { Lost } {
+    if data.len() != JOURNAL_BYTES { fail Lost {} }
+    let pages = [decode(data[0..PAGE]), decode(data[PAGE..])]
+    let two = pair(seq_of(pages[0]), seq_of(pages[1]))
+    let at = match two.at { .Some(i) => i, .None => fail Lost {} }
+    match pages[at] {
+        .Some(p) => Journal { unknown: if p.step == .Intent { p.marks.len() } else { 0 }
+            gap: two.hurt || p.step == .Reset, next: follow(p.seq) },
+        .None => fail Lost {},
+    }
+}
+
+priv fn seq_of(p: Option<Page>) -> Option<u64> { match p { .Some(x) => .Some(x.seq), .None => .None } }
+
+/// Takes the place of a damaged journal, on the same open file. A sound journal, a longer file
+/// or one that cannot be read is left as it is.
+pub fn reset_journal() needs { Store } fails { Lost } {
+    let data = Store.load()?
+    let sound = unreserved(data.view_of()) || (try { let _ = judge(data.view_of())?; true } catch { Lost { .. } => false })
+    if sound || data.len() > JOURNAL_BYTES { fail Lost {} }
+    start_over(data.view_of())?
+}
+
+/// Makes a whole journal that tells a gap out of `data`.
+priv fn start_over(data: [u8]) needs { Store } fails { Lost } {
+    // Whatever the second page still says, this one is newer. The next run replaces that one.
+    let other: Option<Page> = if data.len() == JOURNAL_BYTES { decode(data[PAGE..]) } else { .None }
+    let seq = match placed(seq_of(other), 1) { .Some(n) => follow(n), .None => 0 }
+    Store.put(0, encode(empty_page(seq, .Reset)).view_of())?
+    Store.flush()?
+    if data.len() < JOURNAL_BYTES {
+        // Only now, or a cut could make a whole journal out of the old first page.
+        let rest: Vec<u8> = Vec.filled<u8>(PAGE, 0)
+        Store.put(PAGE, rest.view_of())?
+        Store.flush()?
+    }
+}
+
+/// Starts a new run. What an earlier one left open was reported by now. This replaces the
+/// older or damaged page, so a cut here leaves the last truth in the other one.
+pub fn Journal.begin(mut j: Journal) needs { Store } fails { Lost } {
+    if j.phase is .Dead || !j.batch.is_empty() { fail Lost {} }
+    j.run = j.next
+    j.write(.Settled, [], [])?
+    j.unknown = 0
+    j.gap = false
+}
+
+/// Returns once the intent of every row is on disk. Only then may a row be touched.
+pub fn Journal.intend(mut j: Journal, rows: [Mark]) needs { Store } fails { Lost } {
+    if !(j.phase is .Ready) || !j.batch.is_empty() || rows.is_empty() || rows.len() > BATCH { fail Lost {} }
+    j.write(.Intent, rows, [])?
+    j.batch = [r for r in rows]
+}
+
+/// Writes one result for each row of the batch, in the same order.
+pub fn Journal.settle(mut j: Journal, outcomes: [Outcome]) needs { Store } fails { Lost } {
+    if !(j.phase is .Ready) || j.batch.is_empty() || outcomes.len() != j.batch.len() { fail Lost {} }
+    let results: Vec<u8> = [result_code(o) for o in outcomes]
+    let rows = std.mem.take(mut j.batch)
+    j.write(.Settled, rows.view_of(), results.view_of())?
+}
+
+/// Replaces the older page and flushes. After a failure nothing more is accepted.
+priv fn Journal.write(mut j: Journal, step: Step, rows: [Mark], results: [u8]) needs { Store } fails { Lost } {
+    j.phase = .Dead
+    let p = Page { seq: j.next, run: j.run, step, marks: [r for r in rows], results: [r for r in results] }
+    Store.put(j.next % 2 * PAGE, encode(p).view_of())?
+    Store.flush()?
+    j.next = follow(j.next)
+    j.phase = .Ready
+}

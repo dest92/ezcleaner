@@ -1,0 +1,105 @@
+/// t0050 (contract S05): a reparse tag nobody knows, and every cloud attribute that can be set
+/// without elevation, on files and folders, at two depths, before the scan and after it.
+namespace regressions.t0050
+
+// FSCTL_SET_REPARSE_POINT and FSCTL_DELETE_REPARSE_POINT with a tag that is not Microsoft's.
+// 0x10000000 lets a folder with this tag keep its children.
+priv const TAG: str = "param($$mode, $$list); $$ErrorActionPreference = 'Stop'
+$$k = Add-Type -PassThru -Name K -Namespace T -MemberDefinition '
+[DllImport(\"kernel32\", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr CreateFileW(string p, uint a, uint s, IntPtr x, uint d, uint f, IntPtr t);
+[DllImport(\"kernel32\", SetLastError=true)] public static extern bool DeviceIoControl(IntPtr h, uint c, byte[] i, int n, IntPtr o, int m, out int r, IntPtr v);
+[DllImport(\"kernel32\")] public static extern bool CloseHandle(IntPtr h);'
+foreach ($$p in $$list.Split('|')) {
+  $$h = $$k::CreateFileW($$p, 0x40000000, 7, 0, 3, 0x02200000, 0); if ($$h -eq -1) { throw 'open' }
+  $$tag = if ([IO.File]::GetAttributes($$p) -band 16) { 0x10000123 } else { 0x123 }
+  $$data = if ($$mode -eq 'tag') { [byte[]](1,2,3,4) } else { [byte[]]@() }
+  $$b = [BitConverter]::GetBytes([int]$$tag) + [BitConverter]::GetBytes([int]$$data.Length) + ([guid]'6d0a3a1c-0c5c-4a55-9d5e-0f7d1f0c2b11').ToByteArray() + $$data
+  $$n = 0; $$code = if ($$mode -eq 'tag') { 0x900A4 } else { 0x900AC }
+  if (-not $$k::DeviceIoControl($$h, $$code, $$b, $$b.Length, 0, 0, [ref]$$n, 0)) { throw 'mark' }
+  $$null = $$k::CloseHandle($$h) }"
+
+/// A marked file and a marked folder in the first level of a Temp group, or cache folder, and
+/// the same one level deeper.
+priv fn marked(local: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for top in ["Temp\\a", "Temp\\b\\sub", "D3DSCache", "D3DSCache\\sub"] {
+        out.push("${local}\\${top}\\file")
+        out.push("${local}\\${top}\\dir")
+    }
+    out
+}
+
+/// `tag` and `untag` in one process for all of them, `attrib` for the letters.
+priv fn mark(what: str, local: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    let all = marked(local)
+    if what == "tag" || what == "untag" {
+        let script = "${local}\\tag.ps1"
+        std.sys.write_text(script, TAG)?
+        let c = std.sys.command("pwsh")
+        c.args = ["-NoProfile", "-NonInteractive", "-File", script, what.clone(), std.text.join(all, "|")]
+        let _ = std.sys.Process.run(c)?
+        return
+    }
+    let line = ""
+    for p in all {
+        if !line.is_empty() { line.push(" && ") }
+        line.push("attrib +${what} \"${p}\"")
+    }
+    regressions.run.sh(line)?
+}
+
+priv layer regressions.run.Plot.Mark(what: str, local: str): regressions.run.Plot needs { std.sys.Fs, std.sys.Process } {
+    fn preview() {
+        let done: Option<()> = try mark(what, local)
+        assert done is .Some
+    }
+    fn go(_n: u64) -> bool { true }
+}
+
+/// One mark, early or late. `gone` are the only files that may go.
+priv fn check(t: str, what: str, late: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random,
+    platform.Native }
+    fails { platform.Fault, std.sys.IoError, std.sys.Nonzero } {
+    let y = regressions.run.yard(regressions.run.made(t, "${what}${late}")?)?
+    let local = "${y.path}\\AppData\\Local"
+    let kept: Vec<str> = ["${local}\\Temp\\a\\near", "${local}\\Temp\\b\\near"]
+    for p in marked(local) { kept.push(if p.ends_with("dir") { "${p}\\child" } else { p.clone() }) }
+    let gone: Vec<str> = ["${local}\\Temp\\free\\near", "${local}\\D3DSCache\\near", "${local}\\D3DSCache\\sub\\near"]
+    for p in kept { regressions.run.put(p)? }
+    for p in gone { regressions.run.put(p)? }
+    if !late { mark(what, local)? }
+    let w = regressions.run.world(regressions.run.World {})
+    defer regressions.run.release(move w)
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    let r = regressions.run.Ran {}
+    if late { provide { regressions.run.Plot.Mark(what, local) } { r = regressions.run.clean(y, w, d, [.Temp, .Shader]) } } else {
+        provide { regressions.run.Plot.Quiet } { r = regressions.run.clean(y, w, d, [.Temp, .Shader]) }
+    }
+    if what == "tag" { mark("untag", local)? }
+    assert r.stopped is .None && r.rows.len() == (if late { kept.len() + gone.len() } else { gone.len() })
+    // The rows that went are exactly those of `gone`. In a marked group nothing goes.
+    for i in 0..r.rows.len() { assert (r.outcomes[i] == .Removed) == gone.contains(r.rows[i]) }
+    for p in kept { assert regressions.run.there(p) }
+    for p in gone { assert !regressions.run.there(p) }
+}
+
+@target(os: "windows")
+test "t0050 a tag nobody knows is never followed or deleted" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for late in [false, true] { check(t.path(), "tag", late)? }
+    }
+}
+
+@target(os: "windows")
+test "t0050 pinned, unpinned and offline objects stay, and what is below them" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for what in ["P", "U", "O"] {
+            for late in [false, true] { check(t.path(), what, late)? }
+        }
+    }
+}

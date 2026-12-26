@@ -1,0 +1,122 @@
+/// What the scan remembers of each row, so that a run can prove it holds the same object.
+namespace platform
+
+/// One file or empty directory offered for cleaning, as it is shown.
+pub struct Row { pub category: core.Category, pub path: str, pub bytes: u64 }
+
+/// An object as it was listed.
+@derive(Copy, Eq)
+priv struct Seen { id: FileId, bytes: u64, raw: Raw }
+
+/// A directory on the way to a row. `up` is the place above; a volume root is its own.
+priv struct Place { up: u64, name: str, id: FileId }
+
+/// A row with its evidence. Only a scan makes one. Its path is its name below its place.
+pub struct Item { priv name: str, priv place: u64, priv seen: Seen, priv dir: bool }
+
+/// Rows that are judged together: one Temp group, or the folder of another category.
+/// `items` and `places` are ranges of the plan.
+priv struct Unit {
+    root: core.Root
+    path: str
+    group: Option<str>
+    base: u64
+    items: (u64, u64)
+    places: (u64, u64)
+}
+
+/// The rows of one category.
+pub struct Plan {
+    pub category: core.Category
+    pub items: Vec<Item>
+    priv places: Vec<Place>
+    priv units: Vec<Unit>
+}
+
+priv const NOBODY: FileId = FileId { volume: 0, high: 0, low: 0 }
+
+priv fn new_plan(c: core.Category) -> Plan { Plan { category: c, items: [], places: [], units: [] } }
+
+/// Row `i` as it is shown. Its path is put together here, so that only the preview keeps one.
+pub fn Plan.row(p: Plan, i: u64) -> Row {
+    let item = p.items[i]
+    let path = ""
+    for at in plan_way(p, item.place) {
+        path.push(p.places[at].name)
+        path.push("\\")
+    }
+    path.push(item.name)
+    Row { category: p.category, path, bytes: if item.dir { 0 } else { item.seen.bytes } }
+}
+
+/// Adds the way from the volume to a root and returns the root's place. `ids` runs from the
+/// root up. When it does not fit the path, the places match no real directory.
+priv fn plan_anchor(mut p: Plan, path: str, ids: Vec<FileId>) -> u64 {
+    let parts: Vec<str> = [s.clone() for s in path.split("\\")]
+    let fits = ids.len() == parts.len()
+    let up = p.places.len()
+    for i in 0..parts.len() {
+        up = plan_place(mut p, up, parts[i], if fits { ids[parts.len() - 1 - i] } else { NOBODY })
+    }
+    up
+}
+
+priv fn plan_place(mut p: Plan, up: u64, name: str, id: FileId) -> u64 {
+    p.places.push(Place { up, name: name.clone(), id })
+    p.places.len() - 1
+}
+
+/// Closes a unit that ends with the newest row. Without rows there is none.
+priv fn plan_unit(mut p: Plan, root: core.Root, path: str, group: Option<str>, base: u64, from: u64,
+    places: u64) {
+    if p.items.len() == from { return }
+    p.units.push(Unit {
+        root: core.Root { base: root.base, parts: root.parts.clone(), owners: root.owners.clone() }
+        path: path.clone(), group: group.clone(), base
+        items: (from, p.items.len()), places: (places, p.places.len())
+    })
+}
+
+/// Forgets the rows and places of a group that is out.
+priv fn plan_cut(mut p: Plan, items: u64, places: u64) {
+    while p.items.len() > items { if (try p.items.pop()).is_err() { return } }
+    while p.places.len() > places { if (try p.places.pop()).is_err() { return } }
+}
+
+priv fn seen_of(p: Plan, e: Entry) -> Seen {
+    // A listing gives no volume. It is the one of the way there.
+    let volume: u64 = if p.places.is_empty() { 0 } else { p.places[p.places.len() - 1].id.volume }
+    Seen { id: FileId { volume, high: e.id_high, low: e.id_low }, bytes: e.bytes, raw: e.raw }
+}
+
+/// The places from the volume down to `place`.
+priv fn plan_way(p: Plan, place: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    loop (at: u64 = place) {
+        out.push(at)
+        if p.places[at].up == at { break }
+        continue(p.places[at].up)
+    }
+    out.reverse()
+    out
+}
+
+/// True when both scans found the same objects in the same state in a group.
+priv fn same_group(old: Plan, unit: Unit, now: Plan) -> bool {
+    let (from, to) = unit.items
+    let (first, last) = unit.places
+    if now.units.len() != 1 { return false }
+    let (new_first, new_last) = now.units[0].places
+    if now.items.len() != to - from || new_last - new_first != last - first { return false }
+    for i in 0..to - from {
+        let a = old.items[from + i]
+        let b = now.items[i]
+        if old.row(from + i).path != now.row(i).path || a.seen != b.seen || a.dir != b.dir { return false }
+    }
+    for i in 0..last - first {
+        let a = old.places[first + i]
+        let b = now.places[new_first + i]
+        if a.name != b.name || a.id != b.id { return false }
+    }
+    true
+}

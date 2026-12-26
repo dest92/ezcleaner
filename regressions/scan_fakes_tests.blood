@@ -17,7 +17,7 @@ pub layer platform.Disk.Script(nodes: view Vec<Node>): platform.Disk {
         platform.Dir { handle: 0, path: root.clone() }
     }
 
-    fn open_dir(parent: platform.Dir, name: str) -> platform.Dir fails { platform.Fault } {
+    fn open_dir(parent: platform.Dir, name: str, _id: platform.FileId) -> platform.Dir fails { platform.Fault } {
         platform.Dir { handle: 0, path: "${parent.path}\\${name}" }
     }
 

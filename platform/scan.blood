@@ -22,16 +22,26 @@ pub struct Skip {
     pub close: Option<core.Owner> = .None
 }
 
-/// `cancelled` means the totals are partial.
-pub struct Report { pub found: Vec<Found>, pub skipped: Vec<Skip>, pub cancelled: bool }
+/// `cancelled` means the totals are partial. `plans` has the rows behind the totals, one plan
+/// per category, and `at` and `ended` the clocks around the scan.
+pub struct Report {
+    pub found: Vec<Found>
+    pub skipped: Vec<Skip>
+    pub cancelled: bool
+    pub plans: Vec<Plan>
+    pub at: Sample
+    pub ended: Sample
+}
 
-/// One category's walk. `tainted` disqualifies the first-level group being walked.
-@derive(Copy)
+/// One category's walk. `tainted` disqualifies the first-level group being walked, and
+/// `place` is where in `plan` the entries being visited are.
 priv struct Walk {
     now_s: u64
     seen: Progress
     tainted: Option<core.Reason> = .None
     stopped: bool = false
+    plan: Plan
+    place: u64 = 0
 }
 
 /// What is read once for the whole scan. `personal` holds the identities of each personal
@@ -51,21 +61,23 @@ pub fn scan(at: Roots, categories: [core.Category], watch: Progress -> bool) -> 
     refuse_elevated()?
     // One sample for every age in the scan.
     let start = sample()?
-    let now_s: u64 = if start.utc_ms > 0 { start.utc_ms.to_u64() / 1_000 } else { 0 }
+    let now_s = now_s_of(start)
     let guards = guard(at)
-    let report = Report { found: [], skipped: [], cancelled: false }
+    let report = Report { found: [], skipped: [], cancelled: false, plans: [], at: start, ended: start }
     for c in categories {
-        let walk = Walk { now_s, seen: Progress { category: c } }
+        let walk = Walk { now_s, seen: Progress { category: c }, plan: new_plan(c) }
         let total = core.Total.new()
         scan_category(mut walk, at, guards, mut total, mut report, watch)
         report.found.push(Found { category: c, total: move total })
+        report.plans.push(std.mem.replace(mut walk.plan, new_plan(c)))
         if walk.stopped {
             report.cancelled = true
             break
         }
     }
     // A clock that moved makes every age doubtful.
-    if !steady(start, sample()?) { fail Blocked.Clock }
+    report.ended = sample()?
+    if !steady(start, report.ended) { fail Blocked.Clock }
     report
 }
 
@@ -209,5 +221,13 @@ priv fn scan_root(mut walk: Walk, guards: Guards, root: core.Root, path: str,
             return leave(mut report, mut total, move gone)
         }
     }
-    scan_entries(mut walk, guards, dir, entries, mut total, mut report.skipped, watch)
+    let base = plan_anchor(mut walk.plan, dir.path, lineage_of(dir.path))
+    let from = walk.plan.items.len()
+    scan_entries(mut walk, guards, dir, base, entries, mut total, mut report.skipped, watch)
+    if !c.grouped() { plan_unit(mut walk.plan, root, dir.path, .None, base, from, walk.plan.places.len()) }
+}
+
+/// The identities from `path` up to its volume, or nothing: rows without them cannot be cleaned.
+priv fn lineage_of(path: str) -> Vec<FileId> needs { Machine } {
+    try { Machine.lineage(path)? } catch { Fault.Missing => [], Fault.Refused { .. } => [] }
 }

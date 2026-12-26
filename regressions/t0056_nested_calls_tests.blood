@@ -1,0 +1,57 @@
+/// t0056 (contract S14): one call at a time. What a callback asks for is refused and changes nothing.
+namespace regressions.t0056
+
+/// Everything but `cancel`, from inside another call.
+priv fn all_refused(t: Option<platform.Ticket>, r: platform.Reset) needs { platform.Cleaner } {
+    assert regressions.cleaner.scan_refusal() == .Some(.Running)
+    if t is .Some(live) { assert regressions.cleaner.refusal(live) == .Some(.Running) }
+    let why = try { let _ = platform.Cleaner.damaged()?; platform.Stop.Ticket } catch { stop => stop }
+    assert why == .Running
+    why = try { platform.Cleaner.reset(r)?; platform.Stop.Ticket } catch { stop => stop }
+    assert why == .Running
+}
+
+test "t0056 a scan and a clean refuse every call from their callbacks" {
+    let w = regressions.cleaner.world(regressions.cleaner.World { damaged: true })
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let r = platform.Cleaner.damaged()?
+        std.sync.Shared.with_mutex(w, { mut s => s.damaged = false })
+        let p = platform.Cleaner.scan([.Temp], { _p =>
+            all_refused(.None, r)
+            true
+        })?
+        let t = p.ticket.get()?
+        let done = platform.Cleaner.clean(t, { _n =>
+            all_refused(.Some(t), r)
+            true
+        })?
+        assert done.outcomes == [platform.Outcome.Requested, platform.Outcome.Requested]
+        assert std.sync.Shared.with_mutex(w, { mut s => s.resets }) == 0
+        // The session is free again, also after a call that failed.
+        std.sync.Shared.with_mutex(w, { mut s => s.elevated = true })
+        for _ in 0..2u64 { assert regressions.cleaner.scan_refusal() == .Some(.Elevated) }
+        std.sync.Shared.with_mutex(w, { mut s => s.elevated = false })
+        assert regressions.cleaner.refusal(t) == .Some(.Ticket)
+        assert regressions.cleaner.scan_refusal() is .None
+    }
+    assert regressions.cleaner.ran(w).len() == 2
+}
+
+test "t0056 a cancel inside the scan's callback counts" {
+    let w = regressions.cleaner.world(regressions.cleaner.World {})
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let p = platform.Cleaner.scan([.Temp, .Shader], { _p =>
+            platform.Cleaner.cancel()
+            // A refused call does not unsay it.
+            assert regressions.cleaner.scan_refusal() == .Some(.Running)
+            true
+        })?
+        assert p.ticket is .None
+        // It does not reach the next scan.
+        assert platform.Cleaner.scan([.Temp], { _p => true })?.ticket is .Some
+    }
+}

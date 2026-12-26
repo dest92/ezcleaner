@@ -1,0 +1,36 @@
+/// t0053 (contract S12): the result of every outcome on disk, with the run it belongs to.
+/// Removed and requested are one result for the journal: the deletion was accepted.
+namespace regressions.t0053
+
+test "t0053 all five outcomes are on disk with their row, file and run" {
+    provide { platform.Store.Memory(regressions.journal.disk(regressions.journal.Disk {})) } {
+        assert regressions.journal.run(1, 1).len() == 1
+        let j = platform.journal()?
+        // Numbers 0 and 1 are the reservation and 2 to 4 an earlier run, so this one is run 5.
+        j.begin()?
+        let rows: Vec<platform.Mark> = [regressions.journal.mark(i) for i in 0..5u64]
+        j.intend(rows.view_of())?
+        assert platform.journal()?.unknown == 5
+        j.settle([platform.Outcome.Requested, platform.Outcome.Skipped(.Busy), platform.Outcome.Unknown,
+            platform.Outcome.Unattempted, platform.Outcome.Removed])?
+        let raw = platform.Store.load()?
+        // Number 6 has the intents, 7 the results: number, run, state and count, then each row.
+        let codes = [1u64, 2, 3, 4, 1]
+        for (seq, state) in [(6u64, 2u64), (7, 1)] {
+            let at = seq % 2 * 4_096
+            assert word(raw, at + 8) == seq && word(raw, at + 16) == 5 && word(raw, at + 24) == state && word(raw, at + 32) == 5
+            for i in 0..5u64 {
+                assert word(raw, at + 104 + 32 * i) == i && word(raw, at + 128 + 32 * i) == i + 100
+                assert raw[at + 40 + i].to_u64() == (if state == 1 { codes[i] } else { 0 })
+            }
+        }
+        let end = platform.journal()?
+        assert end.unknown == 0 && !end.gap
+    }
+}
+
+pub fn word(raw: Vec<u8>, at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8u64 { v |= raw[at + i].to_u64() << (8 * i) }
+    v
+}

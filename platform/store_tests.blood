@@ -1,0 +1,141 @@
+/// The journal's real file, only inside a TempDir the test created.
+namespace platform
+
+/// The path as Windows spells it.
+priv fn real_dir(path: str) -> str needs { Kernel32 } fails { Fault } {
+    let h = open_followed(path.replace("/", "\\"))?
+    defer close_handle(h)
+    real_path(h)?
+}
+
+/// Opens the store below `local` and says why it could not.
+priv fn try_hold(local: str) -> Option<Stop> needs { Kernel32, Userenv, JournalApi } {
+    try {
+        let h = hold(local)?
+        close_handle(h)
+        .None
+    } catch { why => .Some(why) }
+}
+
+@target(os: "windows")
+test "store: the space is reserved once and a run changes neither size" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Kernel32, Userenv, JournalApi } {
+            let local = real_dir(t.path())?
+            provide { Store.Win(local) } {
+                let j = journal()?
+                j.begin()?
+                let mark = Mark { row: 7, id: FileId { volume: 1, high: 2, low: 3 } }
+                j.intend([mark])?
+                assert journal()?.unknown == 1
+                j.settle([Outcome.Requested])?
+                assert Store.load()?.len() == JOURNAL_BYTES
+                // Nothing goes past the reserved space.
+                let past = try { Store.put(JOURNAL_BYTES - 1, [1, 2])?; false } catch { Lost { .. } => true }
+                assert past
+                assert Store.load()?.len() == JOURNAL_BYTES
+            }
+            let h = hold(local)?
+            let sizes = [standard(h, 0) ?? 0, standard(h, 8) ?? 0]
+            close_handle(h)
+            assert sizes == [JOURNAL_BYTES, JOURNAL_BYTES]
+            provide { Store.Win(local) } {
+                let next = journal()?
+                assert next.unknown == 0 && !next.gap
+            }
+        }
+    }
+}
+
+@target(os: "windows")
+test "store: a second holder is told that one is running" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Kernel32, Userenv, JournalApi } {
+            let local = real_dir(t.path())?
+            let h = hold(local)?
+            assert try_hold(local) == .Some(.Running)
+            close_handle(h)
+            assert try_hold(local) is .None
+        }
+    }
+}
+
+@target(os: "windows")
+test "store: a link, a second name, a second stream or a special file is refused" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Kernel32, Userenv, JournalApi } {
+            let root = real_dir(t.path())?
+            for bad in ["hard", "stream", "sparse", "compressed", "readonly", "case", "pinned", "folder", "junction"] {
+                let local = "${root}\\${bad}"
+                let dir = "${local}\\ezcleaner"
+                std.sys.Fs.make_dir_all(if bad == "junction" { "${root}\\elsewhere" } else { dir })?
+                if bad == "junction" {
+                    std.sys.Fs.make_dir_all(local)?
+                    junction(dir, "${root}\\elsewhere")?
+                } else if bad == "folder" {
+                    std.sys.Fs.make_dir_all("${dir}\\journal")?
+                } else {
+                    // The same folder is accepted before it is spoiled.
+                    assert try_hold(local) is .None
+                }
+                let file = "${dir}\\journal"
+                match bad {
+                    "hard" => sh("mklink /H \"${dir}\\twin\" \"${file}\"")?,
+                    "stream" => sh("echo x> \"${file}:extra\"")?,
+                    "sparse" => sh("fsutil sparse setflag \"${file}\"")?,
+                    "compressed" => sh("compact /c \"${file}\"")?,
+                    "case" => sh("ren \"${file}\" Journal")?,
+                    "pinned" => sh("attrib +P \"${dir}\"")?,
+                    "readonly" => sh("attrib +r \"${file}\"")?,
+                    _ => (),
+                }
+                assert try_hold(local) == .Some(.Journal)
+                if bad == "readonly" { sh("attrib -r \"${file}\"")? }
+            }
+            // Nothing was written through the junction.
+            assert std.sys.Fs.list("${root}\\elsewhere")?.is_empty()
+        }
+    }
+}
+
+@target(os: "windows")
+test "store: nothing is created when a folder above is a junction" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Kernel32, Userenv, JournalApi } {
+            let root = real_dir(t.path())?
+            std.sys.Fs.make_dir_all("${root}\\real\\ezcleaner")?
+            junction("${root}\\alias", "${root}\\real")?
+            assert try_hold("${root}\\alias") == .Some(.Journal)
+            assert std.sys.Fs.list("${root}\\real\\ezcleaner")?.is_empty()
+            assert try_hold("${root}\\real") is .None
+        }
+    }
+}
+
+@target(os: "windows")
+test "store: a file of Windows itself is not ours" {
+    provide { Kernel32, Userenv, JournalApi } {
+        // GENERIC_READ, all sharing, OPEN_EXISTING: only its owner is read.
+        let wide = std.sys.utf8_to_utf16_nul("C:\\Windows\\System32\\ntdll.dll")
+        let h = Kernel32.create_file(wide.view_of(), 0x8000_0000, 7, 0, 3, 0, 0)
+        assert h != -1
+        defer close_handle(h)
+        assert !owned(h)
+    }
+}
+
+@target(os: "windows")
+test "store: a flush that Windows refuses is a failure" {
+    provide { JournalApi } {
+        let refused = try { sync(-1)?; false } catch { Lost { .. } => true }
+        assert refused
+    }
+}

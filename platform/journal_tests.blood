@@ -1,0 +1,97 @@
+/// Pages written byte by byte, for what an ordinary run cannot produce.
+namespace platform
+
+priv fn rows_of(n: u64) -> Vec<Mark> { [Mark { row: i, id: FileId { volume: 1, high: 2, low: i + 3 } } for i in 0..n] }
+
+priv fn intent_page(seq: u64) -> Page { Page { seq, run: 0, step: .Intent, marks: rows_of(3), results: [] } }
+
+/// Ends a changed page with the right checksum again.
+priv fn sealed(raw: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [b for b in raw.view_of()[0..PAGE - 8]]
+    push_word(mut out, std.hash.xxh64(out.view_of(), 0))
+    out
+}
+
+/// The report of these two pages, or `.None` when they are refused.
+priv fn read(first: Vec<u8>, second: Vec<u8>) -> Option<(u64, bool)> {
+    let data = first.clone()
+    for b in second { data.push(b) }
+    try {
+        let j = judge(data.view_of())?
+        .Some((j.unknown, j.gap))
+    } catch { Lost { .. } => .None }
+}
+
+test "journal: a page is read back only whole and in this format" {
+    for n in [0u64, 1, 3, 63, 64] {
+        for step in [Step.Settled, Step.Intent] {
+            let results: Vec<u8> = if step == .Settled { [(i % 4 + 1).to_u8() for i in 0..n] } else { [] }
+            let raw = encode(Page { seq: 6, run: 4, step, marks: rows_of(n), results: results.clone() })
+            assert raw.len() == PAGE
+            assert decode(raw.view_of()) is .Some(p) && p.seq == 6 && p.run == 4 && p.step == step
+                && p.marks == rows_of(n) && p.results == results
+        }
+    }
+    // Well sealed, but another format, state, count, result, or bytes where none belong.
+    for (at, v) in [(3u64, 2u8), (24, 0), (24, 4), (25, 1), (32, 65), (33, 1), (40, 1), (103, 1), (200, 9), (4_087, 9)] {
+        let raw = encode(intent_page(5))
+        raw[at] = v
+        assert decode(sealed(raw).view_of()) is .None
+        // Unsealed it is refused as well.
+        assert decode(raw.view_of()) is .None
+    }
+    for code in [0u8, 5, 255] {
+        assert decode(encode(Page { seq: 0, run: 0, step: .Settled, marks: rows_of(1), results: [code] }).view_of()) is .None
+    }
+    assert decode(encode(Page { seq: 1, run: 0, step: .Intent, marks: rows_of(65), results: [] }).view_of()) is .None
+}
+
+test "journal: only neighbors in their own places are both believed" {
+    let top = std.u64.MAX
+    for (a, b, at) in [(0u64, 1u64, 1u64), (2, 1, 0), (2, 3, 1), (0, top, 0), (top - 1, top, 1)] {
+        assert pair(.Some(a), .Some(b)) == Pair { at: .Some(at), hurt: false }
+    }
+    for (a, b) in [(0u64, 3u64), (4, 1), (1, 2), (2, top), (1, 0)] {
+        assert pair(.Some(a), .Some(b)) == Pair { at: .None, hurt: true }
+    }
+    // The second of these is in the wrong place.
+    assert pair(.Some(2), .Some(2)) == Pair { at: .Some(0), hurt: true }
+    assert pair(.Some(8), .None) == Pair { at: .Some(0), hurt: true }
+    assert pair(.None, .Some(7)) == Pair { at: .Some(1), hurt: true }
+    for odd in [pair(.Some(7), .None), pair(.None, .Some(8)), pair(.None, .None)] { assert odd == Pair { at: .None, hurt: true } }
+    assert follow(top) == 0 && follow(0) == 1
+}
+
+test "journal: the newest page decides, and damage next to it is a gap" {
+    let old = encode(empty_page(4, .Settled))
+    let new = encode(intent_page(5))
+    let none: Vec<u8> = Vec.filled<u8>(PAGE, 0)
+    assert read(old, new) == .Some((3, false)) && read(old, none) == .Some((0, true)) && read(none, new) == .Some((3, true))
+    let longer = new.clone()
+    longer.push(0)
+    assert read(old, longer) is .None && read(none, none) is .None && read(new, old) is .None
+    assert read(encode(empty_page(6, .Reset)), new) == .Some((0, true))
+}
+
+test "journal: removed and requested share a code, every other outcome has its own" {
+    // The journal only needs to know that a row has a result.
+    assert result_code(.Removed) == result_code(.Requested)
+    let all = [Outcome.Requested, Outcome.Skipped(.Busy), Outcome.Unknown, Outcome.Unattempted]
+    for i in 0..all.len() { assert result_code(all[i]).to_u64() == i + 1 }
+}
+
+test "journal: what a cut first write can leave, and what it cannot" {
+    let whole = virgin()
+    assert whole.len() == JOURNAL_BYTES && read([b for b in whole.view_of()[0..PAGE]], [b for b in whole.view_of()[PAGE..]]) == .Some((0, false))
+    assert !unreserved(whole.view_of()) && unreserved([])
+    for n in [1u64, 4_096, 8_191] {
+        assert unreserved(whole.view_of()[0..n])
+        let blank: Vec<u8> = Vec.filled<u8>(n, 0)
+        assert unreserved(blank.view_of())
+    }
+    let other = whole.clone()
+    other[5_000] = 1
+    assert !unreserved(other.view_of())
+    let long: Vec<u8> = Vec.filled<u8>(JOURNAL_BYTES + 1, 0)
+    assert !unreserved(long.view_of())
+}

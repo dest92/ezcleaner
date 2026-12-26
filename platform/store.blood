@@ -1,0 +1,133 @@
+/// The journal's file, `<LocalAppData>\ezcleaner\journal`. The only file ezcleaner writes,
+/// and the only place that imports a call able to write one. Nothing here can delete.
+namespace platform
+
+/// OVERLAPPED on x64: the offset of one read or write on a synchronous handle.
+@repr(C) @derive(Copy)
+pub struct Offset { priv internal: u64 = 0, priv done: u64 = 0, pub at: u64 = 0, priv event: u64 = 0 }
+
+/// Creating, writing and checking the journal.
+priv shareable extern service JournalApi {
+    // In native/journal.c: the folder in LocalAppData, or the file in that folder.
+    fn open_in(parent: i64, folder: i32) -> i64 = "ez_journal_at";
+    fn read(handle: i64, @ptr mut out: [u8], count: u32, mut done: Dword, mut at: Offset) -> i32 = "ReadFile";
+    fn write(handle: i64, @ptr data: [u8], count: u32, mut done: Dword, mut at: Offset) -> i32 = "WriteFile";
+    fn flush(handle: i64) -> i32 = "FlushFileBuffers";
+    fn owner(handle: i64, kind: u32, what: u32, mut owner: Cell, group: u64, dacl: u64, sacl: u64,
+        mut descriptor: Cell) -> u32 = "GetSecurityInfo";
+    fn same_sid(a: u64, b: u64) -> i32 = "EqualSid";
+    fn free(memory: u64) -> u64 = "LocalFree";
+}
+
+/// Holds the journal below `local`, a verified LocalAppData, until the layer closes. Fails
+/// with `Running` when another process holds it.
+pub layer Store.Win(local: str): Store needs { Kernel32, Userenv, JournalApi } fails { Stop } {
+    let h: i64 = hold(local)?
+    defer close_handle(h)
+
+    fn load() -> Vec<u8> fails { Lost } {
+        let size = standard(h, 8)?
+        // One byte more than expected is enough to refuse it.
+        let want = if size > JOURNAL_BYTES { JOURNAL_BYTES + 1 } else { size }
+        let out: Vec<u8> = Vec.filled<u8>(want, 0)
+        if want == 0 { return out }
+        let done = Dword {}
+        let at = Offset {}
+        if JournalApi.read(h, mut out, want.to_u32(), mut done, mut at) == 0 { fail Lost {} }
+        if done.value.to_u64() != want { fail Lost {} }
+        out
+    }
+
+    fn put(at: u64, bytes: [u8]) fails { Lost } {
+        // The space was reserved once. Nothing is ever written past it.
+        if at > JOURNAL_BYTES || bytes.len() > JOURNAL_BYTES - at { fail Lost {} }
+        let done = Dword {}
+        let to = Offset { at }
+        if JournalApi.write(h, bytes, bytes.len().to_u32(), mut done, mut to) == 0 { fail Lost {} }
+        if done.value.to_u64() != bytes.len() { fail Lost {} }
+    }
+
+    fn flush() fails { Lost } { sync(h)? }
+}
+
+priv fn sync(h: i64) needs { JournalApi } fails { Lost } { if JournalApi.flush(h) == 0 { fail Lost {} } }
+
+/// Eight bytes of `FILE_STANDARD_INFO`: 0 is the allocated size, 8 the length.
+priv fn standard(h: i64, at: u64) -> u64 needs { Kernel32 } fails { Lost } {
+    let data: Vec<u64> = Vec.filled<u64>(3, 0)
+    if Kernel32.info(h, 1, mut data, 24) == 0 { fail Lost {} }
+    le(data.view_of(), at, 8)
+}
+
+priv fn hold(local: str) -> i64 needs { Kernel32, Userenv, JournalApi } fails { Stop } {
+    hold_with(local, { _at => () })?
+}
+
+/// Opens the journal through its folder and that one through `local`, each held until the file
+/// is verified. Both can still be turned into links while they are empty, and then the next
+/// open fails: nothing is ever created on the far side. `gap` is told before each of the two
+/// opens, so that a test can change something there.
+priv fn hold_with(local: str, gap: str -> ()) -> i64 needs { Kernel32, Userenv, JournalApi } fails { Stop } {
+    let dir = "${local}\\ezcleaner"
+    let wide = std.sys.utf8_to_utf16_nul("\\\\?\\${local}")
+    // Sharing read and write, not delete.
+    let parent = Kernel32.create_file(wide.view_of(), LIST_ACCESS, 3, 0, OPEN_EXISTING, OPEN_FLAGS, 0)
+    if parent == -1 { fail Stop.Journal }
+    defer close_handle(parent)
+    if !direct(parent, local) { fail Stop.Journal }
+    gap("folder")
+    let folder = JournalApi.open_in(parent, 1)
+    if folder < 0 { fail Stop.Journal }
+    defer close_handle(folder)
+    if !direct(folder, dir) { fail Stop.Journal }
+    gap("file")
+    let h = JournalApi.open_in(folder, 0)
+    // ERROR_SHARING_VIOLATION
+    if h < 0 { fail if h == -32 { Stop.Running } else { Stop.Journal } }
+    errdefer close_handle(h)
+    let fit = try { ours(h, "${dir}\\journal")? } catch { Fault.Missing => false, Fault.Refused { .. } => false }
+    if !fit { fail Stop.Journal }
+    h
+}
+
+/// True when `h` is an ordinary folder at exactly `path`, reached without links.
+priv fn direct(h: i64, path: str) -> bool needs { Kernel32 } {
+    try { bare_directory_attributes(attributes(h)?) && real_path(h)? == path } catch {
+        Fault.Missing => false,
+        Fault.Refused { .. } => false,
+    }
+}
+
+/// True for an ordinary file of this user at exactly `path`: one link, one stream, and
+/// neither sparse nor compressed, because those need new space when they are overwritten.
+priv fn ours(h: i64, path: str) -> bool needs { Kernel32, Userenv, JournalApi } fails { Fault } {
+    let attrs = attributes(h)?
+    if !(shape_of(attrs, 0) is .File) || attrs & 0xA00 != 0 { return false }
+    let data: Vec<u64> = Vec.filled<u64>(3, 0)
+    if Kernel32.info(h, 1, mut data, 24) == 0 || le(data.view_of(), 16, 4) != 1 { return false }
+    only_data(h)? && real_path(h)? == path && owned(h)
+}
+
+/// True when the file belongs to the user of this process.
+priv fn owned(h: i64) -> bool needs { Kernel32, Userenv, JournalApi } {
+    let token = Cell {}
+    // TOKEN_QUERY
+    if Userenv.open_token(Kernel32.current_process(), 8, mut token) == 0 { return false }
+    defer close_token(token.value)
+    let user: Vec<u8> = Vec.filled<u8>(256, 0)
+    // The answer starts with a pointer into this buffer.
+    defer keep(user)
+    let need = Dword {}
+    // TokenUser
+    if Userenv.token_info(token.value, 1, mut user, 256, mut need) == 0 { return false }
+    let owner = Cell {}
+    let descriptor = Cell {}
+    // SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION
+    if JournalApi.owner(h, 1, 1, mut owner, 0, 0, 0, mut descriptor) != 0 { return false }
+    defer drop_descriptor(descriptor.value)
+    owner.value != 0 && JournalApi.same_sid(owner.value, word(user.view_of(), 0)) != 0
+}
+
+priv fn keep(_v: Vec<u8>) { () }
+
+priv fn drop_descriptor(memory: u64) needs { JournalApi } { let _ = JournalApi.free(memory) }

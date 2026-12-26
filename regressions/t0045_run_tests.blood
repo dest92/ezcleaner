@@ -1,0 +1,163 @@
+/// t0045 (contract S09, S11): only the confirmed objects go, and nothing outside a yard is
+/// even opened for deletion.
+namespace regressions.t0045
+
+@target(os: "windows")
+test "t0045 the confirmed rows go, and folders, roots and neighbors stay" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        let local = "${y.path}\\AppData\\Local"
+        for f in ["Temp\\g\\one", "Temp\\g\\deep\\two", "Temp\\loose", "D3DSCache\\s", "Kept\\canary"] {
+            regressions.run.put("${local}\\${f}")?
+        }
+        std.sys.Fs.make_dir_all("${local}\\Temp\\g\\empty")?
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Temp, .Shader]) }
+        assert r.stopped is .None && r.rows.len() == 5 && r.outcomes.len() == 5
+        for o in r.outcomes { assert o == .Removed }
+        for f in ["Temp\\g\\one", "Temp\\g\\deep\\two", "Temp\\g\\empty", "Temp\\loose", "D3DSCache\\s"] {
+            assert !regressions.run.there("${local}\\${f}")
+        }
+        for f in ["Temp\\g\\deep", "D3DSCache", "Kept\\canary"] { assert regressions.run.there("${local}\\${f}") }
+        let end = regressions.journal.told(regressions.journal.after_cut(d, 0)).get()?
+        assert end.unknown == 0 && !end.gap
+    }
+}
+
+@target(os: "windows")
+test "t0045 with the lock on, nothing outside a yard is opened for deletion" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // A folder like any real one: this process made it, but not as a yard.
+        let home = "${t.path()}\\home".replace("/", "\\")
+        let y = regressions.run.yard(t.path())?
+        for f in ["Temp\\g\\one", "Temp\\loose", "D3DSCache\\s"] { regressions.run.put("${home}\\AppData\\Local\\${f}")? }
+        // Each file is held without sharing, so an open for deletion would answer `Busy`.
+        let held: Vec<i64> = []
+        defer regressions.run.let_go(held)
+        for f in ["Temp\\g\\one", "Temp\\loose", "D3DSCache\\s"] {
+            held.push(regressions.run.hold("${home}\\AppData\\Local\\${f}", 0)?)
+        }
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        for shut in [true, false] {
+            let d = regressions.journal.disk(regressions.journal.Disk {})
+            defer regressions.journal.release(move d)
+            let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } {
+                if shut { regressions.run.locked(home, w, d, [.Temp, .Shader]) } else {
+                    regressions.run.elsewhere(home, y, w, d, [.Temp, .Shader])
+                }
+            }
+            assert r.rows.len() == 3 && r.outcomes.len() == 3
+            for o in r.outcomes { assert o == .Skipped(.Denied) }
+        }
+        for f in ["Temp\\g\\one", "Temp\\loose", "D3DSCache\\s"] {
+            assert regressions.run.there("${home}\\AppData\\Local\\${f}")
+        }
+        // An existing folder never becomes a yard.
+        let again: Option<platform.Yard> = try regressions.run.yard(t.path())
+        assert again is .None
+    }
+}
+
+priv const CHANGES: [str; 8] = ["replaced", "grown", "rewritten", "linked", "stream", "hidden", "readonly", "missing"]
+
+@target(os: "windows")
+test "t0045 a changed file stays and its neighbor in a cache still goes" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for what in CHANGES {
+            let y = regressions.run.yard(regressions.run.made(t.path(), what)?)?
+            let dir = "${y.path}\\AppData\\Local\\D3DSCache"
+            for f in ["mine", "near"] { regressions.run.put("${dir}\\${f}")? }
+            let w = regressions.run.world(regressions.run.World {})
+            defer regressions.run.release(move w)
+            let d = regressions.journal.disk(regressions.journal.Disk {})
+            defer regressions.journal.release(move d)
+            let r: regressions.run.Ran = provide { regressions.run.Plot.Act(what, "${dir}\\mine", 0, w.share()) } {
+                regressions.run.clean(y, w, d, [.Shader])
+            }
+            assert r.of("\\mine")? == .Skipped(.Changed) && r.of("\\near")? == .Removed
+            assert !regressions.run.there("${dir}\\near")
+            assert regressions.run.there("${dir}\\mine") != (what == "missing")
+            if what == "readonly" { regressions.run.sh("attrib -r \"${dir}\\mine\"")? }
+        }
+    }
+}
+
+@target(os: "windows")
+test "t0045 one changed file keeps its whole Temp group and no other" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // The change comes before the run, or while its first batch is under way.
+        for late in [false, true] {
+            let y = regressions.run.yard(regressions.run.made(t.path(), "${late}")?)?
+            let dir = "${y.path}\\AppData\\Local\\Temp"
+            for f in ["a\\early", "a\\mine", "a\\near", "b\\other"] { regressions.run.put("${dir}\\${f}")? }
+            let w = regressions.run.world(regressions.run.World {})
+            defer regressions.run.release(move w)
+            let d = regressions.journal.disk(regressions.journal.Disk {})
+            defer regressions.journal.release(move d)
+            let at: u64 = if late { 3 } else { 0 }
+            let r: regressions.run.Ran = provide { regressions.run.Plot.Act("rewritten", "${dir}\\a\\mine", at, w.share()) } {
+                regressions.run.clean(y, w, d, [.Temp])
+            }
+            assert r.of("a\\mine")? is .Skipped && r.of("a\\near")? is .Skipped && r.of("b\\other")? == .Removed
+            assert regressions.run.there("${dir}\\a\\mine") && regressions.run.there("${dir}\\a\\near")
+            assert !regressions.run.there("${dir}\\b\\other")
+            // Known before the first batch, the change saves the whole group.
+            assert regressions.run.there("${dir}\\a\\early") == !late
+        }
+    }
+}
+
+@target(os: "windows")
+test "t0045 a file that appears in a confirmed group or empty folder keeps it" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for c in [core.Category.Temp, core.Category.Shader] {
+            let y = regressions.run.yard(regressions.run.made(t.path(), if c is .Temp { "temp" } else { "shader" })?)?
+            let dir = "${y.path}\\AppData\\Local\\${if c is .Temp { "Temp\\a" } else { "D3DSCache\\a" }}"
+            regressions.run.put("${dir}\\old")?
+            std.sys.Fs.make_dir_all("${dir}\\empty")?
+            let w = regressions.run.world(regressions.run.World {})
+            defer regressions.run.release(move w)
+            let d = regressions.journal.disk(regressions.journal.Disk {})
+            defer regressions.journal.release(move d)
+            let r: regressions.run.Ran = provide { regressions.run.Plot.Act("late", "${dir}\\empty", 0, w.share()) } {
+                regressions.run.clean(y, w, d, [c])
+            }
+            assert r.of("\\empty")? == .Skipped(.Changed) && regressions.run.there("${dir}\\empty\\zz-late")
+            // A cache loses its other rows, a Temp group none.
+            assert regressions.run.there("${dir}\\old") == (c is .Temp)
+        }
+    }
+}
+
+@target(os: "windows")
+test "t0045 one more file at the end of a group keeps all of it" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        let dir = "${y.path}\\AppData\\Local\\Temp\\a"
+        regressions.run.put("${dir}\\old")?
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        let r: regressions.run.Ran = provide { regressions.run.Plot.Act("late", dir, 0, w.share()) } {
+            regressions.run.clean(y, w, d, [.Temp])
+        }
+        assert r.of("\\old")? == .Skipped(.Changed) && regressions.run.there("${dir}\\old")
+    }
+}

@@ -1,0 +1,53 @@
+/// Stream lists that are not one plain answer. Nothing is deleted.
+namespace platform
+
+/// Why the check failed: `.None` when it answered.
+priv fn streams_fail(h: i64, file: bool) -> Option<Fault> needs { Kernel32 } {
+    try {
+        let _ = if file { only_data(h)? } else { no_streams(h)? }
+        .None
+    } catch { why => .Some(why) }
+}
+
+/// The error of a stream query with the buffer the checks use.
+priv fn stream_error(h: i64) -> u32 needs { Kernel32 } {
+    let data: Vec<u64> = Vec.filled<u64>(8_192, 0)
+    if Kernel32.info(h, 7, mut data, 65_536) != 0 { 0 } else { Kernel32.last_error() }
+}
+
+@target(os: "windows")
+test "streams: a list that does not fit is refused, on a file and on a folder" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let top = "${t.path()}".replace("/", "\\")
+        std.sys.Fs.make_dir_all("${top}\\dir")?
+        std.sys.write_text("${top}\\file", "1")?
+        let c = std.sys.command("pwsh")
+        c.args = ["-NoProfile", "-NonInteractive", "-Command",
+            "$$ErrorActionPreference = 'Stop'; foreach ($$p in 'file', 'dir') { foreach ($$i in 0..199) { [IO.File]::WriteAllText('${top}\\' + $$p + ':' + ('s' * 200) + $$i, 'x') } }"]
+        let _ = std.sys.Process.run(c)?
+        let up = open_followed(top)?
+        defer close_handle(up)
+        for name in ["file", "dir"] {
+            let h = open_at(up, name, name == "file")?
+            defer close_handle(h)
+            // ERROR_MORE_DATA
+            assert stream_error(h) == 234
+            assert streams_fail(h, name == "file") is .Some
+        }
+    }
+}
+
+@target(os: "windows")
+test "streams: no stream at all is right for a folder and wrong for a file" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // NTFS gives error 38 only for a folder, so the file check is asked about one.
+        let h = open_followed(t.path().replace("/", "\\"))?
+        defer close_handle(h)
+        assert stream_error(h) == 38
+        assert no_streams(h)? && streams_fail(h, true) is .Some
+    }
+}

@@ -1,0 +1,180 @@
+/// t0042 (contract S12, S23): the intent is on disk before the row, nothing is replayed, and
+/// no write ever needs new space.
+namespace regressions.t0042
+
+priv fn told(d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>, kept: u64) -> regressions.journal.Told
+    fails { std.NotFound } {
+    regressions.journal.told(regressions.journal.after_cut(d, kept)).get()?
+}
+
+test "t0042 a finished run leaves nothing to report and the file keeps its size" {
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } {
+        assert regressions.journal.run(3, 5).len() == 15
+    }
+    let end = told(d, 0)?
+    assert end.unknown == 0 && !end.gap
+    assert std.sync.Shared.with_mutex(d, { mut s => s.safe.len() }) == platform.JOURNAL_BYTES
+}
+
+// Two batches of three rows after the reservation: fill, start, then two writes a batch.
+test "t0042 whichever write or flush fails, a touched row has a result or is reported" {
+    for step in 0..12u64 {
+        for kept in [0u64, 1, 60, 512, 2_112, 4_095, 4_096] {
+            let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(step) })
+            defer regressions.journal.release(move d)
+            let touched: u64 = 0
+            provide { platform.Store.Memory(d.share()) } { touched = regressions.journal.run(2, 3).len() }
+            // A row is touched only once the four operations before it are done.
+            let expected: u64 = if step < 6 { 0 } else if step < 10 { 3 } else { 6 }
+            assert touched == expected
+            let end = told(d, kept)?
+            // An odd step is a flush: the page before it may be on disk, whole or in part.
+            let whole = step % 2 == 1 && kept == 4_096
+            let part = step % 2 == 1 && kept > 1 && kept < 4_096
+            // The first write has both pages, so any part of it is a cut one.
+            assert end.gap == (if step == 1 { kept > 0 } else { part })
+            let open = match step { 5 | 9 => whole, 6 | 10 => true, 7 | 11 => !whole, _ => false }
+            assert end.unknown == (if open { 3 } else { 0 })
+        }
+    }
+}
+
+test "t0042 a torn record is a gap, and the next run starts a new journal" {
+    let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(7) })
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(1, 3) }
+    let cut = regressions.journal.disk(regressions.journal.after_cut(d, 130))
+    defer regressions.journal.release(move cut)
+    provide { platform.Store.Memory(cut.share()) } {
+        let first = platform.journal()?
+        assert first.gap && first.unknown == 3
+        // Still told until the user cleans again.
+        let again = platform.journal()?
+        assert again.gap && again.unknown == 3
+        again.begin()?
+        assert !again.gap && again.unknown == 0
+        assert regressions.journal.run(1, 3).len() == 3
+        let after = platform.journal()?
+        assert !after.gap && after.unknown == 0
+    }
+}
+
+test "t0042 the first record of all can be torn" {
+    let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(3) })
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(1, 1) }
+    let end = told(d, 60)?
+    assert end.gap && end.unknown == 0
+}
+
+test "t0042 the start of a new journal after a gap can be torn too" {
+    let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(7) })
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(1, 3) }
+    let next = regressions.journal.after_cut(d, 130)
+    next.fail_at = .Some(1)
+    let cut = regressions.journal.disk(move next)
+    defer regressions.journal.release(move cut)
+    provide { platform.Store.Memory(cut.share()) } { let _ = regressions.journal.run(1, 1) }
+    let end = told(cut, 60)?
+    assert end.gap && end.unknown == 3
+}
+
+test "t0042 many batches neither grow the file nor hide an open one" {
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } {
+        assert regressions.journal.run(64, 64).len() == 4_096
+        let whole = platform.journal()?
+        assert whole.unknown == 0 && !whole.gap
+        whole.begin()?
+        whole.intend([regressions.journal.mark(1), regressions.journal.mark(2)])?
+        let open = platform.journal()?
+        assert open.unknown == 2 && !open.gap
+    }
+    assert std.sync.Shared.with_mutex(d, { mut s => s.safe.len() }) == platform.JOURNAL_BYTES
+}
+
+test "t0042 a full disk stops the reservation, never a run" {
+    let small = regressions.journal.disk(regressions.journal.Disk { limit: platform.JOURNAL_BYTES - 1 })
+    defer regressions.journal.release(move small)
+    provide { platform.Store.Memory(small.share()) } { assert regressions.journal.run(1, 1).is_empty() }
+    let full = regressions.journal.disk(regressions.journal.Disk { limit: platform.JOURNAL_BYTES })
+    defer regressions.journal.release(move full)
+    provide { platform.Store.Memory(full.share()) } { assert regressions.journal.run(70, 64).len() == 4_480 }
+}
+
+/// The journal of one finished run, with `byte` changed at each of `at`.
+priv fn damaged(at: [u64], byte: u8) -> Option<regressions.journal.Told> {
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(1, 64) }
+    let cut = regressions.journal.after_cut(d, 0)
+    for one in at { regressions.journal.apply(mut cut.safe, one, [byte]) }
+    regressions.journal.told(move cut)
+}
+
+test "t0042 damage in one page is a gap, and in both the journal cannot be trusted" {
+    // Page 0 has the results, page 1 the intents. Every kind of field is covered by the checksum.
+    for at in [0u64, 8, 16, 24, 32, 40, 103, 104, 112, 120, 128, 2_151, 2_152, 4_087, 4_088, 4_095] {
+        // Without the results every row is unknown.
+        let newest = damaged([at], 0xA5).get()?
+        assert newest.gap && newest.unknown == 64
+        let older = damaged([4_096 + at], 0xA5).get()?
+        assert older.gap && older.unknown == 0
+        assert damaged([at, 4_096 + at], 0xA5) is .None
+    }
+}
+
+test "t0042 a file of another size or with foreign content is refused" {
+    for size in [1u64, platform.JOURNAL_BYTES - 1, platform.JOURNAL_BYTES, platform.JOURNAL_BYTES + 1] {
+        assert regressions.journal.told(regressions.journal.Disk { safe: Vec.filled<u8>(size, 7) }) is .None
+    }
+    assert regressions.journal.told(regressions.journal.Disk { safe: Vec.filled<u8>(platform.JOURNAL_BYTES + 1, 0) }) is .None
+}
+
+/// True when the journal refuses `body`'s order of calls.
+priv fn refuses(order: str) -> bool needs { platform.Store } {
+    let two = [regressions.journal.mark(1), regressions.journal.mark(2)]
+    try {
+        let j = platform.journal()?
+        for step in order.split(" ") {
+            match step {
+                "begin" => j.begin()?,
+                "intend" => j.intend(two)?,
+                "settle" => j.settle([platform.Outcome.Requested, platform.Outcome.Unattempted])?,
+                "short" => j.settle([platform.Outcome.Requested])?,
+                "none" => j.intend([])?,
+                _ => {
+                    let many: Vec<platform.Mark> = [regressions.journal.mark(i) for i in 0..65u64]
+                    j.intend(many.view_of())?
+                }
+            }
+        }
+        false
+    } catch { platform.Lost { .. } => true }
+}
+
+test "t0042 calls out of order are refused" {
+    provide { platform.Store.Memory(regressions.journal.disk(regressions.journal.Disk {})) } {
+        assert !refuses("begin intend settle intend settle begin")
+        for bad in ["intend", "begin settle", "begin intend intend", "begin intend begin", "begin intend short",
+            "begin none", "begin many"] { assert refuses(bad) }
+    }
+}
+
+test "t0042 nothing is accepted after a failed write" {
+    let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(4) })
+    provide { platform.Store.Memory(move d) } {
+        let j = platform.journal()?
+        j.begin()?
+        let rows = [regressions.journal.mark(1)]
+        let failed: u64 = 0
+        try { j.intend(rows)? } catch { platform.Lost { .. } => failed += 1 }
+        try { j.intend(rows)? } catch { platform.Lost { .. } => failed += 1 }
+        try { j.begin()? } catch { platform.Lost { .. } => failed += 1 }
+        assert failed == 3
+    }
+}

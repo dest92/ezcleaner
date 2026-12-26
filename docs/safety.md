@@ -44,14 +44,14 @@ The scan opens files for attributes and directories for listing, and shares ever
 
 - It is literal when it is `\??\`, optionally preceded by `*` and digits, by `!`, or by both in that order, then a drive path whose components pass rule 5 and contain no `~`.
 - A literal entry overlaps a Temp group, another category's folder or a matching thumbnail file when it equals, contains or lies inside it, ignoring case, whether or not the entry exists. If it exists on a fixed drive, its final path is compared too. An overlap skips that group, folder or thumbnail.
-- Any other entry skips Temp if it has a `.` or `..` component. Otherwise it skips Temp unless its drive or a component before the doubtful part differs from the path of `L\Temp`, ignoring case.
-- A value that cannot be read, or is not `REG_MULTI_SZ`, skips Temp.
+- Any other entry skips every category if it has a `.` or `..` component. Otherwise it skips each category folder unless its drive or a component before the doubtful part differs from the path of that folder, ignoring case.
+- A value that cannot be read, or is not `REG_MULTI_SZ`, skips every category.
 
 ## Preview and consent
 
 The preview lists every row with its path and size, and totals per category. It also lists everything skipped: category, path when there is one, reason, and the program to close. Skips may be shown grouped by reason. Nothing is omitted silently.
 
-A random 128-bit ticket binds the rows, the selection and the user. It lives in memory, expires 15 minutes after the scan ends by `GetTickCount64`, and is void after an edit, cancel, new scan or exit. `clean` consumes it before any work. Cleaning never adds a row.
+A random 128-bit ticket binds the rows, the selection and the user. It lives in memory, expires 15 minutes after the scan ends by `GetTickCount64`, and is void after an edit, cancel, new scan or exit. `clean` consumes it before any work. Cleaning never adds a row. A category asked for twice is scanned once, so an object has one row and at most one attempt per run. A cancel during a scan leaves no ticket.
 
 ## Run
 
@@ -60,7 +60,7 @@ These four conditions stop everything, and the app says which one it is:
 | Condition | Rule |
 | --- | --- |
 | Elevated | The app's token is elevated, as with UAC disabled or the built-in Administrator. v1 does not run this way |
-| Running | Another instance of this user holds the journal. The second one says so and reads nothing from it |
+| Running | Another instance of this user holds the journal. The second one says so and reads nothing from it. Also the answer to a scan, clean or reset asked for while another is in progress, which goes on unchanged |
 | Journal | It cannot be reserved, verified, written or flushed |
 | Clock | Since the sample at the start of the scan, elapsed UTC and elapsed `GetTickCount64` differ by more than one second, or either went back |
 
@@ -73,13 +73,18 @@ Work through each Temp group, or each folder of another category, in **batches**
 3. For each row, open every directory from the volume root down to the parent, with `FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES`, sharing read and write but **not** delete. Only then compare each one's name, volume and 128-bit ID with the scan, and require a directory that is not a reparse point and has no cloud attribute. Hold them all until the row is closed. Attributes alone would let a parent [move away](architecture.md#native-evidence).
 4. Open the target with `FILE_READ_ATTRIBUTES | DELETE`, plus `FILE_LIST_DIRECTORY` for a directory, and no sharing. Its ID, size, creation, write and change times, attributes, link count and streams must equal the scan. A directory must be empty.
 5. Check the clock, set `FileDispositionInfo` on that same handle and close it. Never delete by path, recursively, or by changing attributes or permissions. Never retry.
-6. Flush the batch's results before the next batch.
+6. With the parents still held, look once for the same name below the parent, for attributes only and without following a link. Not there, or another ID: the row is **removed**. The same ID, or no answer, as while another program holds the object: it stays **requested**. A new object under that name is never touched.
+7. Flush the batch's results before the next batch.
 
-If a row of a Temp group is skipped, skip the rest of that group. Report each row as requested, skipped with a reason, unknown or unattempted. Never claim freed space from a request.
+If a row of a Temp group is skipped, skip the rest of that group. Report each row as removed, requested, skipped with a reason, unknown or unattempted. The app may say "deleted" (`borrado`) or claim freed space only for removed rows.
 
 ## Journal
 
-`L\ezcleaner\journal` is a 1 MiB ring of fixed-size records, neither sparse nor compressed. It is filled and flushed when the app first starts, so a full disk can still be cleaned. It is held open without sharing while the app runs. Before use, require a regular single-link file with one stream, reached without links and owned by the user. Each record has a version, sequence, run, row, file ID, action, result and checksum, and no path. A batch never overwrites records of an unfinished one. After a crash, an intent without a result is **unknown** and is never replayed. A torn last record is reported as a gap, and a new journal starts in the same reserved space. Cleaning again always needs a new scan and confirmation.
+`L\ezcleaner\journal` is 8 KiB, neither sparse nor compressed. It is filled and flushed when the app first starts, so a full disk can still be cleaned. It is held open without sharing while the app runs. `L`, `ezcleaner` and the file are opened in that order, each of the last two relative to the handle before it, and created there when missing. Both directories are held without delete sharing until the file is verified, and must be ordinary ones reached without links. So nothing is created on the far side of a link, even one put there meanwhile. Before use, require a regular single-link file with one stream, reached without links and owned by the user. It has two pages, written in turn and flushed each time. A page holds one whole batch: version, number, run, whether it is an intent or settled, up to 64 rows with their file IDs and results, and a checksum over every byte. The rest is filled from a hash of the content, so parts of two pages never make a sound one. It has no path. Each write replaces the older page, so the last truth stays in the other one until the new page is on disk. The two numbers must follow each other; they go round and have no end.
+
+The page with the newest number tells what happened: an intent without results means that its rows are **unknown**, and they are never replayed. If the other page is damaged, by a cut write or in any other way, that is reported as a gap. Every byte belongs to a page, so any damaged byte is noticed. Only an empty or missing file is a first use and starts silently. A file that is short or has no sound page is damaged. If it holds only zeros and parts of the first two, empty pages, a cut first write may have left it, but so may damage. It is then set up again without asking, by the writes of the reset below, and told as a gap. Any other damaged file is refused until the user resets it. Unknown rows and gaps are reported until the user's next confirmed clean, whose first write replaces the older or damaged page. Cleaning again always needs a new scan and confirmation.
+
+The app may offer to reset a damaged journal, with an explicit confirmation of its own. The reset passes the same file checks and works on the same open file. It writes and flushes one page that says so, newer than whatever the other page holds, and only then brings a short file to full size. A cut therefore leaves the journal damaged, reset or with a gap, never an old clean result. A file that cannot be read is not reset. The reset never deletes or replaces the file by path, touches nothing else, and reports that the previous result is unknown. It never leads into a clean: a new scan and confirmation follow.
 
 ## Settings and startup entries
 

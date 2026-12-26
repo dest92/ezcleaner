@@ -1,0 +1,132 @@
+/// A scripted scan and run behind the real `Cleaner`, with a clock moved by hand.
+namespace regressions.cleaner
+
+/// A run records every row it was handed, so a test can prove that nothing ran.
+pub struct World {
+    pub ticks_ms: u64 = 1_000_000
+    pub utc_ms: i64 = 2_000_000_000_000
+    /// How far UTC alone moves while the scan works.
+    pub jump_ms: i64 = 0
+    pub rows: u64 = 2
+    pub running: Vec<str> = []
+    pub pending: Vec<str> = []
+    pub elevated: bool = false
+    /// The journal cannot be read until it is reset.
+    pub damaged: bool = false
+    pub resets: u64 = 0
+    /// Another instance has the journal.
+    pub held: bool = false
+    pub unknown: u64 = 0
+    pub ran: Vec<str> = []
+    /// Calls of `Random`, so every ticket differs; `short` cuts its answer.
+    pub draws: u8 = 0
+    pub short: bool = false
+}
+
+pub fn world(move w: World) -> std.sync.Shared<std.sync.Mutex<World>> { std.sync.Shared.new_mutex<World>(move w) }
+
+pub fn release(move w: std.sync.Shared<std.sync.Mutex<World>>) { std.sync.Shared.release_mutex(move w) }
+
+/// The rows that reached the run.
+pub fn ran(w: std.sync.Shared<std.sync.Mutex<World>>) -> Vec<str> { std.sync.Shared.with_mutex(w, { mut s => s.ran.clone() }) }
+
+/// Nothing special about the machine but what the world says. No identities.
+pub layer platform.Machine.Hand(move w: std.sync.Shared<std.sync.Mutex<World>>): platform.Machine {
+    defer release(move w)
+
+    fn running() -> Vec<str> fails { platform.Unreadable } { std.sync.Shared.with_mutex(w, { mut s => s.running.clone() }) }
+    fn pending() -> Vec<platform.Target> fails { platform.Unreadable } {
+        [platform.pending_target(raw) for raw in std.sync.Shared.with_mutex(w, { mut s => s.pending.clone() })]
+    }
+    fn sync_roots() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn lineage(_dir: str) -> Vec<platform.FileId> fails { platform.Fault } { fail platform.Fault.Missing }
+    fn ticks_ms() -> u64 { std.sync.Shared.with_mutex(w, { mut s => s.ticks_ms }) }
+    fn elevated() -> bool fails { platform.Unreadable } { std.sync.Shared.with_mutex(w, { mut s => s.elevated }) }
+}
+
+pub layer std.sys.Clock.Hand(move w: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Clock {
+    defer release(move w)
+
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sync.Shared.with_mutex(w, { mut s => s.utc_ms }) * 1_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+/// Different bytes on every call.
+pub layer std.sys.Random.Count(move w: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Random {
+    defer release(move w)
+
+    fn bytes(count: u64) -> Vec<u8> {
+        std.sync.Shared.with_mutex(w, { mut s =>
+            s.draws += 1
+            Vec.filled<u8>(if s.short { 15 } else { count }, s.draws)
+        })
+    }
+}
+
+/// Every root exists and holds `rows` old files. Listing takes three seconds.
+pub layer platform.Disk.Hand(move w: std.sync.Shared<std.sync.Mutex<World>>): platform.Disk {
+    defer release(move w)
+
+    fn open_root(root: str) -> platform.Dir fails { platform.Fault } { platform.Dir { handle: 0, path: root.clone() } }
+    fn open_dir(_parent: platform.Dir, _name: str, _id: platform.FileId) -> platform.Dir fails { platform.Fault } { fail platform.Fault.Missing }
+    fn list(_dir: platform.Dir) -> Vec<platform.Entry> fails { platform.Fault } {
+        let rows = std.sync.Shared.with_mutex(w, { mut s =>
+            s.ticks_ms += 3_000
+            s.utc_ms += 3_000 + s.jump_ms
+            s.rows
+        })
+        [platform.Entry { name: "row${i}", shape: .File, bytes: 1, created_s: OLD_S, modified_s: OLD_S, changed_s: OLD_S }
+            for i in 0..rows]
+    }
+    fn plain(_dir: platform.Dir, _name: str) fails { platform.Fault } { () }
+    fn close(_dir: platform.Dir) { () }
+}
+
+priv const OLD_S: u64 = 1_900_000_000
+
+pub layer platform.Engine.Spy(move w: std.sync.Shared<std.sync.Mutex<World>>): platform.Engine {
+    defer release(move w)
+
+    fn run(c: platform.Confirmed, go: u64 -> bool) -> platform.Done fails { platform.Stop } {
+        let outcomes: Vec<platform.Outcome> = []
+        for p in c.plans {
+            for i in 0..p.items.len() {
+                if !go(outcomes.len()) { outcomes.push(.Unattempted); continue }
+                std.sync.Shared.with_mutex(w, { mut s => s.ran.push(p.row(i).path.clone()) })
+                outcomes.push(.Requested)
+            }
+        }
+        platform.Done { outcomes, stopped: .None }
+    }
+
+    fn past() -> platform.Past fails { platform.Stop } {
+        if std.sync.Shared.with_mutex(w, { mut s => s.held }) { fail platform.Stop.Running }
+        if std.sync.Shared.with_mutex(w, { mut s => s.damaged }) { fail platform.Stop.Journal }
+        platform.Past { unknown: std.sync.Shared.with_mutex(w, { mut s => s.unknown }), gap: false }
+    }
+
+    fn reset() fails { platform.Stop } {
+        std.sync.Shared.with_mutex(w, { mut s =>
+            s.damaged = false
+            s.resets += 1
+        })
+    }
+}
+
+/// Why `clean` refused, or `.None` when it ran.
+pub fn refusal(t: platform.Ticket) -> Option<platform.Stop> needs { platform.Cleaner } {
+    try {
+        let _ = platform.Cleaner.clean(t, { _n => true })?
+        .None
+    } catch { why => .Some(why) }
+}
+
+/// Why `scan` refused, or `.None` when it answered.
+pub fn scan_refusal() -> Option<platform.Stop> needs { platform.Cleaner } {
+    try {
+        let _ = platform.Cleaner.scan([.Temp], { _p => true })?
+        .None
+    } catch { why => .Some(why) }
+}

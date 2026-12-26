@@ -1,0 +1,128 @@
+/// t0052 (contract S12): a real process killed at every boundary of a real clean. The journal
+/// it leaves and the files that are left tell the same story, and nothing is done again.
+namespace regressions.t0052
+
+/// The newest page of the documented format: its state, its first row, and the ID and result of
+/// each row. Two pages of 4,096 bytes, number at 8, state at 24 (1 settled, 2 intent), count at 32,
+/// a result for each row from 40, then 32 bytes a row from 104 with the low half of the ID last.
+priv struct Newest { state: u64, first: u64, ids: Vec<u64>, results: Vec<u8> }
+
+priv fn newest(raw: Vec<u8>) -> Newest {
+    let at = if regressions.t0053.word(raw, 8) > regressions.t0053.word(raw, 4_104) { 0 } else { 4_096 }
+    let n = regressions.t0053.word(raw, at + 32)
+    Newest { state: regressions.t0053.word(raw, at + 24), first: if n == 0 { 0 } else { regressions.t0053.word(raw, at + 104) }
+        ids: [regressions.t0053.word(raw, at + 128 + 32 * i) for i in 0..n], results: [raw[at + 40 + i] for i in 0..n] }
+}
+
+/// Two rows in a Temp group and three in a cache, in the yard of the process. `manifest` has the name
+/// and ID of each, and lets the process go on.
+priv fn fill(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let local = "${folder}\\yard\\AppData\\Local"
+    let manifest = ""
+    for name in ["Temp\\g\\a", "Temp\\g\\b", "D3DSCache\\a", "D3DSCache\\b", "D3DSCache\\sub\\c"] {
+        regressions.run.put("${local}\\${name}", name)?
+        manifest.push("${name}|${std.sys.Fs.stat("${local}\\${name}")?.inode}\n")
+    }
+    // Whole at once, for a process that waits for it.
+    std.sys.write_text("${folder}\\manifest.new", manifest)?
+    std.sys.Fs.rename("${folder}\\manifest.new", "${folder}\\manifest")?
+}
+
+/// What one killed process left.
+@derive(Copy)
+priv struct Left { gone: u64, unknown: u64, ended: bool }
+
+/// Runs the clean until boundary `step`, and compares the journal with the disk.
+priv fn killed(exe: str, folder: str, step: u64) -> Left
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, platform.Native }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, platform.Stop, platform.Lost } {
+    let home = "${folder}\\yard"
+    // Those inside the yard would need it before the process has made it.
+    regressions.run.plant_outside(home)
+    let c = std.sys.command(exe)
+    c.args = ["clean", folder.clone(), "${step}"]
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false })?
+    let tries: u64 = 0
+    while !regressions.run.there("${folder}\\ready") && tries < 2_000 {
+        std.sys.Clock.sleep(std.time.millis(2))
+        tries += 1
+    }
+    try { fill(folder)? } catch { why => {
+        std.sys.IoChild.abort(move child)
+        fail why
+    } }
+    let end = std.sys.IoChild.close_exit(move child)?
+    let ended = regressions.run.there("${folder}\\done")
+    assert ended == (end == std.sys.Exit.Code { code: 0 })
+    regressions.run.sing_outside(home)
+    let local = "${home}\\AppData\\Local"
+    let last = newest(std.sys.Fs.read("${local}\\ezcleaner\\journal")?)
+    let left = Left { gone: 0, unknown: 0, ended }
+    let present: Vec<bool> = []
+    for line in std.sys.Fs.read_text("${folder}\\manifest")?.trim().split("\n") {
+        let cut = line.find("|")?
+        let id = std.num.parse_u64(line[cut + 1..].clone())?
+        let there = regressions.run.there("${local}\\${line[0..cut]}")
+        let row = present.len()
+        if row >= last.first && row < last.first + last.ids.len() {
+            // This row, and it went only after its intent. A result is only written for what went.
+            assert last.ids[row - last.first] == id
+            let result = last.results[row - last.first]
+            if last.state == 2 { left.unknown += 1; assert result == 0 } else { assert result == 1 && !there }
+        } else {
+            // Rows before the last batch are done. Nobody has touched those after it.
+            assert there == (last.ids.is_empty() || row >= last.first)
+        }
+        if !there { left.gone += 1 }
+        present.push(there)
+    }
+    // The next start reports exactly the rows without a result, and touches none of them.
+    provide { platform.Store.Win(local) } {
+        for _ in 0..2u64 {
+            let j = platform.journal()?
+            assert j.unknown == left.unknown && !j.gap
+        }
+    }
+    let i: u64 = 0
+    for line in std.sys.Fs.read_text("${folder}\\manifest")?.trim().split("\n") {
+        assert regressions.run.there("${local}\\${line[0..line.find("|")?]}") == present[i]
+        i += 1
+    }
+    left
+}
+
+@target(os: "windows")
+test "t0052 killed at any boundary, the journal knows every file that went" {
+    provide { std.sys.Host, platform.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let exe = "${t.path()}\\crash.exe".replace("/", "\\")
+        let build = std.sys.command("blood")
+        // A store of its own: a newer build in the same store stops this one ("superseded").
+        build.args = ["build", "crash", "-o", exe.clone(), "--slot", "t0052"]
+        let built = std.sys.Process.run_status(build)?
+        // The comparison shows what the compiler said.
+        if built.status != (std.sys.Exit.Code { code: 0 }) { assert "${built.stdout}${built.stderr}" == "" }
+        assert built.status == std.sys.Exit.Code { code: 0 }
+        let last: u64 = 0
+        let seen: Set<(u64, u64)> = Set.new<(u64, u64)>()
+        // Until a process outlives its step. The bound only ends a test gone wrong.
+        for step in 0..200u64 {
+            let l = killed(exe, regressions.run.made(t.path(), "s${step}")?, step)?
+            // Files only go in order, as the steps go by.
+            assert l.gone >= last
+            last = l.gone
+            let _ = seen.insert((l.gone, l.unknown))
+            if l.ended {
+                assert l.gone == 5 && l.unknown == 0 && step > 30
+                break
+            }
+        }
+        assert last == 5
+        // Killed before a batch, after each file of it, and after its results: two batches.
+        for story in [(0u64, 0u64), (0, 2), (1, 2), (2, 2), (2, 0), (2, 3), (3, 3), (4, 3), (5, 3), (5, 0)] {
+            assert seen.contains(story)
+        }
+        assert seen.len() == 10
+    }
+}

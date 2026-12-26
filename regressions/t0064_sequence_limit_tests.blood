@@ -1,0 +1,42 @@
+/// t0064 (contract Journal, review 0031 F3): there is no last number. A run on a page with any
+/// number leaves a journal that is read back.
+namespace regressions.t0064
+
+test "t0064 a run over any number, also where numbers go round, is read back" {
+    for top in [0u64, 1u64 << 61, 1u64 << 62, std.u64.MAX / 2, std.u64.MAX - 7] {
+        for more in 0..8u64 {
+            let newest = top + more
+            let old = regressions.t0061.page(if newest == 0 { std.u64.MAX } else { newest - 1 }, 1, [])
+            let new = regressions.t0061.page(newest, 2, [0, 0])
+            let data = if newest % 2 == 0 { regressions.t0061.file(new, old) } else { regressions.t0061.file(old, new) }
+            let d = regressions.journal.disk(regressions.journal.Disk { safe: move data })
+            defer regressions.journal.release(move d)
+            provide { platform.Store.Memory(d.share()) } {
+                let first = platform.journal()?
+                assert first.unknown == 2 && !first.gap
+                for size in [1u64, 64, 3] {
+                    assert regressions.journal.run(3, size).len() == 3 * size
+                    let end = platform.journal()?
+                    assert !end.gap && end.unknown == 0
+                }
+                // What is reported is this run, not something older with a higher number.
+                let j = platform.journal()?
+                j.begin()?
+                j.intend([regressions.journal.mark(1), regressions.journal.mark(2), regressions.journal.mark(3)])?
+                let open = platform.journal()?
+                assert open.unknown == 3 && !open.gap
+            }
+        }
+    }
+}
+
+test "t0064 a run whose start could not be written does not start" {
+    for step in 0..2u64 {
+        let data = regressions.t0061.file(regressions.t0061.page(0, 1, []), regressions.t0061.page(std.u64.MAX, 1, []))
+        provide { platform.Store.Memory(regressions.journal.disk(regressions.journal.Disk {
+            safe: move data, fail_at: .Some(step) })) } {
+            let j = platform.journal()?
+            for _ in 0..2u64 { assert (try j.begin()).is_err() }
+        }
+    }
+}

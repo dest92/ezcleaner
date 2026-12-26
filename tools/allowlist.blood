@@ -5,11 +5,13 @@ namespace tools
 /// This replaces `allow_win_ro` and the `allow_fs` symbol boolean.
 fn symbol_allowed_files(sym: str) -> Vec<str> {
     match sym {
-        "CreateFileW" => ["platform/win.blood", "platform/store.blood"],
+        "CreateFileW" => ["platform/win.blood", "platform/store.blood", "regressions/run_fakes_tests.blood"],
+        "CloseHandle" => ["platform/win.blood", "regressions/run_fakes_tests.blood"],
         "SetFileInformationByHandle" | "ez_hold_at" => ["platform/delete.blood"],
-        "CreateDirectoryW" | "ReadFile" | "WriteFile" | "FlushFileBuffers" |
+        "CreateDirectoryW" => ["platform/delete.blood"],
+        "ez_journal_at" | "ReadFile" | "WriteFile" | "FlushFileBuffers" |
         "GetSecurityInfo" | "EqualSid" | "LocalFree" => ["platform/store.blood"],
-        "ez_open_at" | "GetTickCount64" | "GetTokenInformation" | "CloseHandle" |
+        "ez_open_at" | "GetTickCount64" | "GetTokenInformation" |
         "GetFileInformationByHandleEx" | "GetFinalPathNameByHandleW" |
         "GetVolumeInformationByHandleW" | "GetDriveTypeW" | "GetLastError" |
         "GetCurrentProcess" | "OpenProcessToken" | "GetUserProfileDirectoryW" |
@@ -39,17 +41,18 @@ fn wrapper_allowed_files(svc: str, meth: str) -> Vec<str> {
         return match meth {
             "dispose" => ["platform/delete.blood"],
             "hold_at" => ["platform/hold.blood"],
+            "make_dir" => ["platform/delete.blood"],
             _ => [],
         }
     }
     if svc == "Kernel32" && meth == "create_file" {
-        return ["platform/handles.blood", "platform/machine_win.blood", "regressions/run_fakes_tests.blood"]
+        return ["platform/handles.blood", "platform/machine_win.blood", "platform/store.blood", "platform/store_tests.blood"]
     }
     if svc == "JournalApi" {
         return match meth {
             "make_dir" => ["platform/store.blood", "platform/delete.blood"],
             "open" => ["platform/store.blood", "platform/store_tests.blood"],
-            "read" | "write" | "flush" | "owner" | "same_sid" | "free" => ["platform/store.blood"],
+            "open_in" | "read" | "write" | "flush" | "owner" | "same_sid" | "free" => ["platform/store.blood"],
             _ => [],
         }
     }
@@ -73,9 +76,9 @@ fn is_allowed_std_ref(row: str, pkg: str, ns: str, item: str) -> bool {
     if ns == "sys" {
         return match row {
             "prod" => pkg == "platform" && in_list(item, ["Clock", "Fs", "IoError", "Random", "utf8_to_utf16_nul"]),
-            "test" => in_list(item, ["Clock", "Command", "Env", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Output", "Process", "Stdio", "argv_command", "run_batch", "utf8_to_utf16_nul", "write_text"]),
-            "regressions" => in_list(item, ["Clock", "Command", "Exit", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Process", "Random", "command", "utf8_to_utf16_nul", "write_text"]),
-            "crash" => in_list(item, ["Fs", "Host", "IoError", "Process", "write_text"]),
+            "test" => in_list(item, ["Clock", "Command", "Env", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Output", "Process", "Stdio", "argv_command", "command", "run_batch", "utf8_to_utf16_nul", "write_text"]),
+            "regressions" => in_list(item, ["Clock", "Command", "Exit", "Fs", "Host", "IoChild", "IoError", "MemFs", "Nonzero", "Process", "Random", "SpawnOptions", "command", "spawn_io", "utf8_to_utf16_nul", "write_text"]),
+            "crash" => in_list(item, ["Clock", "Env", "Fs", "Host", "IoError", "Process", "Random", "write_text"]),
             _ => false,
         }
     }
@@ -88,11 +91,12 @@ fn is_allowed_std_ref(row: str, pkg: str, ns: str, item: str) -> bool {
 fn pkg_link_allowed(pkg: str, field: str) -> Vec<str> {
     if pkg == "platform" {
         return match field {
-            "c_sources" => ["native/open.c", "native/clean.c"],
+            "c_sources" => ["native/open.c", "native/clean.c", "native/journal.c"],
             "libs" => ["kernel32", "advapi32", "userenv", "shell32", "ole32", "ntdll"],
             _ => [],
         }
     }
+    if pkg == "regressions" && field == "libs" { return ["kernel32"] }
     if pkg == "app" {
         return match field {
             "c_sources" => ["native.c"],
@@ -111,6 +115,9 @@ fn allowed_c_calls(rel: str) -> Option<Vec<str>> {
     match rel {
         "platform/native/open.c" | "platform/native/clean.c" => .Some([
             "InitializeObjectAttributes", "NtCreateFile", "RtlNtStatusToDosError",
+        ]),
+        "platform/native/journal.c" => .Some([
+            "InitializeObjectAttributes", "NtCreateFile", "RtlInitUnicodeString", "RtlNtStatusToDosError",
         ]),
         "app/native.c" => .Some([
             "CloseHandle", "CreateIconFromResourceEx", "CreateWaitableTimerExW",

@@ -1,0 +1,73 @@
+/// t0069 (contract Journal, review 0031 F4): what another program can do to the journal's folders
+/// between two of our steps. In this package because `hold_with` is private. Only inside a TempDir.
+namespace platform
+
+// Turns an empty folder into a junction where it stands: FSCTL_SET_REPARSE_POINT with
+// FILE_WRITE_ATTRIBUTES, which no sharing mode forbids.
+priv const CONVERT: str = "param($$dir, $$far); $$ErrorActionPreference = 'Stop'
+$$k = Add-Type -PassThru -Name K -Namespace T -MemberDefinition '
+[DllImport(\"kernel32\", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr CreateFileW(string p, uint a, uint s, IntPtr x, uint d, uint f, IntPtr t);
+[DllImport(\"kernel32\", SetLastError=true)] public static extern bool DeviceIoControl(IntPtr h, uint c, byte[] i, int n, IntPtr o, int m, out int r, IntPtr v);
+[DllImport(\"kernel32\")] public static extern bool CloseHandle(IntPtr h);'
+$$h = $$k::CreateFileW($$dir, 0x100, 7, 0, 3, 0x02200000, 0); if ($$h -eq -1) { throw 'open' }
+$$u = [Text.Encoding]::Unicode; $$s = $$u.GetBytes('\\??\\' + $$far); $$p = $$u.GetBytes($$far)
+$$w = { param($$v) [BitConverter]::GetBytes([uint16]$$v) }
+$$body = [byte[]]((& $$w 0) + (& $$w $$s.Length) + (& $$w ($$s.Length + 2)) + (& $$w $$p.Length) + $$s + 0 + 0 + $$p + 0 + 0)
+$$b = [byte[]](3, 0, 0, 0xA0) + (& $$w $$body.Length) + 0 + 0 + $$body
+$$n = 0; if (-not $$k::DeviceIoControl($$h, 0x900A4, $$b, $$b.Length, 0, 0, [ref]$$n, 0)) { throw 'convert' }
+$$null = $$k::CloseHandle($$h)"
+
+priv fn convert(dir: str, far: str, script: str) needs { std.sys.Process } {
+    let c = std.sys.command("pwsh")
+    c.args = ["-NoProfile", "-NonInteractive", "-File", script.clone(), dir.clone(), far.clone()]
+    let done: Option<std.sys.Output> = try std.sys.Process.run(c)
+    assert done is .Some
+}
+
+@target(os: "windows")
+test "store: t0069 neither folder can move while the journal is opened" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Kernel32, Userenv, JournalApi } {
+            let local = "${real_dir(t.path())?}\\local"
+            std.sys.Fs.make_dir_all(local)?
+            let h = hold_with(local, { at =>
+                assert (try std.sys.Fs.rename(local, "${local}2")).is_err()
+                if at == "file" { assert (try std.sys.Fs.rename("${local}\\ezcleaner", "${local}\\away")).is_err() }
+            })?
+            // The file is held, but no longer the way to it.
+            close_handle(h)
+            std.sys.Fs.rename("${local}\\ezcleaner", "${local}\\away")?
+        }
+    }
+}
+
+@target(os: "windows")
+test "store: t0069 nothing is created behind a folder turned into a junction in place" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Kernel32, Userenv, JournalApi } {
+            let root = real_dir(t.path())?
+            let script = "${root}\\convert.ps1"
+            std.sys.write_text(script, CONVERT)?
+            for when in ["folder", "file"] {
+                let local = "${root}\\${when}"
+                let far = "${root}\\far-${when}"
+                std.sys.Fs.make_dir_all(local)?
+                std.sys.Fs.make_dir_all(far)?
+                let why = try {
+                    close_handle(hold_with(local, { at =>
+                        if at == when { convert(if at == "file" { "${local}\\ezcleaner" } else { local.clone() }, far, script) }
+                    })?)
+                    Stop.Ticket
+                } catch { stop => stop }
+                assert why == .Journal
+                assert std.sys.Fs.list(far)?.is_empty()
+                // It is a junction by now, so the test did what it says.
+                assert is_link(if when == "file" { "${local}\\ezcleaner" } else { local })?
+            }
+        }
+    }
+}

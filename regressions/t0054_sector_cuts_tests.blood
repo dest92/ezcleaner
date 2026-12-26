@@ -1,0 +1,81 @@
+/// t0054 (contract S12): the power goes while any set of the 512-byte sectors not flushed yet
+/// has reached the disk. Over many runs in one file, no touched row is ever forgotten and no journal is lost.
+namespace regressions.t0054
+
+priv fn next(mut r: u64) -> u64 {
+    r ^= r << 13
+    r ^= r >> 7
+    r ^= r << 17
+    r
+}
+
+/// The disk after the cut, from none of the sectors to all of them.
+pub fn cut(d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>, mut r: u64) -> Vec<u8> {
+    let odds = next(mut r) % 5
+    let safe: Vec<u8> = std.sync.Shared.with_mutex(d, { mut s => s.safe.clone() })
+    let writes: Vec<(u64, Vec<u8>)> = std.sync.Shared.with_mutex(d, { mut s => [(w.at, w.bytes.clone()) for w in s.cache] })
+    for w in writes {
+        let (at, bytes) = w
+        let pos = at
+        while pos < at + bytes.len() {
+            let stop = (pos / 512 + 1) * 512
+            let end = if stop < at + bytes.len() { stop } else { at + bytes.len() }
+            if next(mut r) % 4 < odds { regressions.journal.apply(mut safe, pos, bytes.view_of()[pos - at..end - at]) }
+            pos = end
+        }
+    }
+    safe
+}
+
+/// Rows from `first` on that have a result in the page with the results of the last batch.
+priv fn results(raw: Vec<u8>, first: u64) -> u64 {
+    let n: u64 = 0
+    for page in 0..2u64 {
+        let at = 4_096 * page
+        if regressions.t0053.word(raw, at + 24) != 1 { continue }
+        for i in 0..64u64 {
+            if raw[at + 40 + i] != 0 && regressions.t0053.word(raw, at + 104 + 32 * i) >= first { n += 1 }
+        }
+    }
+    n
+}
+
+/// Twelve cuts in a row on one disk. Returns the cuts that left an open row, and those refused.
+priv fn lives(seed: u64) -> (u64, u64) {
+    let r = seed * 0x9E37_79B1 + 7
+    let safe: Vec<u8> = []
+    let open: u64 = 0
+    let lost: u64 = 0
+    for _ in 0..12u64 {
+        let size = [1u64, 3, 7, 33, 64][next(mut r) % 5]
+        let batches = if next(mut r) % 6 == 0 { 64 + next(mut r) % 8 } else { 1 + next(mut r) % 6 }
+        let fail_at = next(mut r) % (batches * 4 + 6)
+        let d = regressions.journal.disk(regressions.journal.Disk { safe: safe.clone(), fail_at: .Some(fail_at) })
+        defer regressions.journal.release(move d)
+        let touched: u64 = 0
+        provide { platform.Store.Memory(d.share()) } { touched = regressions.journal.run(batches, size).len() }
+        safe = cut(d, mut r)
+        match regressions.journal.told(regressions.journal.Disk { safe: safe.clone() }) {
+            // One page always survives.
+            .None => lost += 1,
+            .Some(told) => if touched > 0 {
+                // Every row of the last batch touched has a result or is unknown.
+                assert told.unknown + results(safe, touched - size) >= size
+                if told.unknown > 0 { open += 1 }
+            },
+        }
+    }
+    (open, lost)
+}
+
+test "t0054 a cut at any sectors never hides a touched row" {
+    let open: u64 = 0
+    let lost: u64 = 0
+    for seed in 1..31u64 {
+        let (o, l) = lives(seed)
+        open += o
+        lost += l
+    }
+    // The cases that matter did happen.
+    assert open > 20 && lost == 0
+}

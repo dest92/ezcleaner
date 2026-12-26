@@ -86,7 +86,7 @@ test "architecture enforces manifest caps table, test_caps, deps, and missing ca
     let p = "Package { name: \"platform\" caps: [.Fs, .Clock] test_caps: [.Process, .Scheduler, .Fs] deps: [Dep { name: \"core\" }] }"
     let a = "Package { name: \"app\" caps: [] deps: [Dep { name: \"platform\" } Dep { name: \"core\" } Dep { name: \"ui\" } Dep { name: \"ui.app\" }] }"
     let t = "Package { name: \"tools\" caps: [.Fs, .Process, .Env, .Stdio] }"
-    let r = "Package { name: \"regressions\" caps: [] test_caps: [.Fs, .Env, .Clock] }"
+    let r = "Package { name: \"regressions\" caps: [.Fs, .Clock, .Random, .Process] test_caps: [.Fs, .Env, .Clock] }"
     let base = ArchInputs { ws, core_pkg: c, plat_pkg: p, app_pkg: a, tools_pkg: t, reg_pkg: r, crash_pkg: "" }
     assert check_architecture(base).is_empty()
     assert has_msg(check_architecture(ArchInputs { core_pkg: "Package { name: \"core\" caps: [.Fs] }", ..base.clone() }), "cap")
@@ -104,6 +104,24 @@ test "architecture enforces manifest caps table, test_caps, deps, and missing ca
     assert check_architecture(ArchInputs { ws: ws_c.clone(), crash_pkg: cr_ok, ..base.clone() }).is_empty()
     assert has_msg(check_architecture(ArchInputs { ws: ws_c, crash_pkg: "Package { name: \"crash\" caps: [.Net] }", ..base.clone() }), ".Net")
     assert has_msg(check_architecture(ArchInputs { ws: "Workspace { members: [\"core\", \"extra\"] }", ..base }), "extra")
+}
+
+test "regressions declares exactly its four caps" {
+    let msg = "exactly [.Fs, .Clock, .Random, .Process]"
+    let right = with_caps(".Fs, .Clock, .Random, .Process")
+    assert !has_msg(right, "regressions/package.blood")
+    assert !has_msg(with_caps(".Process, .Random, .Clock, .Fs"), "regressions/package.blood")
+    // One more, one other, one less, one twice.
+    let more = with_caps(".Fs, .Clock, .Random, .Process, .Env")
+    assert has_msg(more, "disallowed cap '.Env'") && has_msg(more, msg)
+    let other = with_caps(".Fs, .Clock, .Net, .Process")
+    assert has_msg(other, "disallowed cap '.Net'") && has_msg(other, msg)
+    assert has_msg(with_caps(".Fs, .Clock, .Process"), msg) && has_msg(with_caps(".Fs, .Fs, .Clock, .Random"), msg)
+}
+
+fn with_caps(caps: str) -> Vec<str> {
+    let reg = "Package { name: \"regressions\" caps: [${caps}] }"
+    check_architecture(ArchInputs { ws: "Workspace { members: [\"regressions\"] }", core_pkg: "", plat_pkg: "", app_pkg: "", tools_pkg: "", reg_pkg: reg, crash_pkg: "" })
 }
 
 test "features validates json, uniqueness, states, deps and evidence" {

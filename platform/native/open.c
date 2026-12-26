@@ -1,6 +1,6 @@
 /* The one C file: opening a name inside an open directory, which Blood cannot express.
    It can only look: the disposition is FILE_OPEN, which never creates, and the access
-   is reading attributes, plus listing for a directory. */
+   is reading attributes, plus listing for a directory that is to be read. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winternl.h>
@@ -10,10 +10,13 @@
 #define FILE_OPEN_NO_RECALL 0x00400000
 #endif
 
+/* Anything else opens a file or a directory, for its attributes only. */
+enum { FOLDER = 0, PLAIN_FILE = 1 };
+
 /* Returns a handle, or a negated Win32 error code. `name` is exactly one component, so
    no link can be followed on the way to it, and FILE_OPEN_REPARSE_POINT opens a link
    itself rather than its target. */
-int64_t ez_open_at(int64_t parent, const uint16_t *name, uint64_t units, int32_t file)
+int64_t ez_open_at(int64_t parent, const uint16_t *name, uint64_t units, int32_t what)
 {
     UNICODE_STRING text;
     OBJECT_ATTRIBUTES at;
@@ -33,9 +36,9 @@ int64_t ez_open_at(int64_t parent, const uint16_t *name, uint64_t units, int32_t
     text.Buffer = (PWSTR)name;
     text.Length = text.MaximumLength = (USHORT)(units * 2);
     InitializeObjectAttributes(&at, &text, 0, (HANDLE)(intptr_t)parent, NULL);
-    if (file)
+    if (what == PLAIN_FILE)
         options |= FILE_NON_DIRECTORY_FILE;
-    else
+    else if (what == FOLDER)
         access |= FILE_LIST_DIRECTORY;
     status = NtCreateFile(&opened, access, &at, &io, NULL, 0,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN, options, NULL, 0);

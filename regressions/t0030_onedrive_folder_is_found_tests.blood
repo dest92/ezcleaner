@@ -4,7 +4,7 @@ namespace regressions.t0030
 
 @target(os: "windows")
 test "t0030 Windows resolves the OneDrive folder" {
-    provide { platform.Kernel32, platform.Advapi32, platform.Shell32, platform.Userenv,
+    provide { platform.Native,
         platform.Folders.Win } {
         let at = platform.Folders.known(.OneDrive, false)?
         assert !at.is_empty()

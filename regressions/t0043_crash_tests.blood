@@ -1,0 +1,47 @@
+/// t0043 (contract S12): a real process killed before each write and flush of the real
+/// journal. Every row it touched has a result or is reported, and nothing is done again.
+namespace regressions.t0043
+
+priv fn command(program: str, args: Vec<str>) -> std.sys.Command {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c
+}
+
+priv fn touched(local: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n: u64 = 0
+    for e in std.sys.Fs.list(local)? { if e.name.starts_with("touched") { n += 1 } }
+    n
+}
+
+@target(os: "windows")
+test "t0043 a killed run is reported and never replayed" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let exe = t.join("crash.exe")?
+        // A store of its own: a newer build in the same store stops this one ("superseded").
+        let built = std.sys.Process.run_status(command("blood", ["build", "crash", "-o", exe.clone(), "--slot", "t0043"]))?
+        // The comparison shows what the compiler said.
+        if built.status != (std.sys.Exit.Code { code: 0 }) { assert "${built.stdout}${built.stderr}" == "" }
+        // Before operation n: rows touched, rows without a result. Twelve operations in all.
+        let expected = [(0u64, 0u64), (0, 0), (0, 0), (0, 0), (0, 0), (0, 2), (2, 2), (2, 0), (2, 0), (2, 2),
+            (4, 2), (4, 0), (4, 0)]
+        for step in 0..expected.len() {
+            let local = t.join("run${step}")?.replace("/", "\\")
+            std.sys.Fs.make_dir_all(local)?
+            let end = std.sys.Process.run_status(command(exe, [local.clone(), "${step}"]))?
+            // The last one is not killed.
+            assert (end.status == std.sys.Exit.Code { code: 0 }) == (step == 12)
+            let (rows, open) = expected[step]
+            assert touched(local)? == rows
+            provide { platform.Native } {
+                provide { platform.Store.Win(local) } {
+                    let j = platform.journal()?
+                    assert j.unknown == open && !j.gap
+                }
+            }
+            assert touched(local)? == rows
+        }
+    }
+}

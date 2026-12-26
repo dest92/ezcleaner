@@ -1,0 +1,32 @@
+/// t0046 (contract S11): a busy or refused file is left alone, once, and its neighbors go.
+namespace regressions.t0046
+
+@target(os: "windows")
+test "t0046 a reader or a denied right keeps one cache file, with no second attempt" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for what in ["reader", "denied"] {
+            let y = regressions.run.yard(regressions.run.made(t.path(), what)?)?
+            let dir = "${y.path}\\AppData\\Local\\D3DSCache"
+            for f in ["a", "mine", "near"] { regressions.run.put("${dir}\\${f}")? }
+            let held: Vec<i64> = []
+            // It shares everything, and still reads.
+            if what == "reader" { held.push(regressions.run.hold("${dir}\\mine", 7)?) } else {
+                regressions.run.change("denied", "${dir}\\mine")?
+            }
+            let w = regressions.run.world(regressions.run.World {})
+            defer regressions.run.release(move w)
+            let d = regressions.journal.disk(regressions.journal.Disk {})
+            defer regressions.journal.release(move d)
+            let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Shader]) }
+            regressions.run.let_go(held)
+            if what == "denied" { regressions.run.sh("icacls \"${dir}\" /reset /t")? }
+            assert r.of("\\mine")? == .Skipped(if what == "reader" { .Busy } else { .Denied })
+            assert regressions.run.there("${dir}\\mine")
+            for f in ["a", "near"] { assert r.of("\\${f}")? == .Removed && !regressions.run.there("${dir}\\${f}") }
+            // Two questions for a row that goes, one for the row that could not be opened.
+            assert std.sync.Shared.with_mutex(w, { mut s => s.fenced }) == 5
+        }
+    }
+}

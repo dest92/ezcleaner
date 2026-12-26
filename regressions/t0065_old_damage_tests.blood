@@ -1,0 +1,20 @@
+/// t0065 (contract Journal, review 0031 F5): damage is told wherever it is, not only next to the last write.
+namespace regressions.t0065
+
+test "t0065 damage of any sector is told, after a run of any length" {
+    for batches in [1u64, 2, 63, 64] {
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        provide { platform.Store.Memory(d.share()) } { assert regressions.journal.run(batches, 64).len() == batches * 64 }
+        for sector in 0..16u64 {
+            for junk_byte in [0u8, 9] {
+                let out = regressions.journal.after_cut(d, 0)
+                let junk: Vec<u8> = Vec.filled<u8>(512, junk_byte)
+                regressions.journal.apply(mut out.safe, sector * 512, junk.view_of())
+                let end = regressions.journal.told(move out).get()?
+                // The first page has the last results.
+                assert end.gap && end.unknown == (if sector < 8 { 64 } else { 0 })
+            }
+        }
+    }
+}

@@ -1,12 +1,15 @@
 Package {
     name: "platform"
-    caps: [.Fs, .Clock]
+    caps: [.Fs, .Clock, .Random]
     test_caps: [.Env, .Process, .Scheduler]
     deps: [Dep { name: "core" }]
     ffi: Ffi {
         symbols: [
             "CreateFileW",
             "ez_open_at",
+            "ez_hold_at",
+            "ez_journal_at",
+            "SetFileInformationByHandle",
             "GetTickCount64",
             "GetTokenInformation",
             "CloseHandle",
@@ -29,9 +32,16 @@ Package {
             "RegEnumKeyExW",
             "RegEnumValueW",
             "RegCloseKey",
+            "CreateDirectoryW",
+            "ReadFile",
+            "WriteFile",
+            "FlushFileBuffers",
+            "GetSecurityInfo",
+            "EqualSid",
+            "LocalFree",
         ]
         windows: Link {
-            c_sources: ["native/open.c"]
+            c_sources: ["native/open.c", "native/clean.c", "native/journal.c"]
             libs: ["kernel32", "advapi32", "userenv", "shell32", "ole32", "ntdll"]
         }
     }

@@ -1,0 +1,35 @@
+/// t0029 (contract S03): a personal folder that really is, or holds, a folder to clean keeps
+/// it, by identity, during the scan and again during the run.
+namespace regressions.t0029
+
+@target(os: "windows")
+test "t0029 Documents as a junction into Temp keeps Temp" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for late in [false, true] {
+            // To Temp itself, to a folder in it, and to the one above it.
+            for i in 0..3u64 {
+                let y = regressions.run.yard(regressions.run.made(t.path(), "${late}${i}")?)?
+                let local = "${y.path}\\AppData\\Local"
+                regressions.run.put("${local}\\Temp\\mine\\letter")?
+                let papers = "${y.path}\\Papers"
+                let real = ["${local}\\Temp", "${local}\\Temp\\mine", local.clone()]
+                regressions.run.sh("mklink /J \"${papers}\" \"${real[i]}\"")?
+                let w = regressions.run.world(regressions.run.World { documents: if late { "" } else { papers.clone() } })
+                defer regressions.run.release(move w)
+                let d = regressions.journal.disk(regressions.journal.Disk {})
+                defer regressions.journal.release(move d)
+                // Early, the plot only repeats what is already so.
+                let r: regressions.run.Ran = provide { regressions.run.Plot.Act("documents", papers, 0, w.share()) } {
+                    regressions.run.clean(y, w, d, [.Temp])
+                }
+                if late { assert r.outcomes == [platform.Outcome.Skipped(.Personal)] } else {
+                    assert r.rows.is_empty() && r.skipped[0].reason is .Personal
+                }
+                assert regressions.run.there("${local}\\Temp\\mine\\letter")
+                assert std.sync.Shared.with_mutex(w, { mut s => s.fenced }) == 0
+            }
+        }
+    }
+}

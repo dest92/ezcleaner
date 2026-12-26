@@ -1,0 +1,31 @@
+/// The part of the session no caller can reach at the right moment.
+namespace platform
+
+/// The user cancels while the journal is judged, or does not. It is damaged.
+priv layer Engine.Judging(cancels: bool, move desk: std.sync.Shared<std.sync.Mutex<Desk>>): Engine {
+    defer forget(move desk)
+
+    fn run(_c: Confirmed, _go: u64 -> bool) -> Done fails { Stop } { fail Stop.Ticket }
+    fn past() -> Past fails { Stop } {
+        if cancels { std.sync.Shared.with_mutex(desk, { mut d => d.cancelled = true }) }
+        fail Stop.Journal
+    }
+    fn reset() fails { Stop } { () }
+}
+
+test "cleaner: t0076 a cancel heard while the journal is judged leaves nothing to confirm" {
+    provide { std.sys.Host } {
+        for cancels in [false, true] {
+            let desk: std.sync.Shared<std.sync.Mutex<Desk>> = std.sync.Shared.new_mutex<Desk>(Desk {})
+            defer forget(move desk)
+            provide { Engine.Judging(cancels, desk.share()) } {
+                let asked: Option<Reset> = try { .Some(question(desk)?) } catch { why => {
+                    assert why == .Ticket
+                    .None
+                } }
+                assert asked is .None == cancels
+                assert std.sync.Shared.with_mutex(desk, { mut d => d.reset }) == asked
+            }
+        }
+    }
+}

@@ -1,0 +1,27 @@
+/// t0051 (contract S06): a stream list too long to read keeps the file, or the empty folder.
+namespace regressions.t0051
+
+@target(os: "windows")
+test "t0051 objects whose streams cannot all be listed stay" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        let dir = "${y.path}\\AppData\\Local\\D3DSCache"
+        for f in ["file", "near"] { regressions.run.put("${dir}\\${f}")? }
+        std.sys.Fs.make_dir_all("${dir}\\dir")?
+        let c = std.sys.command("pwsh")
+        c.args = ["-NoProfile", "-NonInteractive", "-Command",
+            "$$ErrorActionPreference = 'Stop'; foreach ($$p in 'file', 'dir') { foreach ($$i in 0..199) { [IO.File]::WriteAllText('${dir}\\' + $$p + ':' + ('s' * 200) + $$i, 'x') } }"]
+        let _ = std.sys.Process.run(c)?
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Shader]) }
+        // An empty folder is judged by the run, a file already by the scan.
+        for i in 0..r.rows.len() { assert (r.outcomes[i] == .Removed) == r.rows[i].ends_with("\\near") }
+        assert r.of("\\near")? == .Removed && !regressions.run.there("${dir}\\near")
+        assert regressions.run.there("${dir}\\file") && regressions.run.there("${dir}\\dir")
+    }
+}

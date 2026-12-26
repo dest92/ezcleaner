@@ -1,0 +1,38 @@
+/// t0049 (contract S07): an old file that arrived in Temp today is new there. Only its change
+/// time says so.
+namespace regressions.t0049
+
+@target(os: "windows")
+test "t0049 an old file moved into Temp today waits a week" {
+    provide { std.sys.Host, regressions.run.Native } {
+        // Two seconds later, because a time within the current second still counts as future.
+        for ahead_ms in [2_000i64, 691_200_000] {
+            let t = std.r#test.TempDir.with_prefix("ezc")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let y = regressions.run.yard(t.path())?
+            let from = "${y.path}\\Old\\file"
+            let to = "${y.path}\\AppData\\Local\\Temp\\file"
+            regressions.run.put(from)?
+            let c = std.sys.command("pwsh")
+            c.args = ["-NoProfile", "-NonInteractive", "-Command",
+                "$$i = Get-Item -LiteralPath '${from}'; $$i.CreationTimeUtc = '2001-01-01'; $$i.LastWriteTimeUtc = '2001-01-01'"]
+            let _ = std.sys.Process.run(c)?
+            let before = std.sys.Fs.stat(from)?
+            std.sys.Fs.rename(from, to)?
+            let after = std.sys.Fs.stat(to)?
+            // The write time stays in 2001. The move itself is what the change time records.
+            assert after.modified == before.modified && after.modified.ns < 1_000_000_000_000_000_000
+            assert after.changed.ns > before.changed.ns
+            let w = regressions.run.world(regressions.run.World { ahead_ms })
+            defer regressions.run.release(move w)
+            let d = regressions.journal.disk(regressions.journal.Disk {})
+            defer regressions.journal.release(move d)
+            let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Temp]) }
+            // Eight days later the same file goes.
+            if ahead_ms == 2_000 {
+                assert r.rows.is_empty() && r.skipped.len() == 1 && r.skipped[0].reason is .Recent
+                assert regressions.run.there(to)
+            } else { assert r.of("\\file")? == .Removed && !regressions.run.there(to) }
+        }
+    }
+}
