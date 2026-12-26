@@ -165,7 +165,6 @@ pub fn is_list(screen: app.Screen) -> bool { screen is .Files || screen is .Revi
 priv fn App.prepare(mut a: app.App) {
     if app.is_list(a.state.screen) || a.state.screen is .Done {
         a.report.arrange(a.state.picked)
-        a.report.fit_paths(a.fit.path_chars())
     }
     a.browse = app.Browse { shown_h: a.list_h() }
 }
@@ -189,7 +188,6 @@ pub fn App.resize(mut a: app.App, size: ui.Size, now_ns: u64) -> bool {
         a.state.guard = core.Guard.open(now_ns)
         a.motion.empty_main()
     }
-    if app.is_list(a.state.screen) { a.report.fit_paths(fit.path_chars()) }
     a.browse.refit(a.list_h(), a.report.lines.len())
     a.motion.scroll_to(a.browse.top_pt, true)
     true

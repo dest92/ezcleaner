@@ -1,4 +1,4 @@
-/// The screens about the work: under way, stopped, and the question about a damaged journal.
+/// The screens about the work: under way, stopped, ended, and the question about a damaged journal.
 namespace app
 
 /// The first screen while its numbers grow. Nobody knows how much is left, so nothing says it.
@@ -41,4 +41,34 @@ pub fn halted(mut v: ui.View<app.Msg>, a: app.App, why: app.Halt) {
 pub fn reset(mut v: ui.View<app.Msg>, a: app.App) {
     app.message(mut v, a, "¿VACIAR EL REGISTRO?", "lo que hizo la última limpieza va a quedar como desconocido, y no se puede deshacer. tus archivos no se tocan, y no empieza ninguna limpieza: después solo se analiza de nuevo.")
     app.actions(mut v, a, a.tex.stamp_red, "vaciar registro", true, .Empty, "cancelar", .Back)
+}
+
+/// How the clean ended. With files in doubt and none known to be gone, no number stands for it.
+pub fn done(mut v: ui.View<app.Msg>, a: app.App) {
+    let room = a.fit.line_chars()
+    let t = a.report.tally
+    v.col("body", app.body(mut v, a)) { mut v =>
+        v.col("top", app.side(a, 32.0)) { mut v =>
+            let stamp = a.motion.stamp_scale(NUMBER)
+            if t.is_unsure() {
+                app.headline(mut v, a, "total", "SIN CONFIRMAR", app.color(INK), 44.0, 52.0, stamp)
+            } else {
+                app.headline(mut v, a, "total", app.amount_text(t.removed), app.color(if t.removed.files == 0 { SOFT } else { INK }), 88.0, 92.0, stamp)
+            }
+            v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
+            let what = if t.is_unsure() { "no se sabe cuánto se borró." } else if t.removed.files == 0 { "no se borró nada." } else { "borrados." }
+            app.write(mut v, "what", what, app.color(INK))
+        }
+        app.rest(mut v, a, 48.0, 0.0) { mut v =>
+            if a.report.is_locked { app.paragraph(mut v, "locked", LOCKED_AFTER, app.color(INK), room) }
+            if a.report.done is .Some(done) && done.stopped is .Some(why) { app.paragraph(mut v, "stopped", app.stopped_text(why), app.color(INK), room) }
+            // The most important first: what is in doubt, then what was not touched.
+            if t.requested.files > 0 { app.paragraph(mut v, "asked", app.requested_text(t.requested), app.color(INK), room) }
+            if t.unknown > 0 { app.paragraph(mut v, "doubt", app.unknown_text(t.unknown), app.color(INK), room) }
+            if t.unattempted > 0 { app.paragraph(mut v, "untried", "${t.unattempted} sin intentar.", app.color(INK), room) }
+            app.paragraph(mut v, "kept", if t.skipped == 1 { "1 archivo quedó como estaba." } else { "${t.skipped} archivos quedaron como estaban." }, app.color(INK), room)
+            app.paragraph(mut v, "why", t.why, app.color(SOFT), room)
+        }
+    }
+    app.actions(mut v, a, a.tex.stamp_ink, "listo", true, .Rescan, "ver detalle", .ShowDetail)
 }

@@ -114,30 +114,32 @@ pub fn spaced(mut v: ui.View<app.Msg>, key: str, text: str, ink: ui.Color, size_
     }
 }
 
-/// More lines than any text has room for.
-priv const PARAGRAPH_LINES: u64 = 6
-
-/// Lines that `paragraph` makes of `text`.
-pub fn lines_of(text: str, room: u64) -> u64 {
+/// All of `text` in lines of at most `room` characters.
+pub fn wrapped(text: str, room: u64) -> Vec<str> {
+    let lines: Vec<str> = []
     let rest = text.clone()
-    for ix in 0..PARAGRAPH_LINES {
-        if rest.is_empty() { return ix }
-        let (_, after) = app.wrap_at(rest, room)
+    while !rest.is_empty() {
+        let (line, after) = app.wrap_at(rest, room)
+        // A word longer than the line is cut: every turn takes something, and nothing is lost.
+        if line.is_empty() {
+            lines.append_move(app.cut(rest, room))
+            break
+        }
+        lines.push(line)
         rest = after
     }
-    PARAGRAPH_LINES
+    lines
 }
 
-/// Body text in lines of `room` characters. pkg/ui ignores line height on Windows, so each line
-/// is placed.
+/// Lines that `paragraph` makes of `text`.
+pub fn lines_of(text: str, room: u64) -> u64 { app.wrapped(text, room).len() }
+
+/// Body text in lines of `room` characters, as many as it needs. pkg/ui ignores line height on
+/// Windows, so each line is placed.
 pub fn paragraph(mut v: ui.View<app.Msg>, key: str, text: str, ink: ui.Color, room: u64, h: f32 = 22.0, size_pt: f32 = 14.0) {
+    let lines = app.wrapped(text, room)
     v.col(key, ui.Box {}) { mut v =>
-        let rest = text.clone()
-        for ix in 0..PARAGRAPH_LINES {
-            let (line, after) = app.wrap_at(rest, room)
-            if !line.is_empty() { v.row_ix(ix, ui.Box {}) { mut v => app.write(mut v, "line", line, ink, h, size_pt) } }
-            rest = after
-        }
+        for ix in 0..lines.len() { v.row_ix(ix, ui.Box {}) { mut v => app.write(mut v, "line", lines[ix], ink, h, size_pt) } }
     }
 }
 
@@ -162,19 +164,16 @@ pub fn passage(mut v: ui.View<app.Msg>, key: str, lead: str, lead_ink: ui.Color,
 /// Worn holes show the background color.
 pub fn headline(mut v: ui.View<app.Msg>, a: app.App, key: str, text: str, ink: ui.Color, size_pt: f32, line_pt: f32, stamp: f32 = 1.0) {
     let room = a.fit.title_chars()
-    let count = app.lines_of(text, room)
+    let lines = app.wrapped(text, room)
     let widest = std.num.min(std.text.char_count(text), room)
     let style = v.style(ui.Style { color: .Some(ink), font: font(FACE_TITLE, size_pt, line_pt) })
-    app.worn(mut v, a.tex, key, line_pt * count.to_f32(), app.title_w(widest, size_pt), stamp) { mut v =>
+    app.worn(mut v, a.tex, key, line_pt * lines.len().to_f32(), app.title_w(widest, size_pt), stamp) { mut v =>
         v.col("lines", ui.Box {}) { mut v =>
-            let rest = text.clone()
-            for ix in 0..count {
-                let (line, after) = app.wrap_at(rest, room)
+            for ix in 0..lines.len() {
                 v.row_ix(ix, ui.Box {}) { mut v =>
-                    v.text_box("text", line, .Fill, .Fixed { pt: line_pt }, style)
+                    v.text_box("text", lines[ix], .Fill, .Fixed { pt: line_pt }, style)
                     v.describe_heading()
                 }
-                rest = after
             }
         }
     }

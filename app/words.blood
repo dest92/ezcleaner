@@ -83,13 +83,34 @@ pub fn joined(a: str, b: str) -> str {
     if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "${a} ${b}" }
 }
 
+/// How the rows of a clean ended, in a line or two. With files in doubt it never says that none was
+/// removed.
+pub fn tally_text(t: app.Tally) -> str {
+    let text = if t.is_unsure() { "" } else { "${app.many(t.removed.files, "borrado")}, ${app.bytes_text(t.removed.bytes)}." }
+    if t.requested.files > 0 { text = app.joined(text, "${app.many(t.requested.files, "pedido")} sin confirmar, ${app.bytes_text(t.requested.bytes)}.") }
+    if t.unknown > 0 { text = app.joined(text, "${app.many(t.unknown, "desconocido")}.") }
+    if t.skipped > 0 { text = app.joined(text, "${app.many(t.skipped, "omitido")}.") }
+    if t.unattempted > 0 { text = app.joined(text, "${t.unattempted} sin intentar.") }
+    text
+}
+
+/// Rows that Windows was asked to remove, told apart from the removed ones.
+pub fn requested_text(s: app.Sum) -> str {
+    let end = if s.files == 1 { "que se borró" } else { "que se borraron" }
+    "${app.many(s.files, "pedido")} a windows, sin confirmar ${end}: ${app.bytes_text(s.bytes)}."
+}
+
+pub fn unknown_text(count: u64) -> str {
+    if count == 1 { "1 sin resultado: no se sabe si se borró." } else { "${count} sin resultado: no se sabe si se borraron." }
+}
+
 /// What ended a clean before all its rows.
 pub fn stopped_text(why: platform.Stop) -> str {
     match why {
         .Elevated => "se detuvo: ezcleaner no limpia como administrador."
         .Running => "se detuvo: ya hay otro ezcleaner abierto."
         .Journal => "se detuvo: no se pudo escribir el registro."
-        .Clock => "se detuvo: cambió la hora de windows."
+        .Clock => "se detuvo: la hora de windows cambió o no se pudo leer."
         .Ticket => "se detuvo: el análisis venció."
     }
 }
@@ -120,7 +141,7 @@ pub fn halt_text(why: app.Halt) -> (str, str) {
         .Journal => ("REGISTRO DAÑADO", "ezcleaner anota cada archivo antes de borrarlo. ese registro no se puede leer bien, y sin él no limpia. se puede vaciar: tus archivos no se tocan.")
         .Store => ("SIN REGISTRO", "no se pudo abrir o escribir el registro donde ezcleaner anota lo que borra. sin él no limpia. no se borró nada.")
         .Clock => ("LA HORA CAMBIÓ", "la hora de windows cambió o no se pudo leer bien. sin una hora confiable no se sabe qué archivos son viejos. no se borró nada.")
-        .Ticket => ("ANALIZÁ DE NUEVO", "ese análisis ya no sirve para borrar: vale 15 minutos y una sola vez. no se borró nada.")
+        .Ticket => ("ANALIZÁ DE NUEVO", "ese análisis no sirve para borrar. cada uno vale 15 minutos y una sola vez. no se borró nada.")
     }
 }
 

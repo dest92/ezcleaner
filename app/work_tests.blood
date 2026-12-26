@@ -137,7 +137,7 @@ test "a cancelled clean shows what was done before, and the rest as not tried" {
         // Rows that are not ticked are not in the list, and nuget is not.
         assert d.app.report.tally.requested == app.Sum { files: 1, bytes: 45_000_000 }
         assert d.app.report.tally.unknown == 1 && d.app.report.tally.unattempted == 32
-        assert shows(d, ["45 MB", "borrados.", "1 sin confirmar: no se sabe si se borraron.", "32 sin intentar."])
+        assert shows(d, ["1 pedido a windows, sin confirmar que se borró: 45 MB.", "1 sin resultado: no se sabe si se borró.", "32 sin intentar."])
     }
 }
 

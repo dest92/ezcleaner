@@ -37,13 +37,13 @@ test "every row and skip of the picked categories is listed once, under its cate
     assert only_nuget.lines.len() == 3 && only_nuget.skips == 0
 }
 
-test "only requested rows add bytes and nothing is rounded up" {
+test "requested rows add up apart and nothing is rounded up" {
     let r = sample_report()
     r.done = .Some(sample_done())
     r.arrange(sample_state().picked)
     assert r.tally.requested.bytes == 3_400_000_000 && r.tally.requested.files == 17
     assert r.tally.skipped == 14 && r.tally.unknown == 1 && r.tally.unattempted == 2
-    assert r.summary == "17 pedidos, 3,4 GB. 14 omitidos. 1 desconocido. 2 sin intentar."
+    assert r.summary == "17 pedidos sin confirmar, 3,4 GB. 1 desconocido. 14 omitidos. 2 sin intentar."
     assert r.tally.why == "11 en uso. 3 cambiaron desde el análisis."
     assert app.bytes_text(3_399_999_999) == "3,3 GB"
     assert app.bytes_text(999_999) == "999 KB" && app.bytes_text(60) == "60 bytes"
@@ -55,7 +55,7 @@ test "a row without a result is unknown and claims nothing" {
     r.arrange(ALL)
     assert r.tally.requested == app.Sum {} && r.tally.unknown == r.preview.rows.len()
     assert r.item(.Row(0)).right == "desconocido"
-    assert r.summary.contains("0 pedidos, 0 bytes.") && r.summary.contains("cambió la hora")
+    assert r.summary.ends_with("desconocidos. se detuvo: la hora de windows cambió o no se pudo leer.")
 }
 
 test "each result has its own word and a skipped row says why" {
@@ -89,7 +89,7 @@ test "a skip without a path names its category" {
     let r = app.Report.new(platform.Preview { past: platform.Past { unknown: 2, gap: false }, ..preview([], move skipped) })
     r.arrange(ALL)
     assert r.lines.len() == 2 && r.path_at(1) == "temporales: todo" && r.path_at(9) == ""
-    assert r.summary == "0 archivos, 0 bytes. 1 se omite. en la limpieza anterior quedaron 2 archivos sin confirmar: no se sabe si se borraron."
+    assert r.summary == "0 archivos, 0 bytes. 1 se omite."
 }
 
 test "no reason claims what platform could not find out" {

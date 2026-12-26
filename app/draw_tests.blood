@@ -55,7 +55,6 @@ priv fn showing(screen: app.Screen) -> app.Desk needs { std.sys.Clock, std.sys.R
     if screen is .Confirm || screen is .Review || screen is .Work { report.renew(sample_scan(state.picked, .Some(proofs.ticket)), state.picked) }
     if screen is .Done || screen is .Detail { report.done = .Some(sample_done()) }
     report.arrange(state.picked)
-    report.fit_paths(46)
     let motion = app.Motion.resting(state)
     motion.enabled = false
     app.Desk { app: app.App { state, motion, report }, proofs }

@@ -66,7 +66,6 @@ priv fn long(count: u64) -> Desk needs { std.sys.Clock, std.sys.Random } {
     let d = showing(.Files)
     d.app.report = app.Report.new(preview(move rows, []))
     d.app.report.arrange(d.app.state.picked)
-    d.app.report.fit_paths(46)
     d
 }
 
