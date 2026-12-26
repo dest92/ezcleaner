@@ -10,11 +10,11 @@ A minimal Windows cleaner and optimizer, written in [Blood](https://blood-lang.o
 
 ## What it will do
 
-The first version cleans regenerable files of the signed-in user, without elevation:
+The first version cleans regenerable files of the signed-in user, without administrator rights:
 
 | Category | What it is | Minimum age |
 | --- | --- | --- |
-| Temp | Temporary files in one group at a time | 7 days |
+| Temp | Temporary files; a folder is skipped whole if anything in it is recent or in use | 7 days |
 | Browser | Chrome and Edge caches | none |
 | Discord | Discord graphics cache | none |
 | Shader | Direct3D shader cache | none |
@@ -23,7 +23,7 @@ The first version cleans regenerable files of the signed-in user, without elevat
 
 Deletion is permanent, and caches may be downloaded or rebuilt; the graphics cache can slow the next launch. The first version also offers four reversible settings: show file extensions, show hidden items, dark theme, and disable mouse acceleration. Startup entries stay read-only for now.
 
-Later: Windows.old, update leftovers, Delivery Optimization, memory dumps, the Recycle Bin, Prefetch and Windows Temp. They need elevation or Windows cleanup handlers, so they wait for a disposable VM and its warnings; drafts are on `docs/safety`. Out of scope: Windows Error Reporting, registry cleaning, restore points and event logs.
+Later: Windows.old, update leftovers, Delivery Optimization, memory dumps, the Recycle Bin, Prefetch and Windows Temp. Most need administrator rights or Windows' own cleanup tools, so they wait until they are tested on a virtual machine; drafts are on `docs/safety`. Out of scope: Windows Error Reporting, registry cleaning, restore points and event logs.
 
 ## How it stays safe
 
@@ -33,7 +33,7 @@ These are the rules the engine must meet before it may delete anything. The engi
 - You see the list and confirm before anything is removed.
 - Anything that changed or is in use is skipped.
 - Nothing needs administrator rights.
-- Settings go back to exactly what you had.
+- Settings go back to exactly what you had, unless something else changed them since.
 
 The [full contract on `docs/safety`](https://github.com/dest92/ezcleaner/blob/docs/safety/docs/safety.md) has the details.
 
@@ -45,13 +45,13 @@ It checks the model, not the Blood code or Windows. Tests have to cover that gap
 
 | | What it covers today |
 | --- | --- |
-| Proven | In the model, only confirmed and unchanged items are removed, and undo restores the exact old value. |
-| Tested | The same rules in an example written in Blood, not yet in the app. |
+| Proven | In the model, only confirmed and unchanged items are removed, and undo restores the exact old value or refuses. |
+| Tested | The age rule and the final yes or no, in an example written in Blood, not yet in the app. |
 | Assumed | Windows reports files truthfully, and the app passes that on correctly. |
 
 ## Build and test
 
-Requires Windows x64, Blood 0.0.23, Clang 16+ with `lld-link`, the Windows SDK, Python 3 and `just` on PATH.
+Requires Windows x64, Blood 0.0.23, Clang 16+ with `lld-link`, the Windows SDK, PowerShell 7, Python 3 and `just` on PATH.
 
 ```powershell
 blood build app --dev -o target/ezcleaner.exe
