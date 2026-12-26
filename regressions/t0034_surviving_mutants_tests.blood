@@ -1,0 +1,63 @@
+/// t0034 (review 0016 F5): six guards could be removed with every test still passing.
+/// The check of a listed folder's final path is in t0031.
+namespace regressions.t0034
+
+priv fn facts(confirmed: bool) -> core.Facts {
+    core.Facts {
+        kind: .Temp, age: .Week, advanced: false, elevated: false, checked: true, unchanged: true,
+        confirmed, isolated: false
+    }
+}
+
+test "t0034 nothing is allowed without confirmation" {
+    assert core.allow(facts(true))
+    assert !core.allow(facts(false))
+}
+
+priv layer platform.Volumes.No: platform.Volumes {
+    fn fixed_ntfs(_dir: i64, _drive: str) -> bool { false }
+}
+
+@target(os: "windows")
+test "t0034 a root on a volume that is not fixed NTFS is refused" {
+    provide { std.sys.Host, platform.Kernel32, platform.Volumes.No, platform.Disk.Win } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        assert (try platform.Disk.open_root(t.path())).is_err()
+    }
+}
+
+test "t0034 case twins below the first level are skipped too" {
+    let temp: str = "${regressions.scan.LOCAL}\\Temp"
+    let t = regressions.scan.temp_total([
+        regressions.scan.Node { dir: temp.clone(), name: "g", shape: .Dir },
+        regressions.scan.Node { dir: "${temp}\\g", name: "a" },
+        regressions.scan.Node { dir: "${temp}\\g", name: "A" },
+    ])?
+    assert t.files == 0 && t.skipped(.Unsafe) == 2
+}
+
+/// Windows answers with `usual` as the default location and `user` as the profile.
+priv layer platform.Folders.Split(usual: str, user: str): platform.Folders {
+    fn known(f: platform.Folder, fallback: bool) -> str fails { platform.NoFolder } {
+        match f {
+            .Local => if fallback { usual.clone() } else { regressions.scan.LOCAL.clone() },
+            .Roaming => "C:\\Users\\u\\AppData\\Roaming",
+            .Documents | .Desktop | .Pictures | .Music | .Videos | .Downloads | .OneDrive => "D:\\Mine",
+        }
+    }
+
+    fn profile() -> str fails { platform.NoFolder } { user.clone() }
+}
+
+priv fn has_temp(usual: str, user: str) -> bool fails { platform.NoFolder } {
+    provide { platform.Folders.Split(usual, user) } {
+        platform.roots()?.path(core.Root { base: .Local, parts: ["Temp"] }).is_some()
+    }
+}
+
+test "t0034 AppData must agree with its default and with the profile, each on its own" {
+    assert has_temp(regressions.scan.LOCAL, "C:\\Users\\u")?
+    assert !has_temp("C:\\Elsewhere", "C:\\Users\\u")?
+    assert !has_temp(regressions.scan.LOCAL, "C:\\Users\\other")?
+}

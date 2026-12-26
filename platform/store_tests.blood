@@ -3,16 +3,16 @@ namespace platform
 
 /// The path as Windows spells it.
 priv fn real_dir(path: str) -> str needs { Kernel32 } fails { Fault } {
-    let h = open_dir(path.replace("/", "\\"))?
-    defer let_go(h)
+    let h = open_followed(path.replace("/", "\\"))?
+    defer close_handle(h)
     real_path(h)?
 }
 
 /// Opens the store below `local` and says why it could not.
-priv fn try_hold(local: str) -> Option<Blocked> needs { Kernel32, Userenv, JournalApi } {
+priv fn try_hold(local: str) -> Option<Stop> needs { Kernel32, Userenv, JournalApi } {
     try {
         let h = hold(local)?
-        let_go(h)
+        close_handle(h)
         .None
     } catch { why => .Some(why) }
 }
@@ -39,7 +39,7 @@ test "store: the space is reserved once and a run changes neither size" {
             }
             let h = hold(local)?
             let sizes = [standard(h, 0) ?? 0, standard(h, 8) ?? 0]
-            let_go(h)
+            close_handle(h)
             assert sizes == [JOURNAL_BYTES, JOURNAL_BYTES]
             provide { Store.Win(local) } {
                 let next = journal()?
@@ -58,7 +58,7 @@ test "store: a second holder is told that one is running" {
             let local = real_dir(t.path())?
             let h = hold(local)?
             assert try_hold(local) == .Some(.Running)
-            let_go(h)
+            close_handle(h)
             assert try_hold(local) is .None
         }
     }
@@ -104,14 +104,6 @@ test "store: a link, a second name, a second stream or a special file is refused
 }
 
 @target(os: "windows")
-test "ticks: the counter moves forward and never by the wall clock" {
-    provide { JournalApi, Ticks.Win } {
-        let a = Ticks.now_ms()
-        assert a > 0 && Ticks.now_ms() >= a
-    }
-}
-
-@target(os: "windows")
 test "store: nothing is created when a folder above is a junction" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("ezc")?
@@ -134,7 +126,7 @@ test "store: a file of Windows itself is not ours" {
         let wide = std.sys.utf8_to_utf16_nul("C:\\Windows\\System32\\ntdll.dll")
         let h = JournalApi.open(wide.view_of(), 0x8000_0000, 7, 0, 3, 0, 0)
         assert h != -1
-        defer let_go(h)
+        defer close_handle(h)
         assert !owned(h)
     }
 }

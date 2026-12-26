@@ -23,9 +23,9 @@ priv fn home(t: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
 
 /// Scans `local` for real, with every file made to look a week old or not.
 priv fn run(local: str, c: core.Category, now_s: u64) -> core.Total
-    needs { Kernel32 } fails { NoFolder } {
-    provide { Disk.Win, Machine.Quiet, Folders.Fake(local, "", "Z:\\Docs", ""), std.sys.Clock.At(now_s) } {
-        let report = scan(roots()?, [c], { _p => true })
+    needs { Kernel32 } fails { NoFolder, Blocked } {
+    provide { Volumes.Win, Disk.Win, Machine.Quiet, Folders.Fake(local, "", "Z:\\Docs", ""), std.sys.Clock.At(now_s) } {
+        let report = scan(roots()?, [c], { _p => true })?
         report.found[0].total.clone()
     }
 }
@@ -145,9 +145,9 @@ test "hard links, extra streams and read-only files stay; an empty directory cou
 
 /// Changes the tree right after `victim`'s parent has been listed.
 priv layer Disk.Churn(parent: str, victim: str, target: str): Disk needs { Disk, std.sys.Fs, std.sys.Process } {
-    fn list(dir: str) -> Vec<Entry> fails { Fault } {
+    fn list(dir: Dir) -> Vec<Entry> fails { Fault } {
         let out = Disk.list(dir)?
-        if dir == parent {
+        if dir.path == parent {
             try {
                 std.sys.Fs.remove_tree(victim)?
                 if !target.is_empty() { junction(victim, target)? }
@@ -175,9 +175,9 @@ test "a folder that vanishes or becomes a junction during the scan is not read" 
             write("${local}\\Temp\\g\\a")?
             let g = "${local}\\Temp\\g"
             let r = core.Total.new()
-            provide { Disk.Win, Machine.Quiet, Disk.Churn(g, "${g}\\v", target),
+            provide { Volumes.Win, Disk.Win, Machine.Quiet, Disk.Churn(g, "${g}\\v", target),
                 Folders.Fake(local, "", "Z:\\Docs", ""), std.sys.Clock.At(LATER_S) } {
-                r = scan(roots()?, [.Temp], { _p => true }).found[0].total.clone()
+                r = scan(roots()?, [.Temp], { _p => true })?.found[0].total.clone()
             }
             let why: core.Reason = if target.is_empty() { .Changed } else { .Unsafe }
             assert r.files == 0 && r.skipped(why) == 2
@@ -188,9 +188,9 @@ test "a folder that vanishes or becomes a junction during the scan is not read" 
 
 /// Rewrites `file` right after `parent` has been listed.
 priv layer Disk.Rewrite(parent: str, file: str): Disk needs { Disk, std.sys.Fs } {
-    fn list(dir: str) -> Vec<Entry> fails { Fault } {
+    fn list(dir: Dir) -> Vec<Entry> fails { Fault } {
         let out = Disk.list(dir)?
-        if dir == parent {
+        if dir.path == parent {
             try { std.sys.write_text(file, "a much longer body than before")? } catch {
                 std.sys.IoError { .. } => { fail Fault.Refused(.Io) }
             }
@@ -209,9 +209,9 @@ test "a file written during the scan keeps the size it was listed with" {
         let temp = "${local}\\Temp"
         write("${temp}\\a")?
         let r = core.Total.new()
-        provide { Disk.Win, Machine.Quiet, Disk.Rewrite(temp, "${temp}\\a"), Folders.Fake(local, "", "Z:\\Docs", ""),
+        provide { Volumes.Win, Disk.Win, Machine.Quiet, Disk.Rewrite(temp, "${temp}\\a"), Folders.Fake(local, "", "Z:\\Docs", ""),
             std.sys.Clock.At(LATER_S) } {
-            r = scan(roots()?, [.Temp], { _p => true }).found[0].total.clone()
+            r = scan(roots()?, [.Temp], { _p => true })?.found[0].total.clone()
         }
         assert r.files == 1 && r.bytes == 4
     }
@@ -225,9 +225,15 @@ test "the known folders of this user agree and give a root" {
     }
 }
 
+/// The real machine, with ticks that stand still like the scripted clock.
+layer Machine.Still: Machine needs { Machine } {
+    fn ticks_ms() -> u64 { 0 }
+    ..
+}
+
 @target(os: "windows")
 test "a junction from a personal folder into Temp is found by identity" {
-    provide { std.sys.Host, Kernel32, Advapi32 } {
+    provide { std.sys.Host, Kernel32, Advapi32, Userenv } {
         let t = std.r#test.TempDir.with_prefix("ezc")?
         defer std.r#test.TempDir.close_quiet(move t)
         let local = home(t.path())?
@@ -235,8 +241,9 @@ test "a junction from a personal folder into Temp is found by identity" {
         write("${local}\\Temp\\a")?
         let docs = t.join("docs")?
         junction(docs, "${local}\\Temp\\inner")?
-        provide { Disk.Win, Machine.Win, Folders.Fake(local, "", docs, ""), std.sys.Clock.At(LATER_S) } {
-            let r = scan(roots()?, [.Temp], { _p => true })
+        provide { Volumes.Win, Disk.Win, Machine.Win, Machine.Still, Folders.Fake(local, "", docs, ""),
+            std.sys.Clock.At(LATER_S) } {
+            let r = scan(roots()?, [.Temp], { _p => true })?
             assert r.found[0].total.files == 0
             assert r.skipped.len() == 1 && r.skipped[0].reason is .Personal
         }
@@ -245,7 +252,9 @@ test "a junction from a personal folder into Temp is found by identity" {
 
 @target(os: "windows")
 test "processes and the pending list can be read" {
-    provide { Kernel32, Advapi32, Machine.Win } {
+    provide { Kernel32, Advapi32, Userenv, Machine.Win } {
+        assert !Machine.elevated()?
+        assert Machine.ticks_ms() > 0
         assert Machine.running()?.len() > 1
         let _ = Machine.pending()?
         let _ = Machine.sync_roots()?

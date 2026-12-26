@@ -1,0 +1,122 @@
+namespace core
+
+// One previewed Temp row. Arbitrary environment changes before and after confirmation.
+@derive(Copy, Eq, Hash)
+enum Disk { Original, Renamed, Replaced, Junction, Linked, Modified, Busy, Unknown }
+
+@derive(Copy)
+enum Event { Set(Disk), AddSibling, Confirm, Clean }
+
+@derive(Copy, Eq, Hash)
+struct Walk {
+    disk: Disk = .Original, sibling: bool = false, confirmed: bool = false,
+    done: bool = false, deleted: bool = false, extra: bool = false
+}
+
+@derive(Copy)
+struct Race { omit_id: bool = false, omit_links: bool = false, rediscover: bool = false }
+
+impl verify.Model<Walk, Event> for Race {
+    fn init(_m: Race, mut out: Vec<Walk>) { out.push(Walk {}) }
+    fn actions(_m: Race, s: Walk, mut out: Vec<Event>) {
+        if s.done { return }
+        out.push(.Set(.Original))
+        out.push(.Set(.Renamed))
+        out.push(.Set(.Replaced))
+        out.push(.Set(.Junction))
+        out.push(.Set(.Linked))
+        out.push(.Set(.Modified))
+        out.push(.Set(.Busy))
+        out.push(.Set(.Unknown))
+        out.push(.AddSibling)
+        out.push(.Confirm)
+        out.push(.Clean)
+    }
+    fn step(m: Race, s: Walk, a: Event) -> Option<Walk> {
+        if s.done { return .None }
+        match a {
+            .Set(d) => .Some(Walk { disk: d, ..s }),
+            .AddSibling => .Some(Walk { sibling: true, ..s }),
+            .Confirm => .Some(Walk { confirmed: true, ..s }),
+            .Clean => {
+                let ok = s.disk is .Original | .Replaced | .Modified
+                    || (m.omit_links && s.disk is .Linked)
+                let same = !(s.disk is .Modified) && (m.omit_id || !(s.disk is .Replaced))
+                let del = allow(Facts {
+                    kind: .Temp, age: .Week, advanced: false, elevated: false,
+                    checked: ok, unchanged: same, confirmed: s.confirmed, isolated: false
+                })
+                .Some(Walk { done: true, deleted: del, extra: m.rediscover && s.sibling && del, ..s })
+            },
+        }
+    }
+    fn check(_m: Race, s: Walk, mut broken: Vec<verify.FailureId>) {
+        if s.extra || (s.done && s.deleted != (s.confirmed && s.disk is .Original)) {
+            broken.push(verify.FailureId.invariant("row", .Custom("wrong disposition")))
+        }
+    }
+}
+
+test "recheck across replacements and sibling arrival" {
+    let sp = verify.spec<Race, Walk, Event>(Race {})
+    let g = sp.explore(.{})
+    assert g.is_exhausted()
+    assert g.states_len() == 64
+    let fresh = verify.spec<Race, Walk, Event>(Race { rediscover: true })
+    verify.breaks("sibling", fresh.try_explore(.{}).verdict, op: .Some("row")).assert_caught()
+    let id = verify.spec<Race, Walk, Event>(Race { omit_id: true })
+    verify.breaks("id", id.try_explore(.{}).verdict, op: .Some("row")).assert_caught()
+    let links = verify.spec<Race, Walk, Event>(Race { omit_links: true })
+    verify.breaks("links", links.try_explore(.{}).verdict, op: .Some("row")).assert_caught()
+}
+
+// One ticket and two rows. A reset permanently invalidates this ticket.
+@derive(Copy)
+enum Action { Click, Next, Reset }
+
+@derive(Copy, Eq, Hash)
+struct Batch {
+    live: bool = true, reset: bool = false, remaining: u64 = 0, calls: u64 = 0,
+    violation: bool = false
+}
+
+@derive(Copy)
+struct Ticket { replay: bool = false, resume: bool = false }
+
+impl verify.Model<Batch, Action> for Ticket {
+    fn init(_m: Ticket, mut out: Vec<Batch>) { out.push(Batch {}) }
+    fn actions(_m: Ticket, _s: Batch, mut out: Vec<Action>) {
+        out.push(.Click)
+        out.push(.Next)
+        out.push(.Reset)
+    }
+    fn step(m: Ticket, s: Batch, a: Action) -> Option<Batch> {
+        match a {
+            .Click if s.live || (m.replay && !s.reset) => .Some(Batch { live: false, remaining: 2, ..s }),
+            .Reset => .Some(Batch {
+                live: false, reset: true, remaining: if m.resume && s.calls == 1 { s.remaining } else { 0 }, ..s
+            }),
+            .Next if s.remaining > 0 && s.calls <= 2 => .Some(Batch {
+                remaining: s.remaining - 1, calls: s.calls + 1,
+                violation: s.reset || s.live || s.calls == 2, ..s
+            }),
+            _ => .Some(s),
+        }
+    }
+    fn check(_m: Ticket, s: Batch, mut broken: Vec<verify.FailureId>) {
+        if s.violation || s.remaining + s.calls > 2 || (s.reset && s.remaining > 0) {
+            broken.push(verify.FailureId.invariant("ticket", .Custom("unauthorized work")))
+        }
+    }
+}
+
+test "double click and restart between rows" {
+    let sp = verify.spec<Ticket, Batch, Action>(Ticket {})
+    let g = sp.explore(.{})
+    assert g.is_exhausted()
+    assert g.states_len() == 7
+    let twice = verify.spec<Ticket, Batch, Action>(Ticket { replay: true })
+    verify.breaks("replay", twice.try_explore(.{}).verdict, op: .Some("ticket")).assert_caught()
+    let crash = verify.spec<Ticket, Batch, Action>(Ticket { resume: true })
+    verify.breaks("resume", crash.try_explore(.{}).verdict, op: .Some("ticket")).assert_caught()
+}

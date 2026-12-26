@@ -27,9 +27,10 @@ priv const SLOTS: u64 = 8_192
 // "EZJ" and the format version, little endian.
 priv const MAGIC: u64 = 0x014A_5A45
 
-/// `Start` opens a new journal in the same space. What is before it is history.
+/// `Start` opens a new journal in the same space. What is before it is history. `Reset` too,
+/// and tells that what was there is lost.
 @derive(Copy, Eq)
-priv enum Step { Start, Intent, Requested, Skipped, Unknown, Unattempted }
+priv enum Step { Start, Reset, Intent, Requested, Skipped, Unknown, Unattempted }
 
 @derive(Copy, Eq)
 priv struct Record { seq: u64, run: u64, step: Step, mark: Mark }
@@ -50,11 +51,11 @@ pub struct Journal {
 }
 
 priv fn Step.code(s: Step) -> u64 {
-    match s { .Start => 1, .Intent => 2, .Requested => 3, .Skipped => 4, .Unknown => 5, .Unattempted => 6 }
+    match s { .Start => 1, .Intent => 2, .Requested => 3, .Skipped => 4, .Unknown => 5, .Unattempted => 6, .Reset => 7 }
 }
 
 priv fn step_of(code: u64) -> Option<Step> {
-    for s in [Step.Start, Step.Intent, Step.Requested, Step.Skipped, Step.Unknown, Step.Unattempted] {
+    for s in [Step.Start, Step.Reset, Step.Intent, Step.Requested, Step.Skipped, Step.Unknown, Step.Unattempted] {
         if s.code() == code { return .Some(s) }
     }
     .None
@@ -73,17 +74,24 @@ priv fn encode(r: Record) -> Vec<u8> {
 
 /// `.None` unless every byte is as `encode` wrote it for this slot.
 priv fn decode(raw: [u8], slot: u64) -> Option<Record> {
-    if le(raw, 0, 8) != MAGIC || le(raw, RECORD - 8, 8) != std.hash.xxh64(raw[0..RECORD - 8], 0) { return .None }
-    let seq = le(raw, 16, 8)
+    if word(raw, 0) != MAGIC || word(raw, RECORD - 8) != std.hash.xxh64(raw[0..RECORD - 8], 0) { return .None }
+    let seq = word(raw, 16)
     if seq % SLOTS != slot { return .None }
-    match step_of(le(raw, 8, 8)) {
+    match step_of(word(raw, 8)) {
         .Some(step) => .Some(Record {
-            seq, step, run: le(raw, 24, 8)
-            mark: Mark { row: le(raw, 32, 8),
-                id: FileId { volume: le(raw, 40, 8), high: le(raw, 48, 8), low: le(raw, 56, 8) } }
+            seq, step, run: word(raw, 24)
+            mark: Mark { row: word(raw, 32),
+                id: FileId { volume: word(raw, 40), high: word(raw, 48), low: word(raw, 56) } }
         }),
         .None => .None,
     }
+}
+
+/// Little-endian word at byte `at`.
+priv fn word(raw: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8u64 { v |= raw[at + i].to_u64() << (8 * i) }
+    v
 }
 
 priv fn blank(raw: [u8]) -> bool {
@@ -150,6 +158,7 @@ priv fn look_back(slots: [Option<Record>], last: u64, ahead: bool) -> Journal fa
         if slots[(last - d) % SLOTS] is .Some(r) {
             match r.step {
                 .Start => { started = true; break }
+                .Reset => { started = true; gap = true; break }
                 .Intent => if !done.contains(r.mark.row) { unknown += 1 },
                 .Requested | .Skipped | .Unknown | .Unattempted => { let _ = done.insert(r.mark.row) }
             }
@@ -161,11 +170,22 @@ priv fn look_back(slots: [Option<Record>], last: u64, ahead: bool) -> Journal fa
     Journal { unknown, gap, next: if gap { last + BATCH + 1 } else { last + 1 } }
 }
 
+/// Overwrites a damaged journal in place, on the same open file, with one record that says
+/// so. A sound journal, or a file of another length, is left as it is.
+pub fn reset_journal() needs { Store } fails { Lost } {
+    let sound = try { let _ = journal()?; true } catch { Lost { .. } => false }
+    if sound || Store.load()?.len() > JOURNAL_BYTES { fail Lost {} }
+    let fresh = encode(Record { seq: 0, run: 0, step: .Reset, mark: Mark { row: 0, id: NOBODY } })
+    fresh.resize_u8(JOURNAL_BYTES, 0)
+    Store.put(0, fresh.view_of())?
+    Store.flush()?
+}
+
 /// Starts a new journal for one run. What an earlier one left open was reported by now.
 pub fn Journal.begin(mut j: Journal) needs { Store } fails { Lost } {
     if j.phase is .Dead || !j.batch.is_empty() { fail Lost {} }
     j.run = j.next
-    let mark = Mark { row: 0, id: FileId { volume: 0, high: 0, low: 0 } }
+    let mark = Mark { row: 0, id: NOBODY }
     j.append([Record { seq: j.next, run: j.run, step: .Start, mark }])?
     j.phase = .Ready
     j.unknown = 0

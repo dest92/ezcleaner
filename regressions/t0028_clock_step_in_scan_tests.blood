@@ -4,8 +4,8 @@ namespace regressions.t0028
 test "t0028 UTC jumping eight days during the scan gives no ticket" {
     let w = regressions.cleaner.world(regressions.cleaner.World { jump_ms: 691200000 })
     defer regressions.cleaner.release(move w)
-    provide { platform.Ticks.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
-        platform.Survey.Script(w.share()), platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
         assert regressions.cleaner.scan_refusal() == .Some(.Clock)
     }
     assert regressions.cleaner.ran(w).is_empty()
@@ -14,8 +14,8 @@ test "t0028 UTC jumping eight days during the scan gives no ticket" {
 test "t0028 UTC going back one second and a bit gives no ticket" {
     let w = regressions.cleaner.world(regressions.cleaner.World { jump_ms: -1001 })
     defer regressions.cleaner.release(move w)
-    provide { platform.Ticks.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
-        platform.Survey.Script(w.share()), platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
         assert regressions.cleaner.scan_refusal() == .Some(.Clock)
     }
     assert regressions.cleaner.ran(w).is_empty()
@@ -24,8 +24,8 @@ test "t0028 UTC going back one second and a bit gives no ticket" {
 test "t0028 UTC going back during the scan gives no ticket" {
     let w = regressions.cleaner.world(regressions.cleaner.World { jump_ms: -3001 })
     defer regressions.cleaner.release(move w)
-    provide { platform.Ticks.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
-        platform.Survey.Script(w.share()), platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
         assert regressions.cleaner.scan_refusal() == .Some(.Clock)
     }
     assert regressions.cleaner.ran(w).is_empty()
@@ -34,9 +34,9 @@ test "t0028 UTC going back during the scan gives no ticket" {
 test "t0028 a drift of one second is tolerated" {
     let w = regressions.cleaner.world(regressions.cleaner.World { jump_ms: 1000 })
     defer regressions.cleaner.release(move w)
-    provide { platform.Ticks.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
-        platform.Survey.Script(w.share()), platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
-        assert platform.Cleaner.scan([.Temp])?.ticket is .Some
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        assert platform.Cleaner.scan([.Temp], { _p => true })?.ticket is .Some
     }
     assert regressions.cleaner.ran(w).is_empty()
 }
@@ -44,8 +44,8 @@ test "t0028 a drift of one second is tolerated" {
 test "t0028 a drift just over one second gives no ticket" {
     let w = regressions.cleaner.world(regressions.cleaner.World { jump_ms: 1001 })
     defer regressions.cleaner.release(move w)
-    provide { platform.Ticks.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
-        platform.Survey.Script(w.share()), platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
         assert regressions.cleaner.scan_refusal() == .Some(.Clock)
     }
     assert regressions.cleaner.ran(w).is_empty()

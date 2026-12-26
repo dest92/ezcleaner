@@ -6,24 +6,19 @@ namespace platform
 @repr(C) @derive(Copy)
 pub struct Offset { priv internal: u64 = 0, priv done: u64 = 0, pub at: u64 = 0, priv event: u64 = 0 }
 
-/// Creating, writing and checking the journal, and the tick counter.
+/// Creating, writing and checking the journal.
 pub shareable extern service JournalApi {
     fn make_dir(@ptr path: [u16], security: u64) -> i32 = "CreateDirectoryW";
     fn open(@ptr path: [u16], access: u32, share: u32, security: u64,
         disposition: u32, flags: u32, template: u64) -> i64 = "CreateFileW";
-    fn read(handle: i64, @ptr mut out: [u8], count: u32, mut done: Cell, mut at: Offset) -> i32 = "ReadFile";
-    fn write(handle: i64, @ptr data: [u8], count: u32, mut done: Cell, mut at: Offset) -> i32 = "WriteFile";
+    fn read(handle: i64, @ptr mut out: [u8], count: u32, mut done: Dword, mut at: Offset) -> i32 = "ReadFile";
+    fn write(handle: i64, @ptr data: [u8], count: u32, mut done: Dword, mut at: Offset) -> i32 = "WriteFile";
     fn flush(handle: i64) -> i32 = "FlushFileBuffers";
     fn owner(handle: i64, kind: u32, what: u32, mut owner: Cell, group: u64, dacl: u64, sacl: u64,
         mut descriptor: Cell) -> u32 = "GetSecurityInfo";
-    fn token_info(token: u64, class: u32, @ptr mut out: [u8], len: u32, mut need: Cell) -> i32
-        = "GetTokenInformation";
     fn same_sid(a: u64, b: u64) -> i32 = "EqualSid";
     fn free(memory: u64) -> u64 = "LocalFree";
-    fn ticks() -> u64 = "GetTickCount64";
 }
-
-pub layer Ticks.Win: Ticks needs { JournalApi } { fn now_ms() -> u64 { JournalApi.ticks() } }
 
 // GENERIC_READ | GENERIC_WRITE, no sharing, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT.
 priv const JOURNAL_ACCESS: u32 = 0xC000_0000
@@ -33,9 +28,9 @@ priv const JOURNAL_FLAGS: u32 = 0x0020_0000
 
 /// Holds the journal below `local`, a verified LocalAppData, until the layer closes. Fails
 /// with `Running` when another process holds it.
-pub layer Store.Win(local: str): Store needs { Kernel32, Userenv, JournalApi } fails { Blocked } {
+pub layer Store.Win(local: str): Store needs { Kernel32, Userenv, JournalApi } fails { Stop } {
     let h: i64 = hold(local)?
-    defer let_go(h)
+    defer close_handle(h)
 
     fn load() -> Vec<u8> fails { Lost } {
         let size = standard(h, 8)?
@@ -43,20 +38,20 @@ pub layer Store.Win(local: str): Store needs { Kernel32, Userenv, JournalApi } f
         let want = if size > JOURNAL_BYTES { JOURNAL_BYTES + 1 } else { size }
         let out: Vec<u8> = Vec.filled<u8>(want, 0)
         if want == 0 { return out }
-        let done = Cell {}
+        let done = Dword {}
         let at = Offset {}
         if JournalApi.read(h, mut out, want.to_u32(), mut done, mut at) == 0 { fail Lost {} }
-        if done.value & 0xFFFF_FFFF != want { fail Lost {} }
+        if done.value.to_u64() != want { fail Lost {} }
         out
     }
 
     fn put(at: u64, bytes: [u8]) fails { Lost } {
         // The space was reserved once. Nothing is ever written past it.
         if at > JOURNAL_BYTES || bytes.len() > JOURNAL_BYTES - at { fail Lost {} }
-        let done = Cell {}
+        let done = Dword {}
         let to = Offset { at }
         if JournalApi.write(h, bytes, bytes.len().to_u32(), mut done, mut to) == 0 { fail Lost {} }
-        if done.value & 0xFFFF_FFFF != bytes.len() { fail Lost {} }
+        if done.value.to_u64() != bytes.len() { fail Lost {} }
     }
 
     fn flush() fails { Lost } { sync(h)? }
@@ -64,53 +59,52 @@ pub layer Store.Win(local: str): Store needs { Kernel32, Userenv, JournalApi } f
 
 priv fn sync(h: i64) needs { JournalApi } fails { Lost } { if JournalApi.flush(h) == 0 { fail Lost {} } }
 
-priv fn let_go(h: i64) needs { Kernel32 } { let _ = Kernel32.close(h) }
-
 /// Eight bytes of `FILE_STANDARD_INFO`: 0 is the allocated size, 8 the length.
 priv fn standard(h: i64, at: u64) -> u64 needs { Kernel32 } fails { Lost } {
-    let data: Vec<u8> = Vec.filled<u8>(24, 0)
-    if Kernel32.info(h, 1, mut data) == 0 { fail Lost {} }
+    let data: Vec<u64> = Vec.filled<u64>(3, 0)
+    if Kernel32.info(h, 1, mut data, 24) == 0 { fail Lost {} }
     le(data.view_of(), at, 8)
 }
 
-priv fn hold(local: str) -> i64 needs { Kernel32, Userenv, JournalApi } fails { Blocked } {
+priv fn hold(local: str) -> i64 needs { Kernel32, Userenv, JournalApi } fails { Stop } {
     let dir = "${local}\\ezcleaner"
     let wide_dir = std.sys.utf8_to_utf16_nul("\\\\?\\${dir}")
     // ERROR_ALREADY_EXISTS
-    if JournalApi.make_dir(wide_dir.view_of(), 0) == 0 && Kernel32.last_error() != 183 { fail Blocked.Journal }
+    if JournalApi.make_dir(wide_dir.view_of(), 0) == 0 && Kernel32.last_error() != 183 { fail Stop.Journal }
     // Before the file is opened, because opening it may create it on the far side of a link.
     let plain = try { direct(dir)? } catch { Fault.Missing => false, Fault.Refused { .. } => false }
-    if !plain { fail Blocked.Journal }
+    if !plain { fail Stop.Journal }
     let path = "${dir}\\journal"
     let wide = std.sys.utf8_to_utf16_nul("\\\\?\\${path}")
     let h = JournalApi.open(wide.view_of(), JOURNAL_ACCESS, JOURNAL_SHARE, 0, JOURNAL_OPEN, JOURNAL_FLAGS, 0)
     if h == -1 {
         // ERROR_SHARING_VIOLATION
-        if Kernel32.last_error() == 32 { fail Blocked.Running }
-        fail Blocked.Journal
+        if Kernel32.last_error() == 32 { fail Stop.Running }
+        fail Stop.Journal
     }
-    errdefer let_go(h)
+    errdefer close_handle(h)
     let fit = try { ours(h, path)? } catch { Fault.Missing => false, Fault.Refused { .. } => false }
-    if !fit { fail Blocked.Journal }
+    if !fit { fail Stop.Journal }
     h
 }
 
 /// True when `dir` is an ordinary folder at exactly that path, reached without links.
 priv fn direct(dir: str) -> bool needs { Kernel32 } fails { Fault } {
-    let h = open_dir(dir)?
-    defer let_go(h)
-    real_path(h)? == dir
+    let cut = dir.rfind("\\") ?? 0
+    let up = open_followed(dir[0..cut].clone())?
+    defer close_handle(up)
+    let h = open_at(up, dir[cut + 1..].clone(), false)?
+    defer close_handle(h)
+    bare_directory_attributes(attributes(h)?) && real_path(h)? == dir
 }
 
 /// True for an ordinary file of this user at exactly `path`: one link, one stream, and
 /// neither sparse nor compressed, because those need new space when they are overwritten.
 priv fn ours(h: i64, path: str) -> bool needs { Kernel32, Userenv, JournalApi } fails { Fault } {
-    let tag: Vec<u8> = Vec.filled<u8>(8, 0)
-    if Kernel32.info(h, 9, mut tag) == 0 { return false }
-    let attrs = le(tag.view_of(), 0, 4).to_u32()
-    if !(shape_of(attrs, le(tag.view_of(), 4, 4).to_u32()) is .File) || attrs & 0xA00 != 0 { return false }
-    let data: Vec<u8> = Vec.filled<u8>(24, 0)
-    if Kernel32.info(h, 1, mut data) == 0 || le(data.view_of(), 16, 4) != 1 { return false }
+    let attrs = attributes(h)?
+    if !(shape_of(attrs, 0) is .File) || attrs & 0xA00 != 0 { return false }
+    let data: Vec<u64> = Vec.filled<u64>(3, 0)
+    if Kernel32.info(h, 1, mut data, 24) == 0 || le(data.view_of(), 16, 4) != 1 { return false }
     only_data(h)? && real_path(h)? == path && owned(h)
 }
 
@@ -123,15 +117,15 @@ priv fn owned(h: i64) -> bool needs { Kernel32, Userenv, JournalApi } {
     let user: Vec<u8> = Vec.filled<u8>(256, 0)
     // The answer starts with a pointer into this buffer.
     defer keep(user)
-    let need = Cell {}
+    let need = Dword {}
     // TokenUser
-    if JournalApi.token_info(token.value, 1, mut user, 256, mut need) == 0 { return false }
+    if Userenv.token_info(token.value, 1, mut user, 256, mut need) == 0 { return false }
     let owner = Cell {}
     let descriptor = Cell {}
     // SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION
     if JournalApi.owner(h, 1, 1, mut owner, 0, 0, 0, mut descriptor) != 0 { return false }
     defer drop_descriptor(descriptor.value)
-    owner.value != 0 && JournalApi.same_sid(owner.value, le(user.view_of(), 0, 8)) != 0
+    owner.value != 0 && JournalApi.same_sid(owner.value, word(user.view_of(), 0)) != 0
 }
 
 priv fn keep(_v: Vec<u8>) { () }

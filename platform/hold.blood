@@ -1,0 +1,93 @@
+/// Holding a row and everything above it still, and proving it is what the scan saw.
+namespace platform
+
+/// Every directory from the volume to a row's parent, open and unable to move.
+priv struct Pins { handles: Vec<i64>, ids: Vec<FileId> }
+
+// The modes of ez_hold_at.
+priv const PIN: i32 = 0
+priv const TARGET_FILE: i32 = 1
+priv const TARGET_DIR: i32 = 2
+priv const TEST_FILE: i32 = 3
+
+priv fn hold_at(parent: i64, name: str, how: i32) -> i64 needs { DeleteApi } fails { Fault } {
+    let wide: Vec<u16> = std.utf16.utf8_to_utf16(name)
+    let h = DeleteApi.hold_at(parent, wide.view_of(), wide.len(), how)
+    if h < 0 { fail fault((0 - h).to_u32()) }
+    h
+}
+
+/// Opens the way to `place`, and compares it with the scan only once all of it is held.
+priv fn pin(p: Plan, place: u64) -> Pins needs { Kernel32, DeleteApi } fails { Fault } {
+    let way = plan_way(p, place)
+    let pins = Pins { handles: [], ids: [] }
+    errdefer release(pins)
+    pins.handles.push(open_volume(p.places[way[0]].name)?)
+    for i in 1..way.len() {
+        pins.handles.push(hold_at(pins.handles[i - 1], p.places[way[i]].name, PIN)?)
+    }
+    let path = ""
+    for i in 0..way.len() {
+        let id = identity(pins.handles[i])?
+        if id != p.places[way[i]].id { fail Fault.Refused(.Changed) }
+        if !bare_directory_attributes(attributes(pins.handles[i])?) { fail Fault.Refused(.Unsafe) }
+        pins.ids.push(id)
+        if i > 0 { path.push("\\") }
+        path.push(p.places[way[i]].name)
+    }
+    // The names as they are now. A volume alone ends in a separator.
+    if way.len() > 1 && real_path(pins.handles[way.len() - 1])? != path { fail Fault.Refused(.Changed) }
+    pins
+}
+
+priv fn release(pins: Pins) needs { Kernel32 } {
+    for i in 0..pins.handles.len() { close_handle(pins.handles[pins.handles.len() - 1 - i]) }
+}
+
+priv fn parent_of(p: Pins) -> i64 { p.handles[p.handles.len() - 1] }
+
+/// Fails unless `h` is the listed object, unchanged, with one name and no hidden content.
+priv fn verify(h: i64, item: Item) needs { Kernel32 } fails { Fault } {
+    if identity(h)? != item.seen.id { fail Fault.Refused(.Changed) }
+    // FileBasicInfo: creation, access, write and change time, then the attributes.
+    let basic: Vec<u64> = Vec.filled<u64>(5, 0)
+    if Kernel32.info(h, 0, mut basic, 40) == 0 { fail fault(Kernel32.last_error()) }
+    let raw = Raw { created: basic[0], written: basic[2], changed: basic[3], attrs: le(basic.view_of(), 32, 4).to_u32() }
+    if raw != item.seen.raw { fail Fault.Refused(.Changed) }
+    // FileStandardInfo: length, links, then DeletePending and Directory.
+    let data: Vec<u64> = Vec.filled<u64>(3, 0)
+    if Kernel32.info(h, 1, mut data, 24) == 0 { fail fault(Kernel32.last_error()) }
+    if le(data.view_of(), 20, 1) != 0 || (le(data.view_of(), 21, 1) != 0) != item.dir { fail Fault.Refused(.Changed) }
+    if item.dir {
+        if !bare_directory_attributes(raw.attrs) || !no_streams(h)? { fail Fault.Refused(.Unsafe) }
+        if !read_entries(h)?.is_empty() { fail Fault.Refused(.Changed) }
+        return
+    }
+    if le(data.view_of(), 8, 8) != item.seen.bytes { fail Fault.Refused(.Changed) }
+    if !(shape_of(raw.attrs, 0) is .File) || le(data.view_of(), 16, 4) != 1 || !only_data(h)? {
+        fail Fault.Refused(.Unsafe)
+    }
+}
+
+/// Fails when any program uses anything in the group. Children come before their folder,
+/// and each is pinned only from above, so our own handles never fail the test.
+priv fn uncontended(p: Plan, unit: Unit) needs { Kernel32, DeleteApi, Fence } fails { Fault } {
+    let (from, to) = unit.items
+    for i in from..to {
+        let item = p.items[i]
+        try_alone(p, item.place, item.name, if item.dir { TARGET_DIR } else { TEST_FILE })?
+    }
+    let (first, last) = unit.places
+    for i in 0..last - first {
+        let at = p.places[last - 1 - i]
+        try_alone(p, at.up, at.name, TARGET_DIR)?
+    }
+}
+
+/// Opens one object with no sharing and lets it go.
+priv fn try_alone(p: Plan, place: u64, name: str, how: i32) needs { Kernel32, DeleteApi, Fence } fails { Fault } {
+    let pins = pin(p, place)?
+    defer release(pins)
+    if !permitted(pins) { fail Fault.Refused(.Denied) }
+    close_handle(hold_at(parent_of(pins), name, how)?)
+}

@@ -19,6 +19,7 @@ priv fn answer(local: str, stop: bool) -> Report needs { Kernel32, std.tasks.Tas
                     .Done { report } => result = .Some(move report),
                     .Running { .. } => {}
                     .Failed => break,
+                    .Blocked { .. } => break,
                 }
             } catch { std.sync.ChannelClosed { .. } => break }
         }
@@ -33,7 +34,7 @@ priv fn answer(local: str, stop: bool) -> Report needs { Kernel32, std.tasks.Tas
 
 priv fn serve(local: str, requests: std.sync.Channel<Vec<core.Category>>,
     events: std.sync.Channel<Event>, cancel: std.sync.Atomic<bool>) needs { Kernel32 } {
-    provide { Disk.Win, Machine.Quiet, Folders.Fake(local, "", "Z:\\Docs", ""), std.sys.Clock.At(LATER_S) } {
+    provide { Volumes.Win, Disk.Win, Machine.Quiet, Folders.Fake(local, "", "Z:\\Docs", ""), std.sys.Clock.At(LATER_S) } {
         work(requests, events, cancel)
     }
 }

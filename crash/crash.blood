@@ -29,7 +29,7 @@ priv fn die(at: u64, count: std.sync.Shared<std.sync.Mutex<u64>>) needs { std.sy
 }
 
 /// `crash <local> <step>`: two batches of two rows.
-pub fn main() fails { platform.Blocked, platform.Lost, std.sys.IoError, std.Malformed, std.Overflow } {
+pub fn main() fails { platform.Stop, platform.Lost, std.sys.IoError, std.Malformed, std.Overflow } {
     provide { std.sys.Host, platform.Kernel32, platform.Userenv, platform.JournalApi } {
         let args = std.os.args()
         let step = std.num.parse_u64(args[1])?

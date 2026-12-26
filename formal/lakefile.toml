@@ -1,0 +1,6 @@
+name = "ezproof"
+defaultTargets = ["Audit"]
+
+[[lean_lib]]
+name = "Audit"
+roots = ["Model", "Proofs", "Witness", "Audit"]

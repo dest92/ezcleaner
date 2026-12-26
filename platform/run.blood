@@ -1,0 +1,219 @@
+/// The run: steps 1 to 6 of docs/safety.md. Rows come only from a confirmed preview, and
+/// every doubt leaves the row where it is.
+namespace platform
+
+/// A preview the user confirmed. Only its ticket makes one.
+pub struct Confirmed { pub plans: Vec<Plan>, priv at: Sample }
+
+/// What an earlier run left: rows without a result, and whether records were lost.
+@derive(Copy, Eq)
+pub struct Past { pub unknown: u64, pub gap: bool }
+
+/// The run, seen from the session.
+pub service Engine {
+    /// Fails only before the first deletion. `go` is asked before each row.
+    fn run(c: Confirmed, go: () -> bool) -> Done fails { Stop };
+    fn past() -> Past fails { Stop };
+    /// Empties a damaged journal. See `reset_journal`.
+    fn reset() fails { Stop };
+}
+
+/// The state of one run. `stop` ends all of it, `cancelled` too but without a condition.
+priv struct Run { journal: Journal, out: Vec<Outcome>, row: u64 = 0, stop: Option<Stop> = .None, cancelled: bool = false }
+
+pub layer Engine.Win: Engine
+    needs { Store, Disk, Folders, Machine, Kernel32, DeleteApi, Fence, std.sys.Clock } {
+    fn past() -> Past fails { Stop } {
+        let j = open_journal()?
+        Past { unknown: j.unknown, gap: j.gap }
+    }
+
+    fn reset() fails { Stop } { try { reset_journal()? } catch { Lost { .. } => fail Stop.Journal } }
+
+    fn run(c: Confirmed, go: () -> bool) -> Done fails { Stop } {
+        not_elevated()?
+        still(c.at)?
+        let r = Run { journal: open_journal()?, out: [] }
+        try { r.journal.begin()? } catch { Lost { .. } => fail Stop.Journal }
+        for p in c.plans {
+            let barred = plan_barred(p)
+            for unit in p.units { run_unit(mut r, c.at, p, unit, barred, go) }
+        }
+        Done { outcomes: std.mem.take(mut r.out), stopped: r.stop }
+    }
+}
+
+priv fn open_journal() -> Journal needs { Store } fails { Stop } {
+    try { journal()? } catch { Lost { .. } => fail Stop.Journal }
+}
+
+priv fn not_elevated() needs { Machine } fails { Stop } {
+    try { refuse_elevated()? } catch { _ => fail Stop.Elevated }
+}
+
+/// Fails unless both clocks moved together since the scan began.
+priv fn still(at: Sample) needs { Machine, std.sys.Clock } fails { Stop } {
+    let now = try { sample()? } catch { _ => fail Stop.Clock }
+    if !steady(at, now) { fail Stop.Clock }
+}
+
+/// Checks each folder of a category again, as the scan did.
+priv fn plan_barred(p: Plan) -> Option<core.Reason> needs { Folders, Machine } {
+    let at = try { roots()? } catch { NoFolder { .. } => return .Some(.Personal) }
+    let guards = guard(at)
+    if guards.unsure { return .Some(.Personal) }
+    for root in p.category.roots() {
+        if at.path(root) is .Some(path) && private_path(at, guards, path) { return .Some(.Personal) }
+    }
+    for unit in p.units {
+        let ours = false
+        for root in p.category.roots() {
+            if at.path(root) is .Some(path) && std.text.lower(path) == std.text.lower(unit.path) { ours = true }
+        }
+        if !ours { return .Some(.Unsafe) }
+    }
+    .None
+}
+
+/// Settles every row of one unit, whatever happens.
+priv fn run_unit(mut r: Run, at: Sample, p: Plan, unit: Unit, barred: Option<core.Reason>, go: () -> bool)
+    needs { Store, Disk, Folders, Machine, Kernel32, DeleteApi, Fence, std.sys.Clock } {
+    let (from, to) = unit.items
+    let veto = barred
+    if veto is .None && r.active() && unit.group is .Some(_) { veto = group_barred(at, p, unit) }
+    loop (next: u64 = from) {
+        if next >= to { break }
+        let end = if to - next > BATCH { next + BATCH } else { to }
+        if r.active() && !go() { r.cancelled = true }
+        if r.active() && veto is .None {
+            veto = run_batch(mut r, at, p, unit, next, end, go)
+        } else {
+            for _ in next..end {
+                r.out.push(if veto is .Some(why) && r.active() { .Skipped(why) } else { .Unattempted })
+            }
+        }
+        r.row += end - next
+        continue(end)
+    }
+}
+
+priv fn Run.active(r: Run) -> bool { r.stop is .None && !r.cancelled }
+
+/// Step 1: the whole group once more as the scan judges it, unchanged, and used by nobody.
+priv fn group_barred(at: Sample, p: Plan, unit: Unit) -> Option<core.Reason>
+    needs { Disk, Machine, Kernel32, DeleteApi, Fence } {
+    try {
+        let dir = Disk.open_root(unit.path)?
+        defer Disk.close(dir)
+        let now = rescan(at, p.category, unit, dir)?
+        if !same_group(p, unit, now) { return .Some(.Changed) }
+    } catch {
+        Fault.Missing => return .Some(.Changed),
+        Fault.Refused { why } => return .Some(why),
+    }
+    try { uncontended(p, unit)? } catch {
+        Fault.Missing => return .Some(.Changed),
+        Fault.Refused { why } => return .Some(why),
+    }
+    .None
+}
+
+priv fn rescan(at: Sample, c: core.Category, unit: Unit, dir: Dir) -> Plan
+    needs { Disk, Machine } fails { Fault } {
+    let entries = Disk.list(dir)?
+    let names = lower_names(entries)
+    let pending = try { Machine.pending()? } catch { Unreadable { .. } => fail Fault.Refused(.Pending) }
+    let guards = Guards { synced: [], personal: [], unsure: false, pending, unlisted: false }
+    // The ages of the scan: the same "now".
+    let walk = Walk { now_s: now_s_of(at), seen: Progress { category: c }, plan: new_plan(c) }
+    let base = plan_anchor(mut walk.plan, dir.path, lineage_of(dir.path))
+    let total = core.Total.new()
+    let skips: Vec<Skip> = []
+    for e in entries {
+        if unit.group == .Some(e.name.clone()) {
+            scan_entry(mut walk, guards, dir, base, names, e, mut total, mut skips, { _p => true })
+        }
+    }
+    if walk.tainted is .Some(why) { fail Fault.Refused(why) }
+    std.mem.replace(mut walk.plan, new_plan(c))
+}
+
+/// Steps 2 to 6 for at most `BATCH` rows. Answers why the rest of the unit stays, if it does.
+priv fn run_batch(mut r: Run, at: Sample, p: Plan, unit: Unit, from: u64, to: u64, go: () -> bool)
+    -> Option<core.Reason>
+    needs { Store, Machine, Kernel32, DeleteApi, Fence, std.sys.Clock } {
+    let first = r.out.len()
+    let pending: Vec<Target> = []
+    let veto: Option<core.Reason> = try {
+        pending = Machine.pending()?
+        unit_barred(p.category, unit, pending.view_of())
+    } catch { Unreadable { .. } => .Some(.Pending) }
+    if veto is .Some(why) {
+        for _ in from..to { r.out.push(.Skipped(why)) }
+        return veto
+    }
+    let marks: Vec<Mark> = [Mark { row: r.row + i, id: p.items[from + i].seen.id } for i in 0..to - from]
+    try {
+        still(at)?
+        try { r.journal.intend(marks.view_of())? } catch { Lost { .. } => fail Stop.Journal }
+    } catch { why => r.stop = .Some(why) }
+    let intended = r.stop is .None
+    for i in from..to {
+        if r.active() && !go() { r.cancelled = true }
+        if !r.active() { r.out.push(.Unattempted); continue }
+        if veto is .Some(why) { r.out.push(.Skipped(why)); continue }
+        let item = p.items[i]
+        let hit = !p.category.recursive() && restart_hits_entry(p.category, pending.view_of(), item.row.path)
+        let outcome: Outcome = if hit { .Skipped(.Pending) } else {
+            try { act(at, p, item)? } catch { why => { r.stop = .Some(why); .Unattempted } }
+        }
+        // One row left alone may be why a program needs the others of its group.
+        if outcome is .Skipped { reason } && unit.group is .Some(_) { veto = .Some(reason) }
+        r.out.push(outcome)
+    }
+    if intended {
+        try { r.journal.settle(r.out.view_of()[first..])? } catch {
+            Lost { .. } => if r.stop is .None { r.stop = .Some(.Journal) }
+        }
+    }
+    veto
+}
+
+/// Step 2: what may have changed for the whole unit since the scan.
+priv fn unit_barred(c: core.Category, unit: Unit, pending: [Target]) -> Option<core.Reason> needs { Machine } {
+    if restart_hits(c, pending, unit.path) { return .Some(.Pending) }
+    if unit.group is .Some(g) && restart_hits_entry(c, pending, "${unit.path}\\${g}") { return .Some(.Pending) }
+    try { if open_owner(unit.root.owners.view_of())? is .Some(_) { .Some(.Active) } else { .None } } catch {
+        Unreadable { .. } => .Some(.Active)
+    }
+}
+
+/// Steps 3 to 5 for one row. Fails only when the whole run must stop.
+priv fn act(at: Sample, p: Plan, item: Item) -> Outcome
+    needs { Machine, Kernel32, DeleteApi, Fence, std.sys.Clock } fails { Stop } {
+    try {
+        let pins = pin(p, item.place)?
+        defer release(pins)
+        if !permitted(pins) { fail Fault.Refused(.Denied) }
+        let h = hold_at(parent_of(pins), item.name, if item.dir { TARGET_DIR } else { TARGET_FILE })?
+        defer close_handle(h)
+        verify(h, item)?
+        still(at)?
+        erase(h, pins, facts_of(at, p.category, item))?
+        .Requested
+    } catch {
+        Fault.Missing => .Skipped(.Changed),
+        Fault.Refused { why } => .Skipped(why),
+        why => fail why,
+    }
+}
+
+/// The facts as they stand once `verify` has passed on a confirmed row.
+priv fn facts_of(at: Sample, c: core.Category, item: Item) -> core.Facts needs { Machine } {
+    let raw = item.seen.raw
+    core.Facts {
+        kind: c.kind(), age: core.age(now_s_of(at), unix_s(raw.created), unix_s(raw.written), unix_s(raw.changed))
+        advanced: false, elevated: try { Machine.elevated()? } catch { Unreadable { .. } => true }
+        checked: true, unchanged: true, confirmed: true, isolated: false
+    }
+}

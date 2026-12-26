@@ -1,0 +1,41 @@
+/// Whether a scan may run at all: not elevated, and with a clock that holds still.
+namespace platform
+
+/// Why there is no result. `Elevated` also when the token cannot be read.
+@derive(Copy, Eq, Show)
+pub enum Blocked { Elevated, Clock }
+
+priv const SAMPLE_MS: u64 = 100
+priv const DRIFT_MS: i64 = 1_000
+
+/// UTC and the tick count, read together.
+@derive(Copy)
+pub struct Sample { priv tick_ms: u64, priv utc_ms: i64 }
+
+/// The UTC of a sample in whole seconds, the "now" of every age. `0` makes every age invalid.
+priv fn now_s_of(s: Sample) -> u64 { if s.utc_ms > 0 { s.utc_ms.to_u64() / 1_000 } else { 0 } }
+
+priv fn refuse_elevated() needs { Machine } fails { Blocked } {
+    let elevated = try { Machine.elevated()? } catch { Unreadable { .. } => true }
+    if elevated { fail Blocked.Elevated }
+}
+
+/// Reads ticks, UTC and ticks again; reads too far apart are repeated, three times in all.
+priv fn sample() -> Sample needs { Machine, std.sys.Clock } fails { Blocked } {
+    for _ in 0..3 {
+        let before = Machine.ticks_ms()
+        let utc_ms = std.sys.Clock.wall().ns / 1_000_000
+        let after = Machine.ticks_ms()
+        if after >= before && after - before <= SAMPLE_MS {
+            return Sample { tick_ms: before, utc_ms }
+        }
+    }
+    fail Blocked.Clock
+}
+
+/// Neither clock went back, and both moved by the same amount, within a second.
+priv fn steady(start: Sample, end: Sample) -> bool {
+    if end.tick_ms < start.tick_ms || end.utc_ms < start.utc_ms { return false }
+    let drift = (end.utc_ms - start.utc_ms) - (end.tick_ms - start.tick_ms).to_i64()
+    drift <= DRIFT_MS && drift >= 0 - DRIFT_MS
+}
