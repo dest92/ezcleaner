@@ -16,9 +16,28 @@ priv fn action(mut v: ui.View<app.Msg>, label: str, enabled: bool, msg: app.Msg)
     let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), font: app.font(FACE_BODY, 13.0, 20.0) })
     if enabled {
         v.button_box("action", label, .Fill, .Fill, hidden, msg)
+        if msg is .Clean || msg is .DeleteExtra { v.on_input(|move e| app.guarded(move e)) }
     } else {
         v.text_box("action", label, .Fill, .Fill, hidden)
         v.describe(ui.DISABLED, "")
+    }
+}
+
+/// Id of the delete button of `screen`. While its guard waits it is a real button that looks
+/// inactive: the guard has to see the presses it refuses, and pkg/ui gives none to disabled nodes.
+pub fn delete_id(screen: app.Screen) -> ui.Id {
+    ui.key("window").child("root").child("page").child(app.screen_key(screen)).child("footer").child("main").child("action")
+}
+
+/// What the guard has to know about one event on a delete button.
+fn guarded(move e: ui.InputEvent) -> ui.Reply<app.Msg> {
+    match e.kind {
+        .Down { button: .Left, .. } => .Send(.Press { at_ns: e.time_ns })
+        .Up { button: .Left } => .Send(.Release { inside: e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h })
+        .Cancel => .Send(.Release { inside: false })
+        .Key { key: .Enter, repeat } => .Send(.Strike { at_ns: e.time_ns, repeat })
+        .Key { key: .Space, repeat } => .Send(.Strike { at_ns: e.time_ns, repeat })
+        _ => .Pass
     }
 }
 
@@ -26,7 +45,8 @@ priv fn action(mut v: ui.View<app.Msg>, label: str, enabled: bool, msg: app.Msg)
 /// dim where `fill` (0 to 1, from the left) has not arrived.
 pub fn stamp_button(mut v: ui.View<app.Msg>, a: app.App, image: ui.ImageId, label: str, w: f32, enabled: bool, fill: f32, msg: app.Msg) {
     v.stack("main", app.fixed(w + 2.0 * REACH_X, 46.0 + 2.0 * REACH_Y)) { mut v =>
-        let lit = a.motion.lit(action_id(v))
+        let is_waiting = (msg is .Clean || msg is .DeleteExtra) && !a.state.can_delete()
+        let lit = if is_waiting { 0.0 } else { a.motion.lit(action_id(v)) }
         let held = a.motion.held(action_id(v))
         let drop = 1.5 * held
         let inset = GROWTH * (1.0 - lit)
@@ -139,11 +159,15 @@ priv const TAB_NAMES: [str; 3] = ["limpiar", "optimizar", "avanzado"]
 priv const TAB_TARGETS: [app.Tab; 3] = [.Clean, .Tune, .Advanced]
 priv const TAB_GAP: f32 = 22.0
 
-/// The three tabs and the red stroke, which slides to the selected one.
+/// v1 has no Advanced screen. Its code and tests stay for a later version.
+pub const SHOW_ADVANCED: bool = false
+pub const TAB_COUNT: u64 = if SHOW_ADVANCED { 3 } else { 2 }
+
+/// The tabs and the red stroke, which slides to the selected one.
 pub fn tabs(mut v: ui.View<app.Msg>, a: app.App, selected: app.Tab) {
     v.stack("tabs", ui.Box { w: .Hug, h: .Fixed { pt: 44.0 } }) { mut v =>
         v.row("names", ui.Box { w: .Hug, gap: TAB_GAP }) { mut v =>
-            for i in 0..3u64 { app.tab(mut v, a, TAB_NAMES[i], TAB_TARGETS[i], TAB_TARGETS[i] == selected) }
+            for i in 0..TAB_COUNT { app.tab(mut v, a, TAB_NAMES[i], TAB_TARGETS[i], TAB_TARGETS[i] == selected) }
         }
         let (x, w) = app.stroke_place(a.motion.value(TAB))
         v.col("stroke", ui.Box { w: .Fixed { pt: x + w }, pad: ui.Insets { left: x, top: 32.0 } }) { mut v =>

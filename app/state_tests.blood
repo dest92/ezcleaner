@@ -5,6 +5,9 @@ priv const EVERY_SCREEN: [app.Screen; 7] = [
     .Warn { extra: 0, agreed: false }, .Warn { extra: 0, agreed: true },
 ]
 
+/// Long after any screen opened.
+priv const LATER: u64 = 60_000_000_000
+
 priv const EVERY_MSG: [app.Msg; 13] = [
     .Open(.Clean), .Open(.Tune), .Open(.Advanced), .Pick(0), .AskClean, .Clean, .Back,
     .Flip(0), .UndoAll, .AskExtra(0), .Agree, .DeleteExtra, .NotDesigned,
@@ -13,7 +16,9 @@ priv const EVERY_MSG: [app.Msg; 13] = [
 priv fn after(screen: app.Screen, msg: app.Msg) -> app.Screen {
     let s = app.State.sample()
     s.screen = screen
-    app.update(mut s, msg)
+    s.guard = core.Guard.open(0)
+    app.update(mut s, .Wake, LATER)
+    app.update(mut s, msg, LATER)
     s.screen
 }
 
@@ -29,7 +34,7 @@ priv fn expected(from: app.Screen, msg: app.Msg) -> app.Screen {
         .AskExtra(ix) => if from is .Advanced { .Warn { extra: ix, agreed: false } } else { from }
         .Agree => if from is .Warn { extra, agreed } { .Warn { extra, agreed: !agreed } } else { from }
         .DeleteExtra => if from is .Warn { agreed: true, .. } { .Advanced } else { from }
-        .Pick(_) | .Flip(_) | .UndoAll | .NotDesigned => from
+        .Pick(_) | .Flip(_) | .UndoAll | .NotDesigned | .Press { .. } | .Release { .. } | .Strike { .. } | .Wake => from
     }
 }
 
@@ -54,48 +59,48 @@ test "only the confirmation leads to the result" {
 
 test "the warning deletes nothing until its box is ticked and forgets the tick" {
     let s = app.State { screen: .Advanced, ..app.State.sample() }
-    app.update(mut s, .AskExtra(2))
-    app.update(mut s, .DeleteExtra)
+    app.update(mut s, .AskExtra(2), LATER)
+    app.update(mut s, .DeleteExtra, LATER)
     assert s.screen == app.Screen.Warn { extra: 2, agreed: false }
-    app.update(mut s, .Agree)
-    app.update(mut s, .Back)
-    app.update(mut s, .AskExtra(2))
+    app.update(mut s, .Agree, LATER)
+    app.update(mut s, .Back, LATER)
+    app.update(mut s, .AskExtra(2), LATER)
     assert s.screen == app.Screen.Warn { extra: 2, agreed: false }
 }
 
 test "nothing selected cannot be confirmed" {
     let s = app.State.sample()
     for i in 0..CATEGORY_COUNT {
-        if s.picked[i] { app.update(mut s, .Pick(i)) }
+        if s.picked[i] { app.update(mut s, .Pick(i), LATER) }
     }
     assert s.total_mb() == 0
-    app.update(mut s, .AskClean)
+    app.update(mut s, .AskClean, LATER)
     assert s.screen is .Clean
 }
 
 test "picking and flipping change only their own item" {
     let s = app.State.sample()
     assert s.total_mb() == 3400
-    app.update(mut s, .Pick(3))
+    app.update(mut s, .Pick(3), LATER)
     assert s.total_mb() == 3880
-    app.update(mut s, .Open(.Tune))
-    assert s.change_count() == 3
+    app.update(mut s, .Open(.Tune), LATER)
+    assert s.change_count() == 2
     assert !s.tweak_on(1)
-    app.update(mut s, .Flip(1))
-    assert s.tweak_on(1) && s.change_count() == 2
-    app.update(mut s, .UndoAll)
+    app.update(mut s, .Flip(1), LATER)
+    assert s.tweak_on(1) && s.change_count() == 3
+    app.update(mut s, .UndoAll, LATER)
     assert s.change_count() == 0 && s.total_mb() == 3880
 }
 
 test "an index past the end changes nothing" {
     let s = app.State.sample()
-    app.update(mut s, .Pick(CATEGORY_COUNT))
+    app.update(mut s, .Pick(CATEGORY_COUNT), LATER)
     assert s.total_mb() == 3400
-    app.update(mut s, .Open(.Tune))
-    app.update(mut s, .Flip(TWEAK_COUNT))
-    assert s.change_count() == 3
-    app.update(mut s, .Open(.Advanced))
-    app.update(mut s, .AskExtra(EXTRAS.len()))
+    app.update(mut s, .Open(.Tune), LATER)
+    app.update(mut s, .Flip(TWEAK_COUNT), LATER)
+    assert s.change_count() == 2
+    app.update(mut s, .Open(.Advanced), LATER)
+    app.update(mut s, .AskExtra(EXTRAS.len()), LATER)
     assert s.screen is .Advanced
 }
 

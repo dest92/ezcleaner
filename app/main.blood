@@ -99,13 +99,15 @@ priv fn declare(mut shell: ui.app.Shell<ui.app.Main, app.Msg>) {
     })
 }
 
-/// Where the pointer and the keyboard are, from the last frame on screen.
-priv fn touch_of(scene: ui.Scene<app.Msg>) -> app.Touch {
-    let hover = scene.eph.hover
+/// Where the pointer and the keyboard are, from the last frame on screen. A delete button that
+/// waits does not react.
+fn touch_of(scene: ui.Scene<app.Msg>, s: app.State) -> app.Touch {
+    let is_waiting = !s.can_delete() && scene.eph.hover == app.delete_id(s.screen)
+    let hover = if is_waiting { ui.NO_KEY } else { scene.eph.hover }
     app.Touch {
         hover
         focus: if scene.focus_visible() { scene.eph.focus } else { ui.NO_KEY }
-        press: if scene.eph.press == hover { hover } else { ui.NO_KEY }
+        press: if scene.eph.press == hover || s.guard.is_armed() { hover } else { ui.NO_KEY }
     }
 }
 
@@ -113,15 +115,20 @@ priv fn touch_of(scene: ui.Scene<app.Msg>) -> app.Touch {
 /// nothing, and while moving it waits for the next frame or for input, whichever is first.
 priv fn animate(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.App) needs { ui.WindowHost, app.Native } {
     a.motion.enabled = app.Native.animations_enabled() == 1
+    let wakes = a.state.guard.wait_ns(ui.WindowHost.now_ns()) == .Some(0)
+    if wakes { a.send(.Wake, ui.WindowHost.now_ns()) }
     let was_moving = a.motion.is_moving()
     let touched = app.follow_pointer(mut r, mut a)
     let is_due = a.motion.wait_ns(ui.WindowHost.now_ns()) == 0
-    if (was_moving && is_due) || (touched && !was_moving) {
+    let draws = wakes || (was_moving && is_due) || (touched && !was_moving)
+    if draws {
         a.motion.tick(ui.WindowHost.now_ns())
         r.invalidate(ui.app.MAIN)
     }
     let wait_ns = a.motion.wait_ns(ui.WindowHost.now_ns())
-    if wait_ns > 0 { app.Native.wait_for_input(wait_ns) }
+    if wait_ns > 0 { return app.Native.wait_for_input(wait_ns) }
+    // With nothing left to draw, sleep until the delete button becomes active.
+    if !draws && a.state.guard.wait_ns(ui.WindowHost.now_ns()) is .Some(left_ns) { app.Native.wait_for_input(left_ns) }
 }
 
 /// Lights what is touched and shows the hand over it. Returns whether something changed.
@@ -131,7 +138,7 @@ priv fn follow_pointer(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.Ap
     let touched = false
     if move leased is .Some(w) {
         defer r.restore_slot(slot, move w)
-        let touch = app.touch_of(w.session.scene)
+        let touch = app.touch_of(w.session.scene, a.state)
         touched = a.motion.touch(touch)
         let _ = w.sh.set_cursor(if touch.hover == ui.NO_KEY { .Default } else { .Pointer })
     }
@@ -155,14 +162,10 @@ priv fn run() -> u8 needs { ui.WindowHost, app.Native } {
         mut a,
         { a, mut shell =>
             app.declare(mut shell)
-            if a.motion.is_moving() { shell.frame() }
+            if a.motion.is_moving() || a.state.guard.wait_ns(0) is .Some(_) { shell.frame() }
         },
         { _, a, mut v => app.draw(a, mut v) },
-        { mut a, move msg, mut _cmds =>
-            let before = a.state
-            app.update(mut a.state, msg)
-            a.motion.react(before, a.state, msg)
-        },
+        { mut a, move msg, mut _cmds => a.send(msg, ui.WindowHost.now_ns()) },
     ) { app.animate(mut r, mut a) }
     0
 }

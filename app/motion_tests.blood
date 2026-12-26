@@ -16,9 +16,11 @@ priv fn rig() -> app.Rig {
     app.Rig { state, motion }
 }
 
-priv fn Rig.send(mut r: app.Rig, msg: app.Msg) {
+priv fn Rig.send(mut r: app.Rig, msg: app.Msg) { r.send_at(msg, START) }
+
+priv fn Rig.send_at(mut r: app.Rig, msg: app.Msg, now_ns: u64) {
     let before = r.state
-    app.update(mut r.state, msg)
+    app.update(mut r.state, msg, now_ns)
     r.motion.react(before, r.state, msg)
 }
 
@@ -116,7 +118,11 @@ test "without animation effects every change is instant and hover still lights" 
     let id = ui.key("a")
     r.send(.Pick(0))
     r.send(.AskClean)
-    r.send(.Clean)
+    assert r.motion.value(FILL) == 0.0
+    r.send_at(.Wake, START + 500 * MS)
+    assert r.motion.value(FILL) == 1.0
+    r.send_at(.Clean, START + 500 * MS)
+    assert r.state.screen is .Done
     let _ = r.motion.touch(app.Touch { hover: id })
     assert !r.motion.is_moving()
     assert r.motion.value(BAR) == 0.0 && r.motion.value(TOTAL) == 1760.0
@@ -124,22 +130,25 @@ test "without animation effects every change is instant and hover still lights" 
     assert r.motion.lit(id) == 1.0
 }
 
-test "only a main action leaves a burst and a warning opens unfilled" {
+test "a delete button fills in when it becomes active and only its press leaves a burst" {
     let r = rig()
     r.send(.Open(.Advanced))
-    assert r.motion.value(BURST) == 1.0
     r.send(.AskExtra(0))
-    assert r.motion.value(BURST) == 1.0
     r.send(.Agree)
     r.motion.tick(START)
+    r.motion.tick(START + 400 * MS)
+    assert r.motion.value(FILL) == 0.0
+    r.send_at(.Wake, START + 500 * MS)
     r.motion.tick(START + 500 * MS)
-    assert r.motion.value(AGREE) == 1.0
-    r.send(.Back)
-    r.send(.AskExtra(1))
-    assert r.motion.value(AGREE) == 0.0
-    r.send(.Agree)
-    r.send(.DeleteExtra)
-    assert r.motion.value(BURST) == 0.0
+    r.motion.tick(START + 900 * MS)
+    assert r.motion.value(FILL) == 1.0
+    r.send_at(.Back, START + 900 * MS)
+    r.send_at(.AskExtra(1), START + 900 * MS)
+    assert r.motion.value(FILL) == 0.0 && r.motion.value(BURST) == 1.0
+    r.send_at(.Wake, START + 1_400 * MS)
+    r.send_at(.Agree, START + 1_400 * MS)
+    r.send_at(.Strike { at_ns: START + 1_500 * MS, repeat: false }, START + 1_500 * MS)
+    assert r.state.screen is .Advanced && r.motion.value(BURST) == 0.0
 }
 
 test "a click during an animation takes effect at once" {

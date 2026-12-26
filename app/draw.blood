@@ -100,7 +100,7 @@ priv fn footer(gap: f32) -> ui.Box {
 /// the margins, so the paddings are smaller by that much.
 priv fn actions(mut v: ui.View<app.Msg>, a: app.App, stamp: ui.ImageId, main: str, enabled: bool, main_msg: app.Msg, other: str, other_msg: app.Msg) {
     let pad = ui.Insets { left: MARGIN - REACH_X, top: 16.0 - REACH_Y, right: MARGIN, bottom: 28.0 - REACH_Y }
-    let fill: f32 = if a.state.screen is .Warn { .. } { a.motion.value(AGREE) } else if enabled { 1.0 } else { 0.0 }
+    let fill: f32 = if main_msg is .Clean || main_msg is .DeleteExtra { a.motion.value(FILL) } else if enabled { 1.0 } else { 0.0 }
     v.row("footer", ui.Box { pad, ..app.footer(28.0 - REACH_X) }) { mut v =>
         app.stamp_button(mut v, a, stamp, main, CONTENT_W - 28.0 - app.link_width(other), enabled, fill, main_msg)
         app.link(mut v, a, "other", other, other, true, other_msg)
@@ -192,10 +192,12 @@ priv fn tune(mut v: ui.View<app.Msg>, a: app.App) {
     let count = a.state.change_count()
     v.col("body", app.body(mut v, a, 28.0)) { mut v =>
         app.section(mut v, "startup", "se abren con windows")
-        for ix in 0..STARTUP_COUNT { app.tweak(mut v, a, ix) }
+        for ix in 0..STARTUP.len() {
+            v.row_ix(ix, ui.Box { h: .Fixed { pt: 40.0 }, align: .Center }) { mut v => app.write(mut v, "name", STARTUP[ix], app.color(INK)) }
+        }
         v.spacer("gap", .Fill, .Fixed { pt: 24.0 })
         app.section(mut v, "settings", "ajustes")
-        for ix in STARTUP_COUNT..TWEAK_COUNT { app.tweak(mut v, a, ix) }
+        for ix in 0..TWEAK_COUNT { app.tweak(mut v, a, ix) }
     }
     v.row("footer", app.footer(0.0)) { mut v =>
         app.write(mut v, "changes", app.changes_text(count), app.color(SOFT))

@@ -19,14 +19,15 @@ pub const STAMP_SCALE: f32 = 0.25
 /// Slots of `Motion.tweens`. Categories and tweaks use one slot per item from their first.
 pub const TAB: u64 = 0
 pub const TOTAL: u64 = 1
-pub const AGREE: u64 = 2
+/// Ink of a delete button: it fills in when the button becomes active.
+pub const FILL: u64 = 2
 pub const SCREEN: u64 = 3
 pub const NUMBER: u64 = 4
 pub const BURST: u64 = 5
 pub const BAR: u64 = 6
 pub const TICK: u64 = 12
 pub const CHIP: u64 = 18
-priv const SLOT_COUNT: u64 = 26
+priv const SLOT_COUNT: u64 = 22
 
 /// A value on its way from `from` to `to`. It waits at `from` until the first tick after it was
 /// set, so an animation never loses the time the app spent asleep.
@@ -70,7 +71,7 @@ pub struct Motion {
     pub now_ns: u64 = 0
     /// The Windows "animation effects" setting. Off makes every change instant.
     pub enabled: bool = true
-    priv tweens: [app.Tween; 26] = [app.Tween {}; 26]
+    priv tweens: [app.Tween; 22] = [app.Tween {}; 22]
     priv lit: Vec<app.Glow> = []
     priv pressed: Vec<app.Glow> = []
 }
@@ -92,7 +93,7 @@ priv fn Motion.settle(mut m: app.Motion, s: app.State) {
     for i in 0..CATEGORY_COUNT { m.go(BAR + i, amount(s.picked[i]), WIPE_MS) }
     for i in 0..TWEAK_COUNT { m.go(CHIP + i, amount(s.tweak_on(i)), STAMP_MS) }
     m.go(TOTAL, s.total_mb().to_f32(), COUNT_MS)
-    m.go(AGREE, amount(s.screen is .Warn { agreed: true, .. }), WIPE_MS)
+    m.go(FILL, amount(s.can_delete()), WIPE_MS)
     if app.tab_of(s.screen) is .Some(tab) { m.go(TAB, app.tab_place(tab), TAB_MS) }
 }
 
@@ -135,7 +136,7 @@ pub fn Motion.react(mut m: app.Motion, before: app.State, after: app.State, msg:
     }
     m.set(SCREEN, 0.0, 1.0, SCREEN_MS)
     if after.screen is .Done { m.set(NUMBER, 0.0, 1.0, WIPE_MS) }
-    if after.screen is .Warn { .. } { m.set(AGREE, 0.0, 0.0, 0) }
+    m.set(FILL, 0.0, 0.0, 0)
     if app.is_main_action(before.screen, msg) { m.set(BURST, 0.0, 1.0, BURST_MS) }
 }
 
@@ -143,9 +144,8 @@ pub fn Motion.react(mut m: app.Motion, before: app.State, after: app.State, msg:
 priv fn is_main_action(screen: app.Screen, msg: app.Msg) -> bool {
     match screen {
         .Clean => msg is .AskClean
-        .Confirm => msg is .Clean
+        .Confirm | .Warn { .. } => msg is .Clean || msg is .DeleteExtra || msg is .Release { .. } || msg is .Strike { .. }
         .Done => msg is .Back
-        .Warn { .. } => msg is .DeleteExtra
         .Tune | .Advanced => false
     }
 }

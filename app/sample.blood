@@ -22,16 +22,14 @@ pub struct Tweak {
 }
 
 pub const CATEGORY_COUNT: u64 = 6
-pub const TWEAK_COUNT: u64 = 8
-/// The first tweaks are the programs that start with Windows; the rest are settings.
-pub const STARTUP_COUNT: u64 = 4
+pub const TWEAK_COUNT: u64 = 4
 
 pub const CATEGORIES: [app.Category; 6] = [
     app.Category { name: "navegadores", mb: 1640, selected: true },
     app.Category { name: "temporales", mb: 920, selected: true },
     app.Category { name: "caché de gráficos", mb: 610, selected: true },
-    app.Category { name: "npm, pip, cargo", mb: 480, selected: false },
-    app.Category { name: "discord, slack, code", mb: 170, selected: true },
+    app.Category { name: "nuget", mb: 480, selected: false },
+    app.Category { name: "discord", mb: 170, selected: true },
     app.Category { name: "miniaturas", mb: 60, selected: true },
 ]
 
@@ -43,11 +41,10 @@ pub const EXTRAS: [app.Extra; 5] = [
     app.Extra { name: "prefetch", mb: 30, loss: "las apps pueden abrir más lento unos días." },
 ]
 
-pub const TWEAKS: [app.Tweak; 8] = [
-    app.Tweak { name: "discord", enabled: true, flipped: false },
-    app.Tweak { name: "spotify", enabled: true, flipped: true },
-    app.Tweak { name: "steam", enabled: true, flipped: false },
-    app.Tweak { name: "teams", enabled: true, flipped: false },
+/// Programs that start with Windows. Only a list: this version does not change them.
+pub const STARTUP: [str; 4] = ["discord", "spotify", "steam", "teams"]
+
+pub const TWEAKS: [app.Tweak; 4] = [
     app.Tweak { name: "mostrar extensiones de archivo", enabled: false, flipped: true },
     app.Tweak { name: "mostrar archivos ocultos", enabled: false, flipped: false },
     app.Tweak { name: "modo oscuro", enabled: false, flipped: true },

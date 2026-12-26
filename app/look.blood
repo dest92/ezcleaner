@@ -65,6 +65,13 @@ pub struct App {
     pub tex: app.Textures = app.Textures {}
 }
 
+/// Applies `msg` and starts what it shows.
+pub fn App.send(mut a: app.App, msg: app.Msg, now_ns: u64) {
+    let before = a.state
+    app.update(mut a.state, msg, now_ns)
+    a.motion.react(before, a.state, msg)
+}
+
 pub fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 
 /// `rest` turning into `lit` as `amount` goes from 0 to 1.
