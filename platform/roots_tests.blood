@@ -5,7 +5,10 @@ priv const TEMP: str = "C:\\Users\\u\\AppData\\Local\\Temp"
 priv fn temp_root(documents: str, onedrive: str) -> Option<str> fails { NoFolder } {
     provide { Folders.Fake(L, "", documents, onedrive) } {
         let r = roots()?
-        r.path(core.Root { base: .Local, parts: ["Temp"] })
+        match r.path(core.Root { base: .Local, parts: ["Temp"] }) {
+            .Some(p) => if r.personal_path(p) { .None } else { .Some(p.clone()) },
+            .None => .None,
+        }
     }
 }
 
@@ -13,17 +16,21 @@ test "the root is the verified known folder plus literal parts" {
     assert temp_root("C:\\Users\\u\\Documents", "")? == .Some(TEMP.clone())
 }
 
-test "a redirected AppData is refused" {
-    provide { Folders.Fake(L, "D:\\Elsewhere", "D:\\Docs", "") } {
-        assert (try roots()).is_err()
+priv fn resolved(local: str, redirect: str) -> (bool, bool) fails { NoFolder } {
+    provide { Folders.Fake(local, redirect, "D:\\Docs", "") } {
+        let r = roots()?
+        (r.path(core.Root { base: .Local, parts: ["x"] }).is_some(),
+            r.path(core.Root { base: .Roaming, parts: ["x"] }).is_some())
     }
 }
 
-test "a UNC or relative AppData is refused" {
+test "a redirected AppData folder loses only its own root" {
+    assert resolved(L, "D:\\Elsewhere")? == (false, true)
+}
+
+test "a UNC or relative AppData gives no root" {
     for bad in ["\\\\server\\share\\AppData\\Local", "AppData\\Local", "C:\\x\\..\\AppData\\Local"] {
-        provide { Folders.Fake(bad, "", "D:\\Docs", "") } {
-            assert (try roots()).is_err()
-        }
+        assert resolved(bad, "")?.0 == false
     }
 }
 

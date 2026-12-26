@@ -23,7 +23,6 @@ pub shareable extern service Kernel32 {
     fn snapshot(what: u32, process: u32) -> i64 = "CreateToolhelp32Snapshot";
     fn first_process(snapshot: i64, @ptr mut entry: [u8]) -> i32 = "Process32FirstW";
     fn next_process(snapshot: i64, @ptr mut entry: [u8]) -> i32 = "Process32NextW";
-    fn long_name(@ptr path: [u16], @ptr mut out: [u16], units: u32) -> u32 = "GetLongPathNameW";
 }
 
 /// Reading one registry value. There is no binding that writes.

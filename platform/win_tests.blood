@@ -47,7 +47,7 @@ test "junctions are counted and never followed" {
         junction("${local}\\Temp\\j", outside)?
         junction("${local}\\Temp\\sub\\deep", outside)?
         let r = run(local, .Temp, LATER_S)?
-        assert r.files == 1 && r.bytes == 4 && r.links == 2
+        assert r.files == 1 && r.bytes == 4 && r.links == 2 && r.skipped(.Unsafe) == 0
         assert std.sys.Fs.read_text("${outside}\\victim")? == "1234"
     }
 }
@@ -116,6 +116,30 @@ test "a folder that cannot be listed is reported and taints its group" {
         let r = run(local, .Temp, LATER_S)?
         sh("icacls \"${locked}\" /remove:d *S-1-1-0")?
         assert r.files == 0 && r.skipped(.Denied) == 2
+    }
+}
+
+@target(os: "windows")
+test "hard links, extra streams and read-only files stay; an empty directory counts" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let local = home(t.path())?
+        let temp = "${local}\\Temp"
+        write("${temp}\\plain")?
+        write("${temp}\\twice")?
+        sh("mklink /H \"${temp}\\again\" \"${temp}\\twice\"")?
+        write("${temp}\\extra")?
+        sh("echo x> \"${temp}\\extra:hidden\"")?
+        write("${temp}\\frozen")?
+        sh("attrib +R \"${temp}\\frozen\"")?
+        std.sys.Fs.make_dir_all("${temp}\\empty")?
+        std.sys.Fs.make_dir_all("${temp}\\marked")?
+        sh("echo x> \"${temp}\\marked:hidden\"")?
+        let r = run(local, .Temp, LATER_S)?
+        sh("attrib -R \"${temp}\\frozen\"")?
+        assert r.files == 1 && r.dirs == 1
+        assert r.skipped(.Unsafe) == 4 && r.skipped(.Denied) == 1
     }
 }
 
@@ -214,7 +238,7 @@ test "a junction from a personal folder into Temp is found by identity" {
         provide { Disk.Win, Machine.Win, Folders.Fake(local, "", docs, ""), std.sys.Clock.At(LATER_S) } {
             let r = scan(roots()?, [.Temp], { _p => true })
             assert r.found[0].total.files == 0
-            assert r.skipped.len() == 1 && r.skipped[0].why is .Personal
+            assert r.skipped.len() == 1 && r.skipped[0].reason is .Personal
         }
     }
 }

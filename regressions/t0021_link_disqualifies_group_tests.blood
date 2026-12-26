@@ -1,0 +1,13 @@
+/// t0021: a link anywhere in a Temp group protects the whole group (S18).
+namespace regressions.t0021
+
+test "t0021 a link disqualifies its group, not its siblings" {
+    let temp: str = "${regressions.scan.LOCAL}\\Temp"
+    let t = regressions.scan.temp_total([
+        regressions.scan.Node { dir: temp.clone(), name: "g", shape: .Dir },
+        regressions.scan.Node { dir: "${temp}\\g", name: "old" },
+        regressions.scan.Node { dir: "${temp}\\g", name: "j", shape: .Link },
+        regressions.scan.Node { dir: temp.clone(), name: "loose" },
+    ])?
+    assert t.files == 1 && t.links == 1
+}

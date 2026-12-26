@@ -14,10 +14,10 @@ pub enum Base { Local, Roaming }
 
 /// A program that owns a cache. While it runs, its cache is left alone.
 @derive(Copy, Eq, Show)
-pub enum App { Chrome, Edge, Discord, Nuget, Dotnet, MsBuild, VisualStudio }
+pub enum Owner { Chrome, Edge, Discord, Nuget, Dotnet, MsBuild, VisualStudio }
 
 /// The image name of the program's process.
-pub fn App.exe(a: App) -> str {
+pub fn Owner.exe(a: Owner) -> str {
     match a {
         .Chrome => "chrome.exe",
         .Edge => "msedge.exe",
@@ -30,7 +30,7 @@ pub fn App.exe(a: App) -> str {
 }
 
 /// One exact allowlisted directory: a known folder plus literal components.
-pub struct Root { pub base: Base, pub parts: Vec<str>, pub owners: Vec<App> = [] }
+pub struct Root { pub base: Base, pub parts: Vec<str>, pub owners: Vec<Owner> = [] }
 
 /// The developer cache is offered but not selected.
 pub fn Category.on_by_default(c: Category) -> bool {

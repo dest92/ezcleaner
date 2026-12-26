@@ -1,0 +1,149 @@
+/// Walking below one root. Grouped categories report one `Skip` per group; the others
+/// report each entry left alone.
+namespace platform
+
+/// The first level of a root: each entry here is a group in a grouped category.
+priv fn scan_entries(mut walk: Walk, guards: Guards, dir: str, entries: [Entry],
+    mut total: core.Total, mut skips: Vec<Skip>, watch: Progress -> bool) needs { Disk } {
+    let names = lower_names(entries)
+    let grouped = walk.seen.category.grouped()
+    for e in entries {
+        if walk.stopped { return }
+        let child = "${dir}\\${e.name}"
+        let veto: Option<core.Reason> = if twin(names, e.name) {
+            .Some(.Unsafe)
+        } else if grouped && touched(guards.pending.view_of(), child) {
+            .Some(.Pending)
+        } else {
+            .None
+        }
+        // The first-level folder's own times count for its group.
+        walk.tainted = .None
+        let group = core.Total.new()
+        if visit(mut walk, e, child, veto, mut group, mut skips) is .Descend {
+            walk_tree(mut walk, child, age_of(walk, e), mut group, mut skips, watch)
+        }
+        // A group cut short may hide something recent, so it counts for nothing.
+        if grouped && walk.stopped { return }
+        if grouped && walk.tainted is .Some(why) {
+            group.disqualify(why)
+            skips.push(Skip { category: walk.seen.category, path: .Some(child.clone()), reason: why })
+        }
+        total.add(group)
+    }
+}
+
+priv fn age_of(walk: Walk, e: Entry) -> core.Age { core.age(walk.now_s, e.created_s, e.modified_s, e.changed_s) }
+
+priv fn walk_tree(mut walk: Walk, start: str, start_age: core.Age, mut total: core.Total,
+    mut skips: Vec<Skip>, watch: Progress -> bool) needs { Disk } {
+    let dirs: Vec<str> = [start.clone()]
+    let ages: Vec<core.Age> = [start_age]
+    while (try dirs.pop()).ok() is .Some(dir) {
+        let age = (try ages.pop()).ok() ?? .Invalid
+        if !watch(walk.seen) {
+            walk.stopped = true
+            return
+        }
+        let entries: Vec<Entry> = []
+        try { entries = Disk.list(dir)? } catch {
+            // It was listed a moment ago, so it changed under us.
+            Fault.Missing => {
+                refuse(mut walk, mut total, .Changed, dir, mut skips)
+                continue
+            }
+            Fault.Refused { why } => {
+                refuse(mut walk, mut total, why, dir, mut skips)
+                continue
+            }
+        }
+        if entries.is_empty() { empty_dir(mut walk, dir, age, mut total, mut skips) }
+        let names = lower_names(entries)
+        for e in entries {
+            let child = "${dir}\\${e.name}"
+            let veto: Option<core.Reason> = if twin(names, e.name) { .Some(.Unsafe) } else { .None }
+            if visit(mut walk, e, child, veto, mut total, mut skips) is .Descend {
+                dirs.push(move child)
+                ages.push(age_of(walk, e))
+            }
+        }
+    }
+}
+
+/// An empty directory below a root is an item of its own, with the same age rule.
+priv fn empty_dir(mut walk: Walk, path: str, age: core.Age, mut total: core.Total,
+    mut skips: Vec<Skip>) {
+    if core.eligible(walk.seen.category.kind(), age) {
+        total.count_dir()
+    } else if !walk.seen.category.grouped() {
+        refuse(mut walk, mut total, .Clock, path, mut skips)
+    }
+}
+
+/// Remembers why something stays. The first reason disqualifies the group.
+priv fn note(mut walk: Walk, why: core.Reason, path: str, mut skips: Vec<Skip>) {
+    if walk.tainted is .None { walk.tainted = .Some(why) }
+    if !walk.seen.category.grouped() {
+        skips.push(Skip { category: walk.seen.category, path: .Some(path.clone()), reason: why })
+    }
+}
+
+priv fn refuse(mut walk: Walk, mut total: core.Total, why: core.Reason, path: str,
+    mut skips: Vec<Skip>) {
+    total.skip(why)
+    note(mut walk, why, path, mut skips)
+}
+
+/// Each name of one listing, ignoring case: true when two entries share it.
+priv fn lower_names(entries: [Entry]) -> Map<str, bool> {
+    let names: Map<str, bool> = []
+    for e in entries {
+        let key = std.text.lower(e.name)
+        let again = names.contains(key)
+        names.insert(move key, again)
+    }
+    names
+}
+
+priv fn twin(names: Map<str, bool>, name: str) -> bool {
+    !(names.get_cloned(std.text.lower(name)) == .Some(false))
+}
+
+/// Accounts for one entry and returns what was decided. A veto keeps the entry out.
+priv fn visit(mut walk: Walk, e: Entry, path: str, veto: Option<core.Reason>,
+    mut total: core.Total, mut skips: Vec<Skip>) -> core.Verdict needs { Disk } {
+    let age = age_of(walk, e)
+    let judged = core.judge(walk.seen.category, e.name, e.shape, age)
+    let verdict: core.Verdict = match veto {
+        .Some(why) if judged is .Count || judged is .Descend => .Skip(why),
+        _ => judged,
+    }
+    match verdict {
+        .Count => count(mut walk, e.bytes, path, mut total, mut skips),
+        .Link => {
+            total.links = core.plus(total.links, 1)
+            note(mut walk, .Unsafe, path, mut skips)
+        }
+        // Anything not checked may hide recent work, so it taints its group too.
+        .Skip { why } => refuse(mut walk, mut total, why, path, mut skips),
+        .Descend => if age is .Recent {
+            if walk.tainted is .None { walk.tainted = .Some(.Recent) }
+        } else if age is .Invalid {
+            if walk.tainted is .None { walk.tainted = .Some(.Clock) }
+        },
+        .Ignore => {}
+    }
+    verdict
+}
+
+/// Counts an eligible file, after checking it has no other name and no extra stream.
+priv fn count(mut walk: Walk, bytes: u64, path: str, mut total: core.Total, mut skips: Vec<Skip>)
+    needs { Disk } {
+    try { Disk.plain(path)? } catch {
+        Fault.Missing => return refuse(mut walk, mut total, .Changed, path, mut skips),
+        Fault.Refused { why } => return refuse(mut walk, mut total, why, path, mut skips),
+    }
+    total.count(bytes)
+    walk.seen.files = core.plus(walk.seen.files, 1)
+    walk.seen.bytes = core.plus(walk.seen.bytes, bytes)
+}

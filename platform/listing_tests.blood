@@ -39,3 +39,16 @@ test "file times convert and missing ones stay missing" {
     assert unix_s(116_444_736_010_000_000) == 1
     assert unix_s(std.u64.MAX) == 0
 }
+
+test "the three times are read from their own offsets" {
+    let data = record("a", 0, 0, 2)
+    // Creation at 8, write at 24, change at 32: one, two and three seconds after 1970.
+    let filetimes: [(u64, u64); 3] = [(8, 116_444_736_010_000_000), (24, 116_444_736_020_000_000),
+        (32, 116_444_736_030_000_000)]
+    for pair in filetimes {
+        for i in 0..8u64 { data[pair.0 + i] = ((pair.1 >> (8 * i)) & 0xFF).to_u8() }
+    }
+    let out: Vec<Entry> = []
+    assert parse_entries(data.view_of(), mut out)
+    assert out[0].created_s == 1 && out[0].modified_s == 2 && out[0].changed_s == 3
+}

@@ -21,11 +21,13 @@ priv fn slot(why: Reason) -> u64 {
     }
 }
 
-/// What one category holds. `files` and `bytes` are eligible items only.
+/// What one category holds. `files`, `dirs` and `bytes` are eligible items only.
 @derive(Eq)
 pub struct Total {
     pub files: u64 = 0
     pub bytes: u64 = 0
+    /// Empty directories.
+    pub dirs: u64 = 0
     pub links: u64 = 0
     priv skips: [u64; 10] = [0; 10]
 }
@@ -38,6 +40,9 @@ pub fn Total.count(mut t: Total, bytes: u64) {
     t.files = plus(t.files, 1)
     t.bytes = plus(t.bytes, bytes)
 }
+
+/// Adds one eligible empty directory.
+pub fn Total.count_dir(mut t: Total) { t.dirs = plus(t.dirs, 1) }
 
 /// Records items left alone, by reason.
 pub fn Total.skip(mut t: Total, why: Reason, items: u64 = 1) {
@@ -52,13 +57,15 @@ pub fn Total.skipped(t: Total, why: Reason) -> u64 { t.skips[slot(why)] }
 pub fn Total.add(mut t: Total, other: Total) {
     t.files = plus(t.files, other.files)
     t.bytes = plus(t.bytes, other.bytes)
+    t.dirs = plus(t.dirs, other.dirs)
     t.links = plus(t.links, other.links)
     for i in 0..REASONS { t.skips[i] = plus(t.skips[i], other.skips[i]) }
 }
 
 /// A disqualified group: nothing stays eligible, and its files are counted under `why`.
 pub fn Total.disqualify(mut t: Total, why: Reason) {
-    t.skip(why, t.files)
+    t.skip(why, plus(t.files, t.dirs))
     t.files = 0
+    t.dirs = 0
     t.bytes = 0
 }

@@ -7,7 +7,7 @@ pub enum Reason { Unsafe, Busy, Recent, Pending, Active, Changed, Clock, Persona
 
 /// What a directory entry is. `Odd` is any placeholder, device or unknown reparse point.
 @derive(Copy, Eq, Show)
-pub enum Shape { File, Dir, Link, Odd }
+pub enum Shape { File, ReadOnly, Dir, Link, Odd }
 
 /// What a scan does with one entry. `Ignore` is outside the category.
 @derive(Copy, Eq, Show)
@@ -15,11 +15,13 @@ pub enum Verdict { Count, Descend, Link, Ignore, Skip { why: Reason } }
 
 priv const WEEK_S: u64 = 604_800
 
-/// Age from the newest of creation and modification, in whole seconds since 1970.
+/// Age from the newest of creation, write and change time, in whole seconds since 1970.
 /// A missing (`0`) or future time is `Invalid`.
-pub fn age(now_s: u64, created_s: u64, modified_s: u64) -> Age {
-    if created_s == 0 || modified_s == 0 { return .Invalid }
-    let newest = if created_s > modified_s { created_s } else { modified_s }
+pub fn age(now_s: u64, created_s: u64, written_s: u64, changed_s: u64) -> Age {
+    if created_s == 0 || written_s == 0 || changed_s == 0 { return .Invalid }
+    let newest = created_s
+    if written_s > newest { newest = written_s }
+    if changed_s > newest { newest = changed_s }
     if newest > now_s { return .Invalid }
     if now_s - newest >= WEEK_S { .Week } else { .Recent }
 }
@@ -31,6 +33,7 @@ pub fn judge(c: Category, name: str, shape: Shape, age: Age) -> Verdict {
     match shape {
         .Link => .Link,
         .Odd => .Skip(.Unsafe),
+        .ReadOnly => if c.admits(name) { .Skip(.Denied) } else { .Ignore },
         .Dir => if c.recursive() { .Descend } else { .Ignore },
         .File => if !c.admits(name) {
             .Ignore

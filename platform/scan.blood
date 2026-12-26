@@ -12,17 +12,18 @@ pub struct Progress {
 /// What one category holds.
 pub struct Found { pub category: core.Category, pub total: core.Total }
 
-/// A folder left out as a whole. `.Active` names the program to close in `app`; with no
-/// `app`, the running programs could not be read.
-@derive(Copy, Eq)
-pub struct Skipped {
+/// Something left alone, and why. A disqualified Temp group is one `Skip` with the first
+/// reason found. `close` names the program to close; `.Active` without it means the running
+/// programs could not be read.
+pub struct Skip {
     pub category: core.Category
-    pub why: core.Reason
-    pub app: Option<core.App> = .None
+    pub path: Option<str> = .None
+    pub reason: core.Reason
+    pub close: Option<core.Owner> = .None
 }
 
 /// `cancelled` means the totals are partial.
-pub struct Report { pub found: Vec<Found>, pub skipped: Vec<Skipped>, pub cancelled: bool }
+pub struct Report { pub found: Vec<Found>, pub skipped: Vec<Skip>, pub cancelled: bool }
 
 /// One category's walk. `tainted` disqualifies the first-level group being walked.
 @derive(Copy)
@@ -52,16 +53,7 @@ pub fn scan(at: Roots, categories: [core.Category], watch: Progress -> bool) -> 
     for c in categories {
         let walk = Walk { now_s, seen: Progress { category: c } }
         let total = core.Total.new()
-        // Without the pending restart list nothing in Temp can be trusted.
-        if c.grouped() && guards.unlisted {
-            leave(mut report, mut total, Skipped { category: c, why: .Pending })
-        } else {
-            let roots = c.roots()
-            for root in roots {
-                if walk.stopped { break }
-                scan_root(mut walk, guards, root, at.path(root), mut total, mut report, watch)
-            }
-        }
+        scan_category(mut walk, at, guards, mut total, mut report, watch)
         report.found.push(Found { category: c, total: move total })
         if walk.stopped {
             report.cancelled = true
@@ -87,18 +79,54 @@ priv fn guard(at: Roots) -> Guards needs { Machine } {
     Guards { personal, unsure, pending, unlisted }
 }
 
-priv fn leave(mut report: Report, mut total: core.Total, gone: Skipped) {
-    total.skip(gone.why)
-    report.skipped.push(gone)
+priv fn leave(mut report: Report, mut total: core.Total, move gone: Skip) {
+    total.skip(gone.reason)
+    report.skipped.push(move gone)
 }
 
-/// The owner that keeps a root closed, if any. `.Err` when nobody can tell.
-priv fn open_owner(owners: [core.App]) -> Option<core.App> needs { Machine } fails { Unreadable } {
+priv fn scan_category(mut walk: Walk, at: Roots, guards: Guards, mut total: core.Total,
+    mut report: Report, watch: Progress -> bool) needs { Disk, Machine } {
+    let c = walk.seen.category
+    // Without the pending restart list nothing in Temp can be trusted.
+    if c.grouped() && guards.unlisted {
+        return leave(mut report, mut total, Skip { category: c, reason: .Pending })
+    }
+    let roots = c.roots()
+    // One root touching a personal tree leaves the whole category.
+    let private = false
+    for root in roots {
+        if at.path(root) is .Some(p) && (at.personal_path(p) || personal_alias(guards, p)) {
+            private = true
+        }
+    }
+    for root in roots {
+        if walk.stopped { return }
+        if !watch(walk.seen) {
+            walk.stopped = true
+            return
+        }
+        let path: str = match at.path(root) {
+            .Some(p) => p.clone(),
+            .None => {
+                leave(mut report, mut total, Skip { category: c, reason: .Unsafe })
+                continue
+            }
+        }
+        if private {
+            leave(mut report, mut total, Skip { category: c, path: .Some(move path), reason: .Personal })
+            continue
+        }
+        scan_root(mut walk, guards, root, path, mut total, mut report, watch)
+    }
+}
+
+/// The owner that keeps a root closed, if any.
+priv fn open_owner(owners: [core.Owner]) -> Option<core.Owner> needs { Machine } fails { Unreadable } {
     if owners.is_empty() { return .None }
     let running = Machine.running()?
-    for app in owners {
+    for owner in owners {
         for name in running {
-            if std.text.ascii_lower_str(name) == app.exe() { return .Some(app) }
+            if std.text.ascii_lower_str(name) == owner.exe() { return .Some(owner) }
         }
     }
     .None
@@ -120,137 +148,46 @@ priv fn personal_alias(guards: Guards, root: str) -> bool needs { Machine } {
     }
 }
 
-priv fn scan_root(mut walk: Walk, guards: Guards, root: core.Root, known: Option<str>,
+/// A pending restart operation leaves all of Temp when it cannot be read literally, and
+/// the whole folder of another category when it overlaps it.
+priv fn restart_hits(c: core.Category, pending: [Target], path: str) -> bool {
+    if c.grouped() { doubtful(pending, path) } else { touched(pending, path) }
+}
+
+priv fn scan_root(mut walk: Walk, guards: Guards, root: core.Root, path: str,
     mut total: core.Total, mut report: Report, watch: Progress -> bool) needs { Disk, Machine } {
-    if !watch(walk.seen) {
-        walk.stopped = true
-        return
-    }
     let c = walk.seen.category
-    let path: str = match known {
-        .Some(p) => p.clone(),
-        .None => return leave(mut report, mut total, Skipped { category: c, why: .Personal }),
+    if restart_hits(c, guards.pending.view_of(), path) {
+        let gone = Skip { category: c, path: .Some(path.clone()), reason: .Pending }
+        return leave(mut report, mut total, move gone)
     }
     let dir = ""
     try { dir = Disk.resolve(path)? } catch {
         // No folder, so there is nothing to ask the user to close it for.
         Fault.Missing => return,
-        Fault.Refused { why } => return leave(mut report, mut total, Skipped { category: c, why }),
+        Fault.Refused { why } => {
+            let gone = Skip { category: c, path: .Some(path.clone()), reason: why }
+            return leave(mut report, mut total, move gone)
+        }
     }
     try {
-        if open_owner(root.owners.view_of())? is .Some(app) {
-            return leave(mut report, mut total, Skipped { category: c, why: .Active, app: .Some(app) })
+        if open_owner(root.owners.view_of())? is .Some(owner) {
+            let gone = Skip { category: c, path: .Some(move dir), reason: .Active, close: .Some(owner) }
+            return leave(mut report, mut total, move gone)
         }
     } catch {
-        Unreadable { .. } => return leave(mut report, mut total, Skipped { category: c, why: .Active }),
+        Unreadable { .. } => {
+            let gone = Skip { category: c, path: .Some(move dir), reason: .Active }
+            return leave(mut report, mut total, move gone)
+        }
     }
     let entries: Vec<Entry> = []
     try { entries = Disk.list(dir)? } catch {
         Fault.Missing => return,
-        Fault.Refused { why } => return leave(mut report, mut total, Skipped { category: c, why }),
-    }
-    if personal_alias(guards, dir) {
-        return leave(mut report, mut total, Skipped { category: c, why: .Personal })
-    }
-    scan_entries(mut walk, guards, dir, entries, mut total, watch)
-}
-
-/// The first level of a root: each directory here is a group in a grouped category.
-priv fn scan_entries(mut walk: Walk, guards: Guards, dir: str, entries: [Entry],
-    mut total: core.Total, watch: Progress -> bool) needs { Disk } {
-    let names = lower_names(entries)
-    for e in entries {
-        if walk.stopped { return }
-        let child = "${dir}\\${e.name}"
-        // A pending operation anywhere in an entry disqualifies all of it.
-        let veto: Option<core.Reason> = if twin(names, e.name) {
-            .Some(.Unsafe)
-        } else if touched(guards.pending.view_of(), child) {
-            .Some(.Pending)
-        } else {
-            .None
-        }
-        // The first-level folder's own times count for its group.
-        walk.tainted = .None
-        if !(visit(mut walk, e, veto, mut total) is .Descend) { continue }
-        if !walk.seen.category.grouped() {
-            walk_tree(mut walk, child, mut total, watch)
-            continue
-        }
-        let group = core.Total.new()
-        walk_tree(mut walk, child, mut group, watch)
-        // A group cut short may hide something recent, so it counts for nothing.
-        if walk.stopped { return }
-        if walk.tainted is .Some(why) { group.disqualify(why) }
-        total.add(group)
-    }
-}
-
-priv fn walk_tree(mut walk: Walk, start: str, mut total: core.Total, watch: Progress -> bool)
-    needs { Disk } {
-    let pending: Vec<str> = [start.clone()]
-    while (try pending.pop()).ok() is .Some(dir) {
-        if !watch(walk.seen) {
-            walk.stopped = true
-            return
-        }
-        let entries: Vec<Entry> = []
-        try { entries = Disk.list(dir)? } catch {
-            // It was listed a moment ago, so it changed under us.
-            Fault.Missing => refuse(mut walk, mut total, .Changed),
-            Fault.Refused { why } => refuse(mut walk, mut total, why),
-        }
-        let names = lower_names(entries)
-        for e in entries {
-            let veto: Option<core.Reason> = if twin(names, e.name) { .Some(.Unsafe) } else { .None }
-            if visit(mut walk, e, veto, mut total) is .Descend { pending.push("${dir}\\${e.name}") }
+        Fault.Refused { why } => {
+            let gone = Skip { category: c, path: .Some(move dir), reason: why }
+            return leave(mut report, mut total, move gone)
         }
     }
-}
-
-priv fn refuse(mut walk: Walk, mut total: core.Total, why: core.Reason) {
-    total.skip(why)
-    walk.tainted = .Some(why)
-}
-
-/// Each name of one listing, ignoring case: true when two entries share it.
-priv fn lower_names(entries: [Entry]) -> Map<str, bool> {
-    let names: Map<str, bool> = []
-    for e in entries {
-        let key = std.text.lower(e.name)
-        let again = names.contains(key)
-        names.insert(move key, again)
-    }
-    names
-}
-
-priv fn twin(names: Map<str, bool>, name: str) -> bool {
-    !(names.get_cloned(std.text.lower(name)) == .Some(false))
-}
-
-/// Accounts for one entry and returns what was decided. A veto keeps the entry out.
-priv fn visit(mut walk: Walk, e: Entry, veto: Option<core.Reason>, mut total: core.Total) -> core.Verdict {
-    let age = core.age(walk.now_s, e.created_s, e.modified_s)
-    let judged = core.judge(walk.seen.category, e.name, e.shape, age)
-    let verdict: core.Verdict = match veto {
-        .Some(why) if judged is .Count || judged is .Descend => .Skip(why),
-        _ => judged,
-    }
-    match verdict {
-        .Count => {
-            total.count(e.bytes)
-            walk.seen.files = core.plus(walk.seen.files, 1)
-            walk.seen.bytes = core.plus(walk.seen.bytes, e.bytes)
-        }
-        .Link => total.links = core.plus(total.links, 1),
-        // Anything not checked may hide recent work, so it taints its group too.
-        .Skip { why } => refuse(mut walk, mut total, why),
-        .Descend => if age is .Recent {
-            walk.tainted = .Some(.Recent)
-        } else if age is .Invalid {
-            walk.tainted = .Some(.Clock)
-        },
-        .Ignore => {}
-    }
-    verdict
+    scan_entries(mut walk, guards, dir, entries, mut total, mut report.skipped, watch)
 }

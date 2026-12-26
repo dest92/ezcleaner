@@ -12,12 +12,16 @@ pub service Disk {
     fn resolve(root: str) -> str fails { Fault };
     /// Entries of `dir`, which is spelled as `resolve` or a previous listing gave it.
     fn list(dir: str) -> Vec<Entry> fails { Fault };
+    /// Fails unless `file` has one hard link and no stream besides its data.
+    fn plain(file: str) fails { Fault };
 }
 
 priv const DRIVE_FIXED: u32 = 3
 // FILE_LIST_DIRECTORY, shared with every kind of access, OPEN_EXISTING,
 // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL.
 priv const LIST_ACCESS: u32 = 1
+// FILE_READ_ATTRIBUTES
+priv const ATTRIBUTES: u32 = 0x80
 priv const SHARE_ALL: u32 = 7
 priv const OPEN_EXISTING: u32 = 3
 priv const OPEN_FLAGS: u32 = 0x0230_0000
@@ -37,8 +41,39 @@ pub layer Disk.Win: Disk needs { Kernel32 } {
         let h = open_dir(dir)?
         defer close_dir(h)
         if real_path(h)? != dir { fail Fault.Refused(.Changed) }
+        if !bare_directory(h)? { fail Fault.Refused(.Unsafe) }
         read_entries(h)?
     }
+
+    fn plain(file: str) fails { Fault } {
+        let wide = std.sys.utf8_to_utf16_nul("\\\\?\\${file}")
+        let h = Kernel32.create_file(wide.view_of(), ATTRIBUTES, SHARE_ALL, 0, OPEN_EXISTING, OPEN_FLAGS, 0)
+        if h == -1 { fail fault(Kernel32.last_error()) }
+        defer close_dir(h)
+        // FileStandardInfo: the hard link count is at byte 16.
+        let data: Vec<u8> = Vec.filled<u8>(24, 0)
+        if Kernel32.info(h, 1, mut data) == 0 { fail fault(Kernel32.last_error()) }
+        if le(data.view_of(), 16, 4) != 1 || !only_data(h)? { fail Fault.Refused(.Unsafe) }
+    }
+}
+
+/// `FileStreamInfo` lists exactly one stream, `::$DATA`.
+priv fn only_data(h: i64) -> bool needs { Kernel32 } fails { Fault } {
+    let data: Vec<u8> = Vec.filled<u8>(65_536, 0)
+    if Kernel32.info(h, 7, mut data) == 0 { fail fault(Kernel32.last_error()) }
+    // No next record, and a name of 7 UTF-16 units at byte 24.
+    if le(data.view_of(), 0, 4) != 0 || le(data.view_of(), 4, 4) != 14 { return false }
+    let name: Vec<u16> = [le(data.view_of(), 24 + 2 * i, 2).to_u16() for i in 0..7u64]
+    std.utf16.utf16_to_utf8_lossy(name.view_of()) == "::$$DATA"
+}
+
+/// A directory with no stream answers `ERROR_HANDLE_EOF` (38).
+priv fn bare_directory(h: i64) -> bool needs { Kernel32 } fails { Fault } {
+    let data: Vec<u8> = Vec.filled<u8>(65_536, 0)
+    if Kernel32.info(h, 7, mut data) != 0 { return false }
+    let code = Kernel32.last_error()
+    if code != 38 { fail fault(code) }
+    true
 }
 
 priv fn close_dir(h: i64) needs { Kernel32 } { let _ = Kernel32.close(h) }

@@ -9,6 +9,7 @@ pub struct Entry {
     pub bytes: u64 = 0
     pub created_s: u64 = 0
     pub modified_s: u64 = 0
+    pub changed_s: u64 = 0
 }
 
 priv const NAME_AT: u64 = 88
@@ -22,7 +23,8 @@ priv fn shape_of(attrs: u32, tag: u32) -> core.Shape {
     }
     // Device, offline, recall on open, recall on data access.
     if attrs & (0x40 | 0x1000 | 0x4_0000 | 0x40_0000) != 0 { return .Odd }
-    if attrs & 0x10 != 0 { .Dir } else { .File }
+    if attrs & 0x10 != 0 { return .Dir }
+    if attrs & 0x1 != 0 { .ReadOnly } else { .File }
 }
 
 /// Seconds since 1970 from a FILETIME, or `0` when there is no usable time.
@@ -57,6 +59,7 @@ priv fn parse_entries(data: [u8], mut out: Vec<Entry>) -> bool {
                 bytes: le(data, at + 40, 8)
                 created_s: unix_s(le(data, at + 8, 8))
                 modified_s: unix_s(le(data, at + 24, 8))
+                changed_s: unix_s(le(data, at + 32, 8))
             })
         }
         if next == 0 { break true }

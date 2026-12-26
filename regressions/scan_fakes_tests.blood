@@ -20,12 +20,15 @@ priv layer platform.Disk.Script(nodes: view Vec<Node>): platform.Disk {
         for n in nodes.view_of() {
             if n.dir == dir {
                 out.push(platform.Entry {
-                    name: n.name.clone(), shape: n.shape, bytes: 1, created_s: n.at, modified_s: n.at
+                    name: n.name.clone(), shape: n.shape, bytes: 1, created_s: n.at, modified_s: n.at,
+                    changed_s: n.at
                 })
             }
         }
         out
     }
+
+    fn plain(_file: str) fails { platform.Fault } { () }
 }
 
 priv layer platform.Folders.Script: platform.Folders {

@@ -11,6 +11,7 @@ pub fn file(name: str, at: u64 = OLD_S, bytes: u64 = 10) -> Node { Node { name: 
 pub fn dir(name: str, at: u64 = OLD_S) -> Node { Node { name: name.clone(), shape: .Dir, at, bytes: 0 } }
 pub fn odd(name: str, shape: core.Shape) -> Node { Node { name: name.clone(), shape } }
 
+/// A fault on a file path is what `plain` reports for it.
 pub layer Disk.Fake(tree: view Map<str, Vec<Node>>, faults: view Map<str, core.Reason>): Disk {
     fn resolve(root: str) -> str fails { Fault } {
         if faults.get_view(root) is .Some(why) { fail Fault.Refused(why.to_owned()) }
@@ -25,11 +26,16 @@ pub layer Disk.Fake(tree: view Map<str, Vec<Node>>, faults: view Map<str, core.R
         if tree.get_view(dir) is .Some(nodes) {
             for n in nodes.view_of() {
                 out.push(Entry {
-                    name: n.name.clone(), shape: n.shape, bytes: n.bytes, created_s: n.at, modified_s: n.at
+                    name: n.name.clone(), shape: n.shape, bytes: n.bytes, created_s: n.at, modified_s: n.at,
+                    changed_s: n.at
                 })
             }
         }
         out
+    }
+
+    fn plain(file: str) fails { Fault } {
+        if faults.get_view(file) is .Some(why) { fail Fault.Refused(why.to_owned()) }
     }
 }
 

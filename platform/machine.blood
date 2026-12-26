@@ -6,9 +6,9 @@ namespace platform
 @derive(Copy)
 pub struct Unreadable {}
 
-/// One end of a pending restart operation. `Rootless` has no known drive, and `Unknown`
-/// could be anything, so it overlaps every target.
-pub enum Target { At { path: str }, Rootless { tail: str }, Unknown }
+/// One string of a pending restart list. `Literal` is a path that can be compared as
+/// written. `Doubtful` is anything else; `known` is the part before the doubt, or empty.
+pub enum Target { Literal { path: str }, Doubtful { known: str } }
 
 /// A directory, however it is spelled.
 @derive(Copy, Eq)
@@ -24,43 +24,32 @@ pub service Machine {
     fn lineage(dir: str) -> Vec<FileId> fails { Fault };
 }
 
-/// Parses one entry. Accepts `\??\`, `!\??\` and `*1\??\` in front of a drive path.
+/// Literal when it is `\??\`, optionally preceded by `*` and digits, by `!`, or both in
+/// that order, then a drive path of ordinary components without `~`.
 pub fn pending_target(raw: str) -> Target {
     let rest = after_marks(raw)
-    if rest.starts_with("\\??\\") { return nt_target(rest[4..].clone()) }
-    if rest.starts_with("\\Device\\") { return tail_after(rest[8..].clone(), 1) }
-    .Unknown
+    if !rest.starts_with("\\??\\") { return .Doubtful("") }
+    let p: str = rest[4..].clone()
+    if p.len() < 3 || p.byte(1) != ':' || p.byte(2) != '\\' { return .Doubtful("") }
+    let known: str = p[0..2].clone()
+    if p.len() == 3 { return .Literal(move known) }
+    let tail: str = p[3..].clone()
+    for part in tail.split("\\") {
+        if !core.name_ok(part) || part.contains("~") { return .Doubtful(move known) }
+        known.push("\\")
+        known.push(part)
+    }
+    .Literal(move known)
 }
 
-/// Drops the leading `!` and `*<digit>` flags.
 priv fn after_marks(raw: str) -> str {
-    let at = loop (i: u64 = 0) {
-        if i >= raw.len() { break i }
-        let c = raw.byte(i)
-        if c != '!' && c != '*' && !(c >= '0' && c <= '9') { break i }
-        continue(i + 1)
+    let at: u64 = 0
+    if raw.starts_with("*") {
+        at = 1
+        while at < raw.len() && raw.byte(at) >= '0' && raw.byte(at) <= '9' { at += 1 }
     }
+    if at < raw.len() && raw.byte(at) == '!' { at += 1 }
     raw[at..].clone()
-}
-
-priv fn nt_target(p: str) -> Target {
-    if p.len() >= 3 && p.byte(1) == ':' && p.byte(2) == '\\' { return .At(p.clone()) }
-    // `Volume{..}\tail` names no drive; `UNC\server\share\tail` may loop back to this one.
-    if p.starts_with("Volume{") { return tail_after(p, 1) }
-    if p.starts_with("UNC\\") { return tail_after(p, 3) }
-    .Unknown
-}
-
-/// The path without its first `skip` components, still starting with a separator.
-priv fn tail_after(p: str, skip: u64) -> Target {
-    let seen: u64 = 0
-    for i in 0..p.len() {
-        if p.byte(i) == '\\' {
-            seen += 1
-            if seen == skip { return .Rootless(p[i..].clone()) }
-        }
-    }
-    .Unknown
 }
 
 /// Parses a `REG_MULTI_SZ`. Empty strings are the destinations of deletions.
@@ -76,19 +65,22 @@ pub fn pending_targets(data: [u8]) -> Vec<Target> {
             units.clear()
         }
     }
-    if !units.is_empty() || data.len() % 2 != 0 { out.push(.Unknown) }
+    if !units.is_empty() || data.len() % 2 != 0 { out.push(.Doubtful("")) }
     out
 }
 
-/// True when a restart operation could change `path` or something in it.
+/// True when a literal entry equals, contains or lies inside `path`.
 pub fn touched(targets: [Target], path: str) -> bool {
     for t in targets {
-        let hit = match t {
-            .At { path: p } => overlaps(path, p),
-            .Rootless { tail } => path.len() > 2 && overlaps(path[2..].clone(), tail),
-            .Unknown => true,
-        }
-        if hit { return true }
+        if t is .Literal { path: p } && overlaps(path, p) { return true }
+    }
+    false
+}
+
+/// True when an entry that cannot be read literally could still concern `path`.
+pub fn doubtful(targets: [Target], path: str) -> bool {
+    for t in targets {
+        if t is .Doubtful { known } && (known.is_empty() || overlaps(path, known)) { return true }
     }
     false
 }

@@ -21,7 +21,6 @@ Package {
             "CreateToolhelp32Snapshot",
             "Process32FirstW",
             "Process32NextW",
-            "GetLongPathNameW",
             "RegGetValueW",
         ]
         windows: Link { libs: ["kernel32", "advapi32", "userenv", "shell32", "ole32"] }

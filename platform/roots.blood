@@ -19,8 +19,8 @@ pub service Folders {
 
 /// Verified base folders and the trees no root may touch. Only `roots` builds one.
 pub struct Roots {
-    priv local: str
-    priv roaming: str
+    priv local: Option<str>
+    priv roaming: Option<str>
     priv personal: Vec<str>
 }
 
@@ -42,8 +42,8 @@ priv fn base(f: Folder, tail: str) -> str needs { Folders } fails { NoFolder } {
     now
 }
 
-/// Fails when AppData is redirected, or a personal folder cannot be located. Only OneDrive
-/// may be absent.
+/// Fails when a personal folder cannot be located; only OneDrive may be absent. An AppData
+/// folder that cannot be verified leaves only its own categories without a root.
 pub fn roots() -> Roots needs { Folders } fails { NoFolder } {
     let kinds: [Folder; 7] = [.Documents, .Desktop, .Pictures, .Music, .Videos, .Downloads, .OneDrive]
     let personal: Vec<str> = []
@@ -52,7 +52,11 @@ pub fn roots() -> Roots needs { Folders } fails { NoFolder } {
             NoFolder { missing } => if !(missing && f is .OneDrive) { fail NoFolder { missing } }
         }
     }
-    Roots { local: base(.Local, "Local")?, roaming: base(.Roaming, "Roaming")?, personal }
+    Roots { local: verified(.Local, "Local"), roaming: verified(.Roaming, "Roaming"), personal }
+}
+
+priv fn verified(f: Folder, tail: str) -> Option<str> needs { Folders } {
+    try { .Some(base(f, tail)?) } catch { NoFolder { .. } => .None }
 }
 
 /// True when either path is the other or lies inside it, by whole components.
@@ -68,13 +72,22 @@ priv fn as_tree(p: str) -> str {
     out
 }
 
-/// The full path of one allowlisted root, or `.None` when it touches a personal tree.
+/// The full path of one allowlisted root, or `.None` when its known folder is unverified.
 pub fn Roots.path(r: Roots, root: core.Root) -> Option<str> {
-    let p = if root.base is .Local { r.local.clone() } else { r.roaming.clone() }
+    let p: str = if root.base is .Local {
+        match r.local { .Some(b) => b.clone(), .None => return .None }
+    } else {
+        match r.roaming { .Some(b) => b.clone(), .None => return .None }
+    }
     for part in root.parts {
         p.push("\\")
         p.push(part)
     }
-    for q in r.personal { if overlaps(p, q) { return .None } }
     .Some(p)
+}
+
+/// True when the path contains, equals or lies inside a personal or sync tree.
+pub fn Roots.personal_path(r: Roots, path: str) -> bool {
+    for q in r.personal { if overlaps(path, q) { return true } }
+    false
 }

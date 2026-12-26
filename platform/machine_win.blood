@@ -24,7 +24,16 @@ pub layer Machine.Win: Machine needs { Kernel32, Advapi32 } {
     fn pending() -> Vec<Target> fails { Unreadable } {
         let all: Vec<Target> = []
         for name in ["PendingFileRenameOperations", "PendingFileRenameOperations2"] {
-            for t in pending_value(name)? { all.push(long_target(t)) }
+            let listed = pending_value(name)?
+            for t in listed.view_of() {
+                match t {
+                    .Literal { path } => {
+                        if final_path(path) is .Some(real) { all.push(.Literal(real.clone())) }
+                        all.push(.Literal(path.clone()))
+                    }
+                    .Doubtful { known } => all.push(.Doubtful(known.clone())),
+                }
+            }
         }
         all
     }
@@ -93,31 +102,17 @@ priv fn on_local_drive(p: str) -> bool needs { Kernel32 } {
     kind == 2 || kind == 3
 }
 
-/// Spells the existing part of a short 8.3 path in full; the rest is compared as written.
-priv fn long_target(t: Target) -> Target needs { Kernel32 } {
-    match t {
-        .At { path } => .At(long_path(path)),
-        .Rootless { tail } => .Rootless(tail.clone()),
-        .Unknown => .Unknown,
+/// Where an entry that still exists really is, links followed.
+priv fn final_path(path: str) -> Option<str> needs { Kernel32 } {
+    if !on_local_drive(path) { return .None }
+    try {
+        let h = open_followed(path)?
+        defer close_dir(h)
+        .Some(real_path(h)?)
+    } catch {
+        Fault.Missing => .None,
+        Fault.Refused { .. } => .None,
     }
-}
-
-priv fn long_path(path: str) -> str needs { Kernel32 } {
-    if !path.contains("~") || !on_local_drive(path) { return path.clone() }
-    let end = path.len()
-    while end > 3 {
-        let head = std.sys.utf8_to_utf16_nul(path[0..end])
-        let buf: Vec<u16> = Vec.filled<u16>(32_768, 0)
-        let n = Kernel32.long_name(head.view_of(), mut buf, 32_768).to_u64()
-        if n > 0 && n < buf.len() {
-            return "${std.utf16.utf16_to_utf8_lossy(buf.view_of()[0..n])}${path[end..]}"
-        }
-        end = loop (i: u64 = end - 1) {
-            if i <= 2 || path.byte(i) == '\\' { break i }
-            continue(i - 1)
-        }
-    }
-    path.clone()
 }
 
 priv fn open_followed(dir: str) -> i64 needs { Kernel32 } fails { Fault } {

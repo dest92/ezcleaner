@@ -1,26 +1,28 @@
 /// t0016 (review 0010 B4): real pending restart entries start with `*1\??\` or `!\??\`.
-/// They are accepted, absent paths compare by components, and only an entry that could
-/// overlap a Temp group disqualifies it.
+/// They are accepted and absent paths compare by components. An entry that cannot be read
+/// literally leaves Temp alone only when what precedes the doubt is elsewhere.
 namespace regressions.t0016
 
-priv fn skipped(listed: str) -> u64 fails { platform.NoFolder } {
+priv fn pending(listed: str) -> bool fails { platform.NoFolder } {
     let temp: str = "${regressions.scan.LOCAL}\\Temp"
     let report = regressions.scan.report([
         regressions.scan.Node { dir: temp.clone(), name: "g", shape: .Dir },
         regressions.scan.Node { dir: "${temp}\\g", name: "old" },
     ], .Temp, "", listed)?
-    report.found[0].total.skipped(.Pending)
+    report.found[0].total.skipped(.Pending) == 1 && report.found[0].total.files == 0
 }
 
-test "t0016 every observed prefix disqualifies the group, stale or not" {
-    for mark in ["\\??\\", "!\\??\\", "*1\\??\\"] {
-        assert skipped("${mark}${regressions.scan.LOCAL}\\Temp\\g\\gone.dll")? == 1
-        assert skipped("${mark}C:\\Windows\\gone.dll")? == 0
+test "t0016 every observed prefix disqualifies, stale or not" {
+    for mark in ["\\??\\", "!\\??\\", "*1\\??\\", "*1!\\??\\"] {
+        assert pending("${mark}${regressions.scan.LOCAL}\\Temp\\g\\gone.dll")?
+        assert !pending("${mark}C:\\Windows\\gone.dll")?
     }
 }
 
-test "t0016 an unparsable entry counts only when it could overlap" {
-    assert skipped("\\??\\Volume{1}\\Windows\\x")? == 0
-    assert skipped("\\??\\Volume{1}\\Users\\u\\AppData\\Local\\Temp\\g")? == 1
-    assert skipped("gibberish")? == 1
+test "t0016 a doubtful entry is ignored only when it is certainly elsewhere" {
+    assert !pending("\\??\\D:\\x~1\\y")?
+    assert !pending("\\??\\C:\\Windows\\x~1")?
+    assert pending("\\??\\C:\\Users\\u\\APPDAT~1\\x")?
+    assert pending("\\??\\Volume{1}\\x")?
+    assert pending("gibberish")?
 }
