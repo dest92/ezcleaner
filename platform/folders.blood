@@ -17,8 +17,38 @@ priv fn folder_id(f: Folder) -> Vec<u8> {
         .Music => [0x71, 0xD5, 0xD8, 0x4B, 0x19, 0x6D, 0xD3, 0x48, 0xBE, 0x97, 0x42, 0x22, 0x20, 0x08, 0x0E, 0x43],
         .Videos => [0x1D, 0x9B, 0x98, 0x18, 0xB5, 0x99, 0x5B, 0x45, 0x84, 0x1C, 0xAB, 0x7C, 0x74, 0xE4, 0xDD, 0xFC],
         .Downloads => [0x90, 0xE2, 0x4D, 0x37, 0x3F, 0x12, 0x65, 0x45, 0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B],
-        .OneDrive => [0x52, 0x6B, 0xBA, 0xA4, 0xE1, 0xE9, 0x5F, 0x43, 0xB3, 0xD9, 0x28, 0xDA, 0xA6, 0x48, 0xC0, 0xF6],
+        .OneDrive => [0x46, 0xBA, 0x2B, 0xA5, 0xE1, 0xE9, 0x5F, 0x43, 0xB3, 0xD9, 0x28, 0xDA, 0xA6, 0x48, 0xC0, 0xF6],
     }
+}
+
+/// `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}` from the bytes in memory order.
+priv fn guid_text(id: [u8]) -> str {
+    let digits: str = "0123456789ABCDEF"
+    let out = "{"
+    let order: [u64; 16] = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+    for i in 0..16u64 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push("-") }
+        let byte = id[order[i]].to_u64()
+        out.push(digits[byte / 16..byte / 16 + 1])
+        out.push(digits[byte % 16..byte % 16 + 1])
+    }
+    out.push("}")
+    out
+}
+
+/// True when Windows knows the folder ID. An unknown one means our bytes are wrong, which
+/// must not pass for a folder the user does not have.
+priv fn registered(id: [u8]) -> bool needs { Advapi32 } {
+    let parent: str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FolderDescriptions"
+    try {
+        match open_read("${parent}\\${guid_text(id)}")? {
+            .Some(key) => {
+                close_key(key)
+                true
+            }
+            .None => false,
+        }
+    } catch { Unreadable { .. } => false }
 }
 
 priv fn text(units: [u16]) -> str fails { NoFolder } {
@@ -33,7 +63,7 @@ priv fn text(units: [u16]) -> str fails { NoFolder } {
 }
 
 /// Asks Windows for the known folders and the token profile.
-pub layer Folders.Win: Folders needs { Shell32, Kernel32, Userenv } {
+pub layer Folders.Win: Folders needs { Shell32, Kernel32, Userenv, Advapi32 } {
     fn known(f: Folder, fallback: bool) -> str fails { NoFolder } {
         let id = folder_id(f)
         let out = Cell {}
@@ -41,7 +71,10 @@ pub layer Folders.Win: Folders needs { Shell32, Kernel32, Userenv } {
         // The memory must be freed even when the call fails.
         defer Shell32.free(out.value)
         // 0x80070002 and 0x80070003: the folder does not exist for this user.
-        if hr != 0 { fail NoFolder { missing: hr == -2147024894 || hr == -2147024893 } }
+        if hr != 0 {
+            let absent = hr == -2147024894 || hr == -2147024893
+            fail NoFolder { missing: absent && registered(id.view_of()) }
+        }
         let buf: Vec<u16> = Vec.filled<u16>(PATH_UNITS, 0)
         let _ = Kernel32.copy_wide(mut buf, out.value, 32_768)
         text(buf.view_of())?
