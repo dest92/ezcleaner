@@ -1,7 +1,7 @@
-/// Gate: one function can delete, one file can write, the rest only looks. It reads the sources of `core` and `platform` and
-/// fails on anything able to delete, move, write, truncate or change attributes. It is a
-/// tripwire against accidents, not a proof: it matches text and import names, so code can
-/// evade it on purpose.
+/// Gate: one function can delete, one file can write, the rest only looks. It reads the
+/// sources of `core` and `platform` and fails on anything else able to delete, move, write,
+/// truncate or change attributes. It is a tripwire against accidents, not a proof: it
+/// matches text and import names, so code can evade it on purpose.
 namespace platform
 
 /// Every C function that may be imported. `ez_hold_at` and `SetFileInformationByHandle`
