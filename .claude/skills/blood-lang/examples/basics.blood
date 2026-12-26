@@ -1,0 +1,96 @@
+namespace lang
+
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    Skip
+    Delete { bytes: u64 }
+}
+
+pub struct Item {
+    pub path: str
+    pub bytes: u64 = 0
+}
+
+@derive(Copy, Show)
+pub struct TooBig { pub n: u64 }
+
+pub fn Item.big(i: Item) -> bool { i.bytes > 100 }
+
+fn bump(mut n: u64) { n += 1 }
+fn keep_item(mut items: Vec<Item>, move i: Item) { items.push(move i) }
+
+pub fn total(items: Vec<Item>) -> u64 {
+    let sum: u64 = 0
+    for i in items { sum += i.bytes }
+    sum
+}
+
+pub fn first_path(items: Vec<Item>) -> Option<str> {
+    if items.get_view(0) is .Some(i) { .Some(i.path.clone()) } else { .None }
+}
+
+pub fn demo() -> u64 {
+    let items: Vec<Item> = []
+    let i = Item { path: "a", bytes: 5 }
+    keep_item(mut items, move i)
+    let n: u64 = 0
+    bump(mut n)
+    total(items) + n
+}
+
+pub fn count_to(n: u64) -> u64 {
+    loop (i: u64 = 0, acc: u64 = 0) {
+        if i >= n { break acc }
+        continue(i + 1, acc + i)
+    }
+}
+
+fn checked(n: u64) -> u64 fails { TooBig } {
+    if n > 100 { fail TooBig { n } } else { n }
+}
+
+pub fn clamp100(n: u64) -> u64 {
+    try { checked(n)? } catch { TooBig { .. } => 100 }
+}
+
+pub fn or_zero(n: u64) -> u64 { checked(n) ?? 0 }
+
+pub fn read_or_default(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? "(unreadable)"
+}
+
+pub service Sizer {
+    fn size(path: str) -> u64;
+}
+
+pub layer Sizer.Zero: Sizer {
+    fn size(path: str) -> u64 { path.len() * 0 }
+}
+
+pub fn sum_sizes(paths: Vec<str>) -> u64 needs { Sizer } {
+    let sum: u64 = 0
+    for p in paths { sum += Sizer.size(p) }
+    sum
+}
+
+pub fn report(n: u64) -> str {
+    let line = "found ${n} items"
+    line.push(", $$0 freed")
+    line
+}
+
+pub fn ages(m: Map<str, u64>, k: str) -> u64 {
+    m.get_cloned(k) ?? 0
+}
+
+test "ownership and loop" {
+    assert demo() == 6
+    assert count_to(4) == 6
+}
+
+test "failures" {
+    assert clamp100(500) == 100
+    assert or_zero(500) == 0
+}
+
+test "text" { assert report(2) == "found 2 items, $$0 freed" }
