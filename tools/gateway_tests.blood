@@ -38,6 +38,10 @@ test "gateway enforces std allowlist in product packages (blocks std.os, std.net
     assert gw_errs("platform/os_probe.blood", "pub fn n() { Libc.open(p) }").len() == 1
     assert gw_errs("app/main.blood", "pub fn n() { provide { std.sys.Host } { } }").len() == 1
     assert gw_errs("app/main.blood", "pub fn n() { std.sys.Fs.read(p)? }").len() == 1
+    let clocks = "fn n() needs { std.sys.Clock, std.sys.Random } {}"
+    assert gw_errs("app/main.blood", clocks).is_empty()
+    assert gw_errs("app/worker.blood", clocks).len() == 2
+    assert gw_errs("app/sub/main.blood", clocks).len() == 2
     assert gw_errs("core/pure.blood", "pub fn n() { std.sys.Clock.now() }").len() == 1
     assert gw_errs("core/pure.blood", "pub fn n() { std.foo.bar() }").len() == 1
     assert gw_errs("platform/win_tests.blood", "test \"ok\" { let _ = std.sys.Process.run(c) }").is_empty()
