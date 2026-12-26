@@ -9,13 +9,13 @@ Follow `blood guide naming` and `blood guide style`. On top of them:
 - One word per step of the product flow, in code, UI and docs: **scan**, **preview**, **skip**, **clean**, **restore**. No synonyms such as purge, wipe or ignore.
 - The package is part of the name: `core.eligible`, not `core.is_core_eligible`. No `Manager`, `Helper`, `Util`, `Impl` or `Service` in a name.
 - A number carries its unit: `age_s`, `bytes`, `timeout_ms`. Prefer `std.time.Duration` where an API takes it.
-- Name a predicate so that `true` is the permissive answer (`eligible`), and return `false` on every doubt.
+- Name a final predicate so that `true` is the permissive answer (`eligible`), and return `false` on every doubt.
 
 ## Packages and files
 
 - Every `package.blood` declares `caps`. A missing `caps` means **all**. List only what the package's own code uses today.
 - `app` is `caps: []` until a feature needs one: the window builds and links without any.
-- `caps: []` alone does not make `core` pure: a function there may still write `needs { std.sys.Fs }`, and a caller with the cap runs it. So nothing in `core` has a `needs` row. Pass time, sizes and facts as arguments.
+- `caps: []` alone does not make `core` pure: a function there may still write `needs { std.sys.Fs }`, or call direct host intrinsics (`std.perf.now_ns`, `dbg`). So production `core` has no `needs` row, ambient inputs or observable effects, intrinsics included. Pass time, sizes and facts as arguments.
 - Start with `<package>/<package>.blood`. Add a file when a second, separately testable responsibility appears or the size limit forces it, and name it after that responsibility. All files of a package share its namespace; folders add nothing until three files share a prefix.
 - A new package needs its own `caps` boundary. Otherwise it is a file.
 
@@ -35,14 +35,14 @@ Follow `blood guide naming` and `blood guide style`. On top of them:
 | Interface segregation | A `service` lists only the operations its callers use. `needs` names the narrowest service, never `std.sys.Host`. |
 | Dependency inversion | A port is a `service` declared by the package that defines the contract; layers implement it, and only `main` and tests `provide` it. `caps` and `deps` enforce the direction, so a refusal is a design error, not a manifest to widen. |
 | DRY | One place for each safety rule, threshold and user-visible message. If changing one copy and not the other could delete something, unify now. |
-| Duplication is better | When two blocks look alike but change for different reasons (two cleaners' roots, two settings' restore steps), or there are fewer than three uses. Similar shape is not shared knowledge. |
+| Duplication is better | When two blocks look alike but change for different reasons (two cleaners' roots, two settings' restore steps), or there are fewer than three uses. Similar shape is not shared knowledge. Single-source safety rules (DRY) always take precedence. |
 | KISS | Function, then struct, then service, then package: stop at the first that works. A service exists only when tests need a second layer that `MemFs` or `Clock.Test` does not already provide. |
 | YAGNI | No parameter, variant, option, cap or export without a caller in the same branch. |
 
 ## Types
 
 - One enum instead of two booleans whose combinations are not all legal, and instead of a `str` category. The reason of a skip is a closed enum, never text.
-- Absence and doubt have variants. Never encode them as `0`, `""` or `false`.
+- Absence and doubt have variants at observation. Never encode them as `0`, `""` or `false` before the final predicate.
 - Evidence (a checked path, a preview ticket, a saved setting) is a struct with `priv` fields and one constructor that performs the check. Blood refuses its literal outside the package and namespace (`privacy_violation`).
 - Something that must be released exactly once is `linear`.
 - Evidence good for one use is `linear`, or its issuer consumes it and refuses the second use. Do not add `@derive(Copy)` only because `blood lint` suggests it (`unmarked_copy`).
@@ -58,21 +58,21 @@ Follow `blood guide naming` and `blood guide style`. On top of them:
 
 ## Ownership and copies
 
-- Parameters borrow by default. `move` only for sinks that store the value; `mut` only when the caller sees the change.
+- Parameters borrow by default. `move` only for consuming sinks (store, release or transfer, e.g. `std.sys.Fs.close_quiet(move f)`); `mut` only when the caller sees the change.
 - `.clone()` is allowed where a value is stored in a new owner. Inside a loop over files, any other clone needs a measurement.
 - `v.get(i)` and `m.get(k)` clone on a hit. Use `for x in v`, `v[i]` with a proven bound, `v.get_view(i)` or `m.get_view(k)`.
 
 ## Effects, threads and time
 
 - `provide` appears in `main` and tests only.
-- Read the clock once per operation and pass the instant down, so that every row of a preview is judged against the same time.
+- Keep one UTC age reference for the preview. Before each mutation, compare elapsed UTC and monotonic time within tolerance per [S21](safety.md#required-evidence).
 - One owner per kind of state: the UI thread owns `State`, one worker does the file work, and at most one clean runs. Workers send values; they never share `State`.
 - `Channel.new(0)` is unbounded. Give a capacity, and say in a comment what happens when it is full.
 - Check for cancellation between items, never in the middle of one. Cancelling still reports what was already done.
 
 ## Memory budget
 
-At most **60 MB of private bytes at idle**, with software rendering (WARP). A spike measured 49 MB with WARP and 167 to 170 MB on the GPU. CPU use while scrolling and animating under WARP is **not measured yet**.
+At most **60 MB of private bytes at idle**, window open and no input for 10 seconds, with software rendering (WARP). A spike measured 49 MB with WARP and 167 to 170 MB on the GPU. CPU use while scrolling and animating under WARP is **not measured yet**.
 
 ## Comments
 
@@ -92,3 +92,7 @@ How to write them is in the [blood-testing skill](../.claude/skills/blood-testin
 ## Dependencies
 
 A new `Dep` needs a line in the spec: what it replaces, the caps it asks for and the executable size before and after. Refuse one that needs `.Net` or `.Process`. `std` first, then `source: .Blood`; anything else is a decision for the Orchestrator.
+
+## Pending review 0004 evals
+
+Add `regressions/` files once production code exists to run them (see [review 0004](qa/review-0004-conventions.md)): **v0401** (forged row/middle failure), **v0402** (elevation and managed warning), **v0403** (UTC jump, S21), **v0404** (`is_link` retained), **v0405** (checked byte sum), **v0406** (`move` close sink), **v0407** (denied lookup and shared 7-day threshold), **v0408** (no `std.perf`/`dbg` in production `core`).

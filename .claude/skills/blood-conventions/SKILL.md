@@ -31,20 +31,25 @@ pub fn check(path: str) -> Option<core.Why> needs { std.sys.Fs } {
 }
 ```
 
-**One locked file must not hide what was already deleted.** With `bad`, the caller gets one error and no list.
+**Only confirmed evidence reaches a mutation, and one failure must not hide earlier outcomes.** With `bad`, any caller can pass `/outside` and the first error drops the list.
 
 ```blood
+pub struct Target { priv id: u64 }
+pub struct Confirmed { priv targets: Vec<Target> }
+
 pub fn bad(rows: Vec<core.Row>) needs { Bin } fails { std.sys.IoError } {
-    for r in rows { Bin.dispose(r.path)? }
+    for r in rows { Bin.dispose_path(r.path)? }
 }
 
-pub fn clean(rows: Vec<core.Row>) -> Vec<core.Outcome> needs { Bin } {
-    [dispose_one(r.path) for r in rows]
+pub fn clean(move c: Confirmed) -> Vec<core.Outcome> needs { Bin } {
+    [dispose_one(t) for t in c.targets]
 }
-priv fn dispose_one(path: str) -> core.Outcome needs { Bin } {
-    try { Bin.dispose(path)?; .Removed } catch { std.sys.IoError { .. } => .Failed }
+priv fn dispose_one(t: Target) -> core.Outcome needs { Bin } {
+    try { Bin.dispose(t)?; .Requested } catch { std.sys.IoError { kind, .. } => .Failed { kind } }
 }
 ```
+
+Real `platform` wraps the verified handle inside `Target`; outside callers get `privacy_violation` on `Target { .. }` or `Confirmed { .. }`.
 
 **Illegal states do not compile.** `bad` allows a row that is deleted, unchecked and in error.
 
@@ -52,7 +57,7 @@ priv fn dispose_one(path: str) -> core.Outcome needs { Bin } {
 pub struct Bad { pub path: str, pub checked: bool, pub deleted: bool, pub error: str }
 
 @derive(Copy, Eq, Show) pub enum Why { Link, Unreadable, TooNew }
-@derive(Copy, Eq, Show) pub enum Outcome { Removed, Skipped { why: Why }, Failed }
+@derive(Copy, Eq) pub enum Outcome { Requested, Skipped { why: Why }, Failed { kind: std.sys.IoKind } }
 ```
 
 **Numbers from disk are hostile.** `bad` traps on a file dated in the future, and a trap skips every `defer`.
@@ -65,7 +70,7 @@ pub fn old_enough(now_s: u64, modified_s: u64, min_s: u64) -> bool {
 }
 ```
 
-**`get` clones.** On three heap paths `bad` allocates three times, `total` never.
+**`get` clones, and unchecked sums trap.** On three heap paths `bad` allocates three times; `total` allocates zero times and checks overflow.
 
 ```blood
 pub fn bad(rows: Vec<Row>) -> u64 {
@@ -73,21 +78,28 @@ pub fn bad(rows: Vec<Row>) -> u64 {
     for i in 0..rows.len() { sum += (rows.get(i) ?? Row { path: "", bytes: 0 }).bytes }
     sum
 }
-pub fn total(rows: Vec<Row>) -> u64 {
+pub fn total(rows: Vec<Row>) -> Option<u64> {
     let sum: u64 = 0
-    for r in rows { sum += r.bytes }
-    sum
+    for r in rows {
+        if r.bytes > std.u64.MAX - sum { return .None }
+        sum += r.bytes
+    }
+    .Some(sum)
 }
 ```
 
 **Prove that nothing else was deleted.** Assert the recorded calls, not only the result.
 
 ```blood
-layer Bin.Spy(log: view std.sync.Mutex<Vec<str>>): Bin {
-    fn dispose(path: str) { log.with { mut v => v.push(path.clone()) } }
+layer Bin.Spy(log: view std.sync.Mutex<Vec<u64>>, fail_id: u64): Bin {
+    fn dispose(t: Target) fails { std.sys.IoError } {
+        log.with { mut v => v.push(t.id) }
+        if t.id == fail_id { fail std.sys.IoError { path: "", kind: .Denied } }
+    }
 }
-// in the test: provide { Bin.Spy(log) } { .. }
-// assert std.sync.Mutex.into_inner(move log) == ["/a"]
+// in the test: provide { Bin.Spy(log, 2) } { clean(move confirmed) }
+// assert outcomes == [core.Outcome.Requested, core.Outcome.Failed { kind: .Denied }, core.Outcome.Requested]
+// assert std.sync.Mutex.into_inner(move log) == [1, 2, 3]
 ```
 
 A layer that holds `view std.sync.Atomic<u64>` passes `blood check` and is refused by `blood test` (`invalid_bir`): use the `Mutex`.

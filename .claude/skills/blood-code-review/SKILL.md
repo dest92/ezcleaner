@@ -23,7 +23,7 @@ Go in order. A confirmed **blocker in passes 1 to 3 stops the review**: report F
 **1. Scope and spec.** Does every hunk serve an acceptance criterion? Is a file outside the owned list touched? Did a manifest gain a cap, dep, symbol or `allow_*`?
 Run `git diff $BASE $TIP -- '*package.blood' package.lock`. Evidence: the hunk and the criterion it lacks.
 
-**2. Deletion and data loss.** List every call that can delete, move, truncate or overwrite, then walk back to the user's confirmation. For each: who proved this exact object is allowed, and can it change between proof and act? What happens on link, unknown, unreadable, new since the preview? For settings: is the old value stored before the write?
+**2. Deletion and data loss.** List every call that can delete, move, truncate or overwrite, then walk back to the user's confirmation. For Main engine rules, verify who proved this exact object is allowed and whether it can change between proof and act; for Advanced and the Windows-managed exception (one category and volume, required warning), check [safety.md](../../../docs/safety.md#advanced). What happens on link, unknown, unreadable, new since the preview? For settings: is the old value stored before the write?
 Run the commands in the "Deleting" table of the antipatterns. Evidence: one concrete object that is lost, and the path the code takes to it.
 
 **3. Correctness.** Try empty, one, many, duplicate; threshold and one step either side; future and zero times; a non-ASCII name; an entry that disappears midway. Does each `match` do the right thing for every variant?
@@ -36,7 +36,7 @@ Evidence: the failing call and the wrong thing shown or done afterwards.
 Evidence: the call chain from the UI thread, or the input that traps.
 
 **6. Security.** Names and environment are hostile: `..`, trailing dot or space, short names, `x:stream`, device names, a junction in a parent. Swap the object between check and use. For FFI: length in units or bytes, NUL, struct size asserted, return code read before the output.
-Evidence: the hostile name or the interleaving, step by step. Elevation in any form is a blocker.
+Evidence: the hostile name or the interleaving, step by step. Any elevation outside the single-use Advanced helper in [safety.md](../../../docs/safety.md#advanced) (including Main, dev runs, broader scope, or forced retry) is a blocker.
 
 **7. Performance.** Only claims with numbers, before and after, on the same machine:
 
@@ -50,7 +50,7 @@ Evidence: the hostile name or the interleaving, step by step. Elevation in any f
 
 `blood profile` shows allocations, copies and instructions as `n/a` here, so its `--compare` cannot catch a regression in them. Without a measurement, write a question, not a finding.
 
-**8. Design.** Is the decision in `core`, testable without a file system? Is each export used by another package? What can be deleted with every test still green? Run `blood map --smells <package>` and `blood map --sig '<package>.*'`.
+**8. Design.** Is the decision in `core`, testable without a file system? Audit production `core` for `needs`, ambient inputs, or observable effects, intrinsics included (`std.perf`, `dbg`). Is each export used by another package? What can be deleted with every test still green? Run `blood map --smells <package>` and `blood map --sig '<package>.*'`.
 Evidence: the caller count, or the smaller version compiled.
 
 **9. Idiom.** Names, borrows, comprehensions, comments. Always nits, unless a written rule is broken.
@@ -62,7 +62,7 @@ Evidence: the mutation and the line `failed=0`.
 
 | Severity | Meaning | Verdict |
 | --- | --- | --- |
-| **blocker** | Can delete or change something not previewed and allowed; irreversible change; elevation; a gate or eval weakened | FAIL |
+| **blocker** | Can delete or change something not previewed and allowed; unapproved irreversible change or elevation ([safety.md](../../../docs/safety.md#advanced)); missing managed warning, broader scope, or forced retry; a gate or eval weakened | FAIL |
 | **major** | Wrong result, hidden failure, frozen window, reachable trap, leak, unmet criterion, surviving mutant of a safety guard, or a safety rule nothing enforces | FAIL |
 | **minor** | A written rule is broken without a wrong result today | FAIL until fixed |
 | **nit** | Preference. Not a finding | Never causes FAIL; list at most five, apart from the findings |

@@ -7,7 +7,7 @@ What to avoid in a program that deletes files, and how to find it. The rules beh
 | Avoid | Do instead | How to spot it |
 | --- | --- | --- |
 | `Fs.remove_tree` on user data | Remove enumerated files one at a time, each with its own check and outcome | `git grep -n -e remove_tree -e remove_all -- platform app` |
-| Building the delete list again at clean time | Clean exactly the previewed items; anything new waits for the next scan | A `list` or a glob reachable from the clean function |
+| Building the delete list again at clean time | Clean exactly the previewed items; anything new waits for the next scan (managed exception: [safety.md](safety.md#advanced)) | A `list` or a glob reachable from the clean function |
 | Check a path, then act on the same string later | Bind the check to the object that is acted on, as `docs/safety.md` requires | A `lstat` or `exists` followed by `remove` with the same `str` |
 | Checking only the last component for links | Check every component from the root down. `lstat("link/file")` is an ordinary file | A link test applied only to leaves |
 | `is_link` as "safe to enter" | Require positive proof of an ordinary folder. Cloud placeholders and other reparse points are not reported as `.Symlink` | `!is_link(..)` used as permission |
@@ -49,7 +49,7 @@ What to avoid in a program that deletes files, and how to find it. The rules beh
 | --- | --- | --- |
 | Options, variants, caps or parameters for later | Delete them; add them with their first caller | An enum variant never built, a field never read, a parameter with one value at every call |
 | Wrapper that only forwards, or a service with a single layer | Call the thing directly | `blood map --smells <package>`: `one_caller_wrappers`, `wrapper_ratio` |
-| Helpers that only tests call | Delete helper and test together | `blood map --smells <package>`: `zero_prod_callers`; `blood lint --dead` |
+| Helpers that only tests call | Check callers; never delete one used by a regression. Intentional eval changes need the [RDD trailer](rdd.md#what-integration-verifies) | `blood map --smells <package>`: `zero_prod_callers`; `blood lint --dead` |
 | A comment that repeats the next line, or tells what the agent changed | Delete it, or state the reason | Comment and code share their words; "now", "new", "updated", "as requested" |
 | A check repeated in every layer "to be safe" | Once where the evidence is created, once where the object is deleted; name both in the spec | The same condition in `app`, `core` and `platform` |
 | A test that restates a constant, or checks that the fake returns what it was told | Test a decision or an effect | The test passes with the function body replaced by a constant |
