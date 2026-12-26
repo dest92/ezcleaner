@@ -21,7 +21,7 @@ All under `HKCU`. The table is `core/tweak.blood`; nothing outside it can be wri
 
 ## Record
 
-`L\ezcleaner\settings` is 4,096 bytes, opened, checked and held like the journal: two slots of 512 bytes for each setting. A record fills one sector: version, number, setting, state, user SID, and for each value its presence, type and bytes before and after, with a checksum. Each new record goes to the slot of the older one and is flushed, so the last one always survives.
+`L\ezcleaner\settings` is 4,096 bytes, opened, checked and held like the journal: two slots of 512 bytes for each setting. A record fills one sector: version, number, setting, state, user SID, and for each value its presence, type and bytes before and after, with a checksum. The slots are written in turn and flushed, with the same code as the pages of the journal, so the last record always survives. The whole file is reserved with unused records before the first change, so an empty slot is damage.
 
 | Last record | Means | At the next start | The user can |
 | --- | --- | --- | --- |

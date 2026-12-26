@@ -83,15 +83,15 @@ test "journal: every outcome has its own code" {
 test "journal: only an unfinished reservation is written again" {
     let whole = virgin()
     assert whole.len() == JOURNAL_BYTES && read([b for b in whole.view_of()[0..PAGE]], [b for b in whole.view_of()[PAGE..]]) == .Some((0, false))
-    assert !unreserved(whole.view_of()) && unreserved([])
+    assert !unreserved(whole.view_of(), whole.view_of()) && unreserved([], whole.view_of())
     for n in [1u64, 4_096, 8_191] {
-        assert unreserved(whole.view_of()[0..n])
+        assert unreserved(whole.view_of()[0..n], whole.view_of())
         let blank: Vec<u8> = Vec.filled<u8>(n, 0)
-        assert unreserved(blank.view_of())
+        assert unreserved(blank.view_of(), whole.view_of())
     }
     let other = whole.clone()
     other[5_000] = 1
-    assert !unreserved(other.view_of())
+    assert !unreserved(other.view_of(), whole.view_of())
     let long: Vec<u8> = Vec.filled<u8>(JOURNAL_BYTES + 1, 0)
-    assert !unreserved(long.view_of())
+    assert !unreserved(long.view_of(), whole.view_of())
 }

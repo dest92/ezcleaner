@@ -1,5 +1,4 @@
-/// The records of the settings: two slots for each, one sector per record. A new record
-/// replaces the older one, so the last one survives whatever happens to the write.
+/// The records of the settings: two pages for each, one sector per record. See pages.blood.
 namespace platform
 
 pub const SETTINGS_BYTES: u64 = 4_096
@@ -26,6 +25,23 @@ priv struct Rec {
 /// `Hurt` is a usable record next to a damaged slot.
 priv enum Last { Nothing, Clean { r: Rec }, Hurt { r: Rec }, Damaged }
 
+/// The record before the first change: closed, and nobody's.
+priv fn unused(t: core.Tweak, seq: u64) -> Rec { Rec { seq, tweak: t, state: .Closed, user: [], before: [], after: [] } }
+
+/// Two unused records for `t`.
+priv fn fresh(t: core.Tweak) -> Vec<u8> {
+    let out = seal(unused(t, 0))
+    for b in seal(unused(t, 1)) { out.push(b) }
+    out
+}
+
+/// The file before the first change.
+priv fn fresh_file() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for t in core.every_tweak() { for b in fresh(t) { out.push(b) } }
+    out
+}
+
 priv fn State.code(s: State) -> u64 { match s { .Open => 1, .On => 2, .Closed => 3, .Stuck => 4 } }
 
 priv fn tweak_code(t: core.Tweak) -> u64 { match t { .Extensions => 0, .Hidden => 1, .Dark => 2, .Mouse => 3 } }
@@ -48,18 +64,17 @@ priv fn seal(r: Rec) -> Vec<u8> {
             out.resize_u8(end, 0)
         }
     }
-    out.resize_u8(SLOT - 8, 0)
-    let sum = std.hash.xxh64(out.view_of(), 0)
-    push_word(mut out, sum)
+    seal_page(mut out, SLOT)
     out
 }
 
-/// `.None` unless every byte, the checksum too, is as `seal` writes it, for this setting and this slot, and
-/// every value in it is one the table permits.
-priv fn unseal(raw: [u8], t: core.Tweak, slot: u64) -> Option<Rec> {
+/// `.None` unless every byte, the checksum too, is as `seal` writes it, for this setting, and every
+/// value in it is one the table permits.
+priv fn unseal(raw: [u8], t: core.Tweak) -> Option<Rec> {
     let user_len = word(raw, 32)
     let seq = word(raw, 8)
-    if user_len == 0 || user_len > USER_BYTES || seq % 2 != slot || seq == std.u64.MAX { return .None }
+    if same_bytes(seal(unused(t, seq)).view_of(), raw) { return .Some(unused(t, seq)) }
+    if user_len == 0 || user_len > USER_BYTES { return .None }
     let state: Option<State> = .None
     for s in [State.Open, State.On, State.Closed, State.Stuck] { if s.code() == word(raw, 24) { state = .Some(s) } }
     let n = t.spots().len()
@@ -88,46 +103,36 @@ priv fn load_records() -> Vec<u8> needs { Store } fails { Why } {
     try { Store.load()? } catch { Lost { .. } => { fail Why.Record } }
 }
 
-/// The last record of `t`, from the two slots together.
+/// The last record of `t`, from its two pages together.
 priv fn find(t: core.Tweak) -> Last needs { Store } fails { Why } {
     let data = load_records()?
-    // The space was never fully reserved, and no record is written before that.
-    if data.len() < SETTINGS_BYTES && blank(data.view_of()) { return .Nothing }
+    // No record is written before the space is fully reserved.
+    if unreserved(data.view_of(), fresh_file().view_of()) { return .Nothing }
     if data.len() != SETTINGS_BYTES { fail Why.Record }
     let at = tweak_code(t) * 2 * SLOT
-    let a = data[at..at + SLOT]
-    let b = data[at + SLOT..at + 2 * SLOT]
-    match (unseal(a, t, 0), unseal(b, t, 1)) {
-        (.Some(x), .Some(y)) => {
-            // Records follow each other, so anything else is not our doing.
-            if x.seq == y.seq + 1 { .Clean(x) } else if y.seq == x.seq + 1 { .Clean(y) } else { .Damaged }
-        }
-        (.Some(x), .None) => if x.seq == 0 && blank(b) { .Clean(x) } else { alone(x) },
-        (.None, .Some(y)) => alone(y),
-        (.None, .None) => if blank(a) && blank(b) { .Nothing } else { .Damaged },
+    let recs = [unseal(data[at..at + SLOT], t), unseal(data[at + SLOT..at + 2 * SLOT], t)]
+    let two = pair(number_of(recs[0]), number_of(recs[1]))
+    let newest = match two.at { .Some(i) => i, .None => return .Damaged }
+    match recs[newest] {
+        .None => .Damaged,
+        // A closed record next to damage cannot tell whether a newer change was there.
+        .Some(r) => if two.hurt { if r.state == .Closed { .Damaged } else { .Hurt(r.clone()) } }
+            else if r.user.is_empty() { .Nothing } else { .Clean(r.clone()) },
     }
 }
 
-/// The other slot is damaged. A closed record cannot tell whether a newer change was there.
-priv fn alone(r: Rec) -> Last { if r.state == .Closed { .Damaged } else { .Hurt(r.clone()) } }
+priv fn number_of(r: Option<Rec>) -> Option<u64> { match r { .Some(x) => .Some(x.seq), .None => .None } }
 
 priv fn mine(r: Rec, me: Vec<u8>) fails { Why } { if r.user != me { fail Why.AnotherUser } }
 
-priv fn blank(raw: [u8]) -> bool {
-    for b in raw { if b != 0 { return false } }
-    true
-}
-
 /// Reserves the whole file on first use.
 priv fn reserve() needs { Store } fails { Why } {
-    if load_records()?.len() == SETTINGS_BYTES { return }
-    let zeros: Vec<u8> = Vec.filled<u8>(SETTINGS_BYTES, 0)
-    keep_bytes(0, zeros.view_of())?
+    let whole = fresh_file()
+    if unreserved(load_records()?.view_of(), whole.view_of()) { keep_bytes(0, whole.view_of())? }
 }
 
 priv fn empty_slots(t: core.Tweak) needs { Store } fails { Why } {
-    let zeros: Vec<u8> = Vec.filled<u8>(2 * SLOT, 0)
-    keep_bytes(tweak_code(t) * 2 * SLOT, zeros.view_of())?
+    keep_bytes(tweak_code(t) * 2 * SLOT, fresh(t).view_of())?
 }
 
 priv fn save(r: Rec) needs { Store } fails { Why } {
@@ -142,7 +147,7 @@ priv fn keep_bytes(at: u64, bytes: [u8]) needs { Store } fails { Why } {
 /// The next record, on disk. After a failure the caller must stop: the one before it still
 /// stands, and another write would replace it.
 priv fn advance(mut r: Rec, to: State) needs { Store } fails { Why } {
-    r.seq += 1
+    r.seq = follow(r.seq)
     r.state = to
     save(r)?
 }

@@ -107,13 +107,14 @@ priv fn untouched(t: core.Tweak) -> Status needs { Registry } fails { Why } {
 /// The number for the next record. Only a setting with nothing of ours in place has one.
 priv fn vacant(t: core.Tweak, me: Vec<u8>) -> u64 needs { Store } fails { Why } {
     match find(t)? {
-        .Nothing => 0,
+        // After the two unused records.
+        .Nothing => 2,
         .Damaged => { fail Why.Damaged }
         .Hurt { .. } => { fail Why.Unfinished }
         .Clean { r } => {
             mine(r, me)?
             match r.state {
-                .Closed => r.seq + 1,
+                .Closed => follow(r.seq),
                 .On => { fail Why.Already }
                 .Open | .Stuck => { fail Why.Unfinished }
             }

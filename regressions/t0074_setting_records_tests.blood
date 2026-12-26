@@ -11,8 +11,13 @@ priv fn file(p: Pc) -> Vec<u8> { std.sync.Shared.with_mutex(p.disk, { mut s => s
 
 priv fn slot(t: core.Tweak, newer: u64) -> u64 { place(t) / 3 * 1_024 + newer * 512 }
 
-/// Seals a changed record again, as damage never could.
-priv fn sealed(mut raw: Vec<u8>, at: u64) {
+/// Changes one byte of a record of three values and seals it again, as damage never could: the
+/// content ends at 256, then comes its hash over and over, then the checksum.
+priv fn forged(mut raw: Vec<u8>, at: u64, edit: u64, v: u8) {
+    if edit < 256 { raw[at + edit] = v }
+    let fill = std.hash.xxh64(raw.view_of()[at..at + 256], 0)
+    for i in 256..504u64 { raw[at + i] = (fill >> (8 * (i % 8)) & 0xFF).to_u8() }
+    if edit >= 256 { raw[at + edit] ^= v }
     let sum = std.hash.xxh64(raw.view_of()[at..at + 504], 0)
     for i in 0..8u64 { raw[at + 504 + i] = (sum >> (8 * i) & 0xFF).to_u8() }
 }
@@ -77,11 +82,14 @@ test "t0074 a well sealed record is still held to the table and to its place" {
     // instead of a digit, the value after, a tail that should be empty, and a huge number.
     let edits: Vec<(u64, u8)> = [(0, 1), (3, 9), (16, 2), (24, 9), (32, 0), (32, 69), (60, 1), (112, 2), (113, 17), (116, 4),
         (120, 0x41), (124, 1), (192, 0x41), (300, 1), (9, 1), (15, 0x80)]
+    // Sealed the same way without a change, the record is as good as before.
+    let same = file(p)
+    forged(mut same, slot(t, 1), 0, same[slot(t, 1)])
+    assert same == file(p)
     for (at, v) in edits {
         for newer in [0u64, 1] {
             let raw = file(p)
-            raw[slot(t, newer) + at] = v
-            sealed(mut raw, slot(t, newer))
+            forged(mut raw, slot(t, newer), at, v)
             let q = with_file(p, move raw)
             defer away(move q)
             let s = state(q, t)
@@ -109,8 +117,7 @@ test "t0074 a well sealed record is still held to the table and to its place" {
         for i in 0..512u64 { half[slot(t, newer) + i] = 0 }
         let q = with_file(p, move half)
         defer away(move q)
-        assert start(q).len() <= 1
-        assert back(q, t, .None) is .Restored || values(q, t) == earlier(t)[1]
+        assert state(q, t) == .Stuck && start(q).is_empty() && back(q, t, .None) is .Restored
     }
 }
 
@@ -146,4 +153,87 @@ test "t0074 a file of another size is refused as a whole" {
     let q = pc(desk(t, earlier(t)[1]), regressions.journal.Disk { safe: move fresh })
     defer away(move q)
     assert state(q, t) == .Off && turn(q, t) is .None && state(q, t) == .On
+}
+
+test "t0074 a file nobody could finish reserving is reserved again" {
+    let t = core.Tweak.Hidden
+    // Every prefix of the first write, on a disk that had room for all, some or none of the rest.
+    let first = pc(desk(t, earlier(t)[2]), regressions.journal.Disk { fail_at: .Some(1) })
+    defer away(move first)
+    assert turn(first, t) == .Some(.Record) && writes(first) == 0
+    for kept in 0..17u64 {
+        let q = after_cut(first, 0, kept * 256)
+        defer away(move q)
+        assert state(q, t) == .Off && turn(q, t) is .None && state(q, t) == .On
+    }
+}
+
+test "t0074 a forgotten record cut halfway is still damaged or gone, never an old one" {
+    let t = core.Tweak.Mouse
+    let p = pc(desk(t, earlier(t)[1]), regressions.journal.Disk {})
+    defer away(move p)
+    assert turn(p, t) is .None
+    let raw = file(p)
+    raw[slot(t, 0) + 100] ^= 1
+    raw[slot(t, 1) + 100] ^= 1
+    let ends = [0u64, 0]
+    for kept in 0..129u64 {
+        let now = std.sync.Shared.with_mutex(p.desk, { mut s => s.now.clone() })
+        let q = pc(Desk { now: now.clone(), safe: now }, regressions.journal.Disk { safe: raw.clone(), fail_at: .Some(1) })
+        defer away(move q)
+        assert forget(q, t) == .Some(.Record)
+        let cut = after_cut(q, 0, kept * 8)
+        defer away(move cut)
+        match state(cut, t) {
+            .Damaged => { ends[0] += 1; assert forget(cut, t) is .None && state(cut, t) == .Already }
+            .Already => ends[1] += 1,
+            _ => { assert false }
+        }
+        assert writes(cut) == 0
+    }
+    assert ends == [128u64, 1]
+}
+
+test "t0074 numbers go round" {
+    let t = core.Tweak.Hidden
+    let p = pc(desk(t, earlier(t)[2]), regressions.journal.Disk {})
+    defer away(move p)
+    assert turn(p, t) is .None
+    let raw = file(p)
+    // The same two records with the last two numbers there are. This setting has one value.
+    for i in 0..2u64 {
+        let at = slot(t, i)
+        for b in 0..8u64 { raw[at + 8 + b] = if b == 0 { 0xFE + i.to_u8() } else { 0xFF } }
+        let fill = std.hash.xxh64(raw.view_of()[at..at + 160], 0)
+        for b in 160..504u64 { raw[at + b] = (fill >> (8 * (b % 8)) & 0xFF).to_u8() }
+        let sum = std.hash.xxh64(raw.view_of()[at..at + 504], 0)
+        for b in 0..8u64 { raw[at + 504 + b] = (sum >> (8 * b) & 0xFF).to_u8() }
+    }
+    let q = with_file(p, move raw)
+    defer away(move q)
+    assert state(q, t) == .On && back(q, t, .None) is .Restored && state(q, t) == .Off
+    assert turn(q, t) is .None && state(q, t) == .On && back(q, t, .None) is .Restored
+    assert values(q, t) == earlier(t)[2]
+}
+
+test "t0074 a new change leaves the closed record alone, and a record needs its user" {
+    let t = core.Tweak.Mouse
+    let p = pc(desk(t, earlier(t)[1]), regressions.journal.Disk {})
+    defer away(move p)
+    assert turn(p, t) is .None && back(p, t, .None) is .Restored
+    let closed = file(p)
+    assert closed[slot(t, 0) + 8] == 4 && closed[slot(t, 1) + 8] == 5
+    // The first write of the next change goes over record 4.
+    std.sync.Shared.with_mutex(p.disk, { mut s => s.fail_at = .Some(s.ops + 1) })
+    assert turn(p, t) == .Some(.Record)
+    let cut = after_cut(p, 0, 512)
+    defer away(move cut)
+    let raw = file(cut)
+    assert raw[slot(t, 0) + 8] == 6
+    for i in 0..512u64 { assert raw[slot(t, 1) + i] == closed[slot(t, 1) + i] }
+    for i in 40..112u64 { raw[slot(t, 0) + i] = 0 }
+    forged(mut raw, slot(t, 0), 32, 0)
+    let q = with_file(p, move raw)
+    defer away(move q)
+    assert state(q, t) == .Damaged
 }

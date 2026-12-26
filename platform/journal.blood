@@ -94,19 +94,11 @@ priv fn virgin() -> Vec<u8> {
     out
 }
 
-/// True while the first reservation is not finished. No run starts before it is.
-priv fn unreserved(data: [u8]) -> bool {
-    let whole = virgin()
-    if data.len() > whole.len() || same_bytes(data, whole.view_of()) { return false }
-    for i in 0..data.len() { if data[i] != 0 && data[i] != whole[i] { return false } }
-    true
-}
-
-/// Reserves the space on first use, or reads what the last run left. Starts no run.
+/// Reserves the space on first use, or reads what the last run left. No run starts before that.
 pub fn journal() -> Journal needs { Store } fails { Lost } {
     let data = Store.load()?
-    if !unreserved(data.view_of()) { return judge(data.view_of())? }
     let whole = virgin()
+    if !unreserved(data.view_of(), whole.view_of()) { return judge(data.view_of())? }
     Store.put(0, whole.view_of())?
     Store.flush()?
     judge(whole.view_of())?
@@ -131,7 +123,7 @@ priv fn seq_of(p: Option<Page>) -> Option<u64> { match p { .Some(x) => .Some(x.s
 /// or one that cannot be read is left as it is.
 pub fn reset_journal() needs { Store } fails { Lost } {
     let data = Store.load()?
-    let sound = unreserved(data.view_of()) || (try { let _ = judge(data.view_of())?; true } catch { Lost { .. } => false })
+    let sound = unreserved(data.view_of(), virgin().view_of()) || (try { let _ = judge(data.view_of())?; true } catch { Lost { .. } => false })
     if sound || data.len() > JOURNAL_BYTES { fail Lost {} }
     // Whatever the second page still says, this one is newer. The next run replaces that one.
     let other: Option<Page> = if data.len() == JOURNAL_BYTES { decode(data[PAGE..]) } else { .None }
