@@ -3,4 +3,4 @@ defaultTargets = ["Audit"]
 
 [[lean_lib]]
 name = "Audit"
-roots = ["Policy", "Engine", "Session", "Examples", "Audit"]
+roots = ["Model", "Proofs", "Witness", "Audit"]

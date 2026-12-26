@@ -1,0 +1,252 @@
+/// Proves the model, weakens it guard by guard, and replays its answers in Blood.
+/// Run in this folder: `blood test --show-output`. It writes only inside a TempDir.
+namespace gate
+
+struct Stop { why: str }
+
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+fn text(path: str) -> str needs { std.sys.Fs } fails { Stop } {
+    let raw = try { std.sys.Fs.read_text(path)? } catch { _ => fail Stop { why: "cannot read ${path}" } }
+    raw.replace("\r\n", "\n")
+}
+
+fn command(argv: Vec<str>, cwd: str) -> std.sys.Command {
+    let cmd = std.sys.argv_command(argv)
+    cmd.cwd = cwd.clone()
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 120_000_000_000
+    cmd
+}
+
+fn run_all(move cmds: Vec<std.sys.Command>, width: u64) -> Vec<std.sys.Output> needs { std.sys.Process } fails { Stop } {
+    try { std.sys.run_batch(cmds, width)? } catch { e => fail Stop { why: "cannot run ${e.path}" } }
+}
+
+fn worked(o: std.sys.Output) -> bool { !o.timed_out && o.status is .Code { code: 0 } }
+
+fn lean() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = std.os.env("USERPROFILE") catch { std.NotFound { .. } => std.os.env("HOME") ?? "" }
+    let elan = "${home}/.elan/bin/lean.exe"
+    if std.sys.Fs.exists(elan) ?? false { elan } else { "lean" }
+}
+
+/// A file with its imports removed, so that it can follow the model in one file.
+fn body(name: str) -> str needs { std.sys.Fs } fails { Stop } {
+    let kept: Vec<str> = []
+    for line in text("../${name}.lean")?.lines() { if !line.starts_with("import ") { kept.push(line.clone()) } }
+    "${std.text.join(kept, "\n")}\n"
+}
+
+fn weaken(source: str, x: Mutant) -> str fails { Stop } {
+    if source.count(x.find) != 1 { fail Stop { why: "${x.id}: review the mutation site: ${x.find}" } }
+    source.replace(x.find, x.put)
+}
+
+fn theorems(source: str, prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in source.lines() {
+        if line.starts_with("theorem ") { out.push("${prefix}${line.split_whitespace()[1]}") }
+    }
+    out
+}
+
+/// The theorem that holds the first error of `out`, which must lie below the model.
+fn broken(file: str, out: str, model_lines: u64) -> str fails { Stop } {
+    let line: u64 = 0
+    for l in out.lines() {
+        if !l.contains(": error") { continue }
+        let place = std.text.split_once(l, ".lean:") catch { _ => fail Stop { why: out.clone() } }
+        line = std.text.parse_u64(place.after.split(":")[0].clone()) catch { _ => fail Stop { why: out.clone() } }
+        break
+    }
+    if line <= model_lines { fail Stop { why: "the mutant does not compile: ${out}" } }
+    let name = "?"
+    let lines = file.lines()
+    for i in 0..line { if lines[i].starts_with("theorem ") { name = lines[i].split_whitespace()[1].clone() } }
+    name
+}
+
+test "model: proofs, axioms and vectors" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let problem = try {
+            prove(dir)?
+            ""
+        } catch {
+            Stop { why } => why,
+            std.sys.IoError { path, .. } => "file error: ${path}",
+        }
+        dir.close()?
+        assert problem == ""
+    }
+}
+
+fn prove(dir: std.r#test.TempDir) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let model = body("Model")?
+    let proofs = body("Proofs")?
+    let witness = body("Witness")?
+    let audit = body("Audit")?
+    let wanted = theorems(proofs, "")
+    for t in theorems(witness, "Witness.") { wanted.push(t.clone()) }
+    for t in wanted {
+        if !audit.contains("#print axioms ${t}\n") { fail Stop { why: "Audit.lean does not list ${t}" } }
+    }
+    std.sys.write_text(dir.join("all.lean")?, "${model}${proofs}${witness}${audit}")?
+    std.sys.write_text(dir.join("gen.lean")?, "${model}${body("Generate")?}")?
+    let out = run_all([
+        command([lean(), dir.join("all.lean")?], ".."),
+        command([lean(), "--run", dir.join("gen.lean")?], ".."),
+    ], 2)?
+    if !worked(out[0]) { fail Stop { why: "${out[0].stdout}${out[0].stderr}" } }
+    let reports = out[0].stdout.replace("\r\n", "\n").trim().lines()
+    if reports.len() != wanted.len() || wanted.len() < 60 { fail Stop { why: "axiom report: ${out[0].stdout}" } }
+    for r in reports {
+        if r.ends_with("does not depend on any axioms") { continue }
+        let list = std.text.split_once(r, "depends on axioms: [") catch { _ => fail Stop { why: r.clone() } }
+        for a in list.after.replace("]", "").split(", ") {
+            if a != "propext" && a != "Classical.choice" && a != "Quot.sound" { fail Stop { why: r.clone() } }
+        }
+    }
+    if !worked(out[1]) || out[1].stdout.replace("\r\n", "\n") != text("../vectors_tests.blood")? {
+        fail Stop { why: "vector drift: review the model, then regenerate vectors_tests.blood ${out[1].stderr}" }
+    }
+    say("${wanted.len()} theorems proved, standard axioms only, vectors current")
+}
+
+test "model: every weakened guard is caught twice" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let problem = try {
+            attack_model(dir)?
+            ""
+        } catch {
+            Stop { why } => why,
+            std.sys.IoError { path, .. } => "file error: ${path}",
+        }
+        dir.close()?
+        assert problem == ""
+    }
+}
+
+/// A witness must be decided false and a general theorem must stop compiling.
+fn attack_model(dir: std.r#test.TempDir) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let model = body("Model")?
+    let rest = [body("Witness")?, body("Proofs")?]
+    let files: Vec<str> = []
+    let cmds: Vec<std.sys.Command> = []
+    for x in model_mutants() {
+        let weak = weaken(model, x)?
+        for i in 0..2 {
+            let path = dir.join("${x.id}_${i}.lean")?
+            let file = "${weak}${rest[i]}"
+            std.sys.write_text(path, file)?
+            files.push(move file)
+            cmds.push(command([lean(), path], ".."))
+        }
+    }
+    let out = run_all(move cmds, 8)?
+    let survived: u64 = 0
+    let at: u64 = 0
+    for x in model_mutants() {
+        let lines = weaken(model, x)?.lines().len()
+        let seen = out[at].stdout
+        if worked(out[at]) || worked(out[at + 1]) || !seen.contains("proved that the proposition") {
+            survived += 1
+            say("${x.id} SURVIVED: ${x.what}\n${seen}")
+        } else {
+            say("${x.id} | ${x.what} | ${broken(files[at], seen, lines)?} | ${broken(files[at + 1], out[at + 1].stdout, lines)?}")
+        }
+        at += 2
+    }
+    if survived > 0 { fail Stop { why: "${survived} weakened guards survived" } }
+}
+
+struct Source { name: str, code: str }
+
+/// Writes one disposable `core` package, with the generated vectors as its tests.
+fn package(dir: std.r#test.TempDir, name: str, sources: [Source]) -> str needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let at = dir.join(name)?
+    std.sys.Fs.make_dir_all(at)?
+    std.sys.write_text("${at}/package.blood", "Package { name: \"core\", caps: [] }\n")?
+    std.sys.write_text("${at}/vectors_tests.blood", text("../vectors_tests.blood")?)?
+    for s in sources { std.sys.write_text("${at}/${s.name}", s.code)? }
+    at
+}
+
+/// Replays the vectors on both engines, then requires every weakened guard to fail them.
+fn replay(dir: std.r#test.TempDir, sources: Vec<Source>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let good = package(dir, "good", sources)?
+    std.sys.write_text("${good}/models_tests.blood", text("../../.claude/skills/safe-testing/examples/models_tests.blood")?)?
+    for line in ["pkg add verify --test", "check", "lint", "test --engine vm", "test --engine native"] {
+        let o = run_all([command("blood ${line}".split(" "), good)], 1)?
+        let bad = line.starts_with("test") && !(o[0].stdout.contains("passed=4") && o[0].stdout.contains("skipped=0"))
+        if !worked(o[0]) || bad { fail Stop { why: "blood ${line}: ${o[0].stdout}${o[0].stderr}" } }
+    }
+    let cmds: Vec<std.sys.Command> = []
+    for x in policy_mutants() {
+        let hits: u64 = 0
+        let weak: Vec<Source> = []
+        for s in sources {
+            hits += s.code.count(x.find)
+            weak.push(Source { name: s.name.clone(), code: s.code.replace(x.find, x.put) })
+        }
+        if hits != 1 { fail Stop { why: "${x.id}: expected one `${x.find}` in core, found ${hits}" } }
+        cmds.push(command(["blood", "test", "--engine", "vm", "-k", "Lean "], package(dir, x.id, weak)?))
+    }
+    let out = run_all(move cmds, 4)?
+    let i: u64 = 0
+    for x in policy_mutants() {
+        let shown = "${out[i].stdout}${out[i].stderr}"
+        if worked(out[i]) || !shown.contains("assertion_failed") || !shown.contains("executed=2 passed=1 failed=1") {
+            fail Stop { why: "${x.id} not caught (${x.what}): ${shown}" }
+        }
+        say("${x.id} | ${x.what} | ${if shown.contains("Lean age vectors") { "Lean age vectors" } else { "Lean policy vectors" }}")
+        i += 1
+    }
+}
+
+test "policy: the example agrees with the model" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let problem = try {
+            replay(dir, [Source { name: "policy.blood", code: text("../../.claude/skills/safe-testing/examples/policy.blood")? }])?
+            ""
+        } catch {
+            Stop { why } => why,
+            std.sys.IoError { path, .. } => "file error: ${path}",
+        }
+        dir.close()?
+        assert problem == ""
+    }
+}
+
+test "core: production agrees with the model" {
+    provide { std.sys.Host } {
+        let list = run_all([command(["git", "ls-files", "-co", "--exclude-standard", "core"], "../..")], 1)?
+        let sources: Vec<Source> = []
+        let ready = false
+        for f in list[0].stdout.lines() {
+            if !f.ends_with(".blood") || f.ends_with("_tests.blood") || f.ends_with("package.blood") { continue }
+            let code = text("../../${f}")?
+            if code.contains("pub fn allow(") { ready = true }
+            sources.push(Source { name: f.replace("/", "_"), code: move code })
+        }
+        assert sources.len() > 0
+        if !ready {
+            say("PENDING: core has no `allow` yet, so the product is NOT checked against the model")
+            return
+        }
+        let dir = std.r#test.TempDir.new()?
+        let problem = try {
+            replay(dir, sources)?
+            ""
+        } catch {
+            Stop { why } => why,
+            std.sys.IoError { path, .. } => "file error: ${path}",
+        }
+        dir.close()?
+        assert problem == ""
+    }
+}

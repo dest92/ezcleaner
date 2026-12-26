@@ -16,6 +16,8 @@ description: Write or review ezcleaner tests near scan, confirmation, deletion, 
   target, journal and canary inside. Verify the independent
   [fence](../../../docs/testing.md#fixture-fence) also covers teardown.
   Without it, record intended calls only. Never accept a caller-supplied root.
+- [ ] Fake drive mappings, network paths, registry values, tokens and handlers.
+  Never create, write or call the real ones.
 
 ## Assertions
 
@@ -35,11 +37,12 @@ description: Write or review ezcleaner tests near scan, confirmation, deletion, 
 
 ## Compiled Blood example
 
-Run `python formal/check.py` at the repository root. This builds the Lean proofs,
+Run `blood test --show-output` in `formal/gate`. This builds the Lean proofs,
 checks the [generated test](../../../formal/vectors_tests.blood) and compiles
 [policy.blood](examples/policy.blood) with [models_tests.blood](examples/models_tests.blood)
 in a temporary `caps: []` package. Only that package gets `blood pkg add verify --test`.
-The runner checks VM, native and seven independent policy mutations.
+The runner checks VM, native, 41 weakened model guards and 14 weakened policy
+guards. The two models only show the method: they never call the product.
 
 ```blood
 let sp = verify.spec<Race, Walk, Event>(Race {})
@@ -52,6 +55,6 @@ Use `explore` for a complete finite graph. With `try_explore`, assert the verdic
 Pin the expected invariant when calling `verify.breaks`. Check Blood signatures
 with `blood show --sig` in scratch.
 
-Run `python formal/check.py --core` for the production policy once implemented.
-Run `just check-all` separately. Report [proof, test and assumption](../../../docs/verification.md)
+The same run checks production `core` once it has `allow`, and prints `PENDING`
+until then. Run `just check-all` separately. Report [proof, test and assumption](../../../docs/verification.md)
 evidence separately, including unavailable native cases.

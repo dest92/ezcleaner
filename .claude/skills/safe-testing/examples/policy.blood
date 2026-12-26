@@ -19,3 +19,16 @@ pub fn allow(f: Facts) -> bool {
         && f.advanced == admin && f.elevated == admin
         && (!admin || f.kind is .Managed || f.isolated)
 }
+
+priv const WEEK_S: u64 = 604_800
+
+/// Age from the newest of creation, write and change time, in whole seconds since 1970.
+/// A missing (`0`) or future time is `Invalid`.
+pub fn age(now_s: u64, created_s: u64, written_s: u64, changed_s: u64) -> Age {
+    if created_s == 0 || written_s == 0 || changed_s == 0 { return .Invalid }
+    let newest = created_s
+    if written_s > newest { newest = written_s }
+    if changed_s > newest { newest = changed_s }
+    if newest > now_s { return .Invalid }
+    if now_s - newest >= WEEK_S { .Week } else { .Recent }
+}

@@ -4,23 +4,23 @@ Start with the [regression cycle](rdd.md). Name the safety rule, a failing
 example and the exact observable effect. A green test that would pass with
 deletion disabled is insufficient. Include an eligible control.
 
-Run `python formal/check.py` and `just check-all` from the root. The former
-checks the model and a scratch package. Require `python formal/check.py --core`
-when the policy lands. See [verification](verification.md) for the proof,
-commands and unverified assumptions W01–W13. The following platform tests and
-fence are release requirements to implement with their features.
+Run `blood test` in `formal/gate` and `just check-all` from the root. The former
+checks the model, an example policy and, once it has `allow`, production `core`.
+See [verification](verification.md) for what is proven and the assumptions
+W01 to W12. The following platform tests and fence are release requirements to
+implement with their features.
 
 ## Evidence layers
 
 | Layer | Deterministic evidence |
 | --- | --- |
-| Lean | Build all theorems and audit axiom reports. Require a successful deletion and three rejected mutants. |
+| Lean | Build all theorems and audit axiom reports. Require a successful deletion and every weakened guard caught. |
 | Conformance | Regenerate with the pinned toolchain, compare the committed fixture, compile it in core and replay every bit on VM and native. |
 | Properties | Fix seeds and shrink failures. Vary one fact at a time. Adding protection, uncertainty or a second link must never add a disposition. |
 | Exploration | Enumerate enabled actions, check each reached state and require exhaustion. Replay each graph edge against the adapter with `verify.spec` and `conform` once available. |
 | MemFs | Inject clock, roots, tokens and journal. Compare scan order, immutable selection, untouched siblings and exact surviving bytes. No host layer. |
 | Faults | Record every boundary and replay failures by operation and occurrence. Check calls, handles and persisted outcomes. |
-| Native NTFS | Run W01–W13 in a fenced fixture. Use barriers for races. Assert identities, manifests and exact handle dispositions. |
+| Native NTFS | Run W01 to W12 in a fenced fixture, unelevated. W08 is not part of v1. Remote, SUBST, token and registry cases use fake answers. Use barriers for races. Assert identities, manifests and exact handle dispositions. |
 | Disposable OS | Qualify unavailable privileges, services and genuine folder layouts separately. Record image and build. Missing capability is an evidence gap. |
 
 Save a minimal failing seed, tape, interleaving or fault schedule as a named
@@ -38,6 +38,9 @@ boundary independent of policy code and active for mutants and teardown.
    inside. Never accept an existing test root, even from an environment variable.
 2. Build the engine against a recording service with opaque object tokens.
    Deny host Fs, FFI, process launch, elevation and production cleaner imports.
+   Also deny registry writes, the real `PendingFileRenameOperations`, startup
+   entries and Windows cleanup handlers: tests give fake values for all of them,
+   also under mutation.
    Audit the link graph. Put native operations in a small independent broker.
    Give the worker no writable host handles or inherited delete capabilities.
 3. The broker pins the fixture anchor and registers exact component chains,
@@ -56,7 +59,7 @@ boundary independent of policy code and active for mutants and teardown.
 6. The harness alone hashes self-created canaries before and after with SHA-256.
    Compare names, IDs, lengths, streams, attributes and digests to an independent
    expected manifest, including planned writer changes. Include one canary in
-   the allowed tree and one beyond it. The product never hashes user data.
+   `allowed` and one in its sibling `keep`, both inside the TempDir. The product never hashes user data.
 7. Teardown closes handles and removes only known fixture entries, leaves first,
    without traversing links. On uncertain containment leave the fixture and fail.
    A string prefix, a marker file or an after-the-fact hash cannot enforce a fence.
@@ -81,26 +84,33 @@ does not establish persistence after power loss.
 For every rule remove each independent guard in a scratch copy. Require the
 named test to fail at its intended assertion and the original to pass. Build
 errors, missing tests, timeouts and unrelated failures do not kill mutants.
-Names below are required tests. Only the vectors and example models run today.
+Names below are required tests. Only the vectors, the Lean gate and the example
+models run today. The example models check their own small state machine: they
+show the method and are **not** evidence about the product.
 
 | Rule | Change to inject | Test that must fail |
 | --- | --- | --- |
 | S01 | Ignore route or token | Lean policy vectors |
-| S02 | Trust a path despite root or volume changes | roots |
+| S02 | Trust a path despite root or volume changes, or let one bad root stop the others | roots |
 | S03 | Permit overlap in either direction | roots |
 | S04 | Accept an alias or nonexact name | names |
 | S05 | Follow a junction or ignore recall flags | junction |
 | S06 | Ignore link count, extra stream or nonempty child | shape |
-| S07 | Accept recent Temp or a future timestamp | Lean policy vectors, times |
+| S07 | Accept recent Temp, a missing or future time, or drop one of the three times | Lean age vectors, times |
 | S08 | Ignore checks, snapshot or consent separately | Lean policy vectors |
-| S09 | Drop ID comparison, rediscover siblings or dispose by name | identity, recheck across replacements and sibling arrival, dispose |
-| S10 | Assume isolation or permit a weaker writer | Lean policy vectors, late |
+| S09 | Drop ID comparison, rediscover siblings or dispose by name | identity, dispose |
 | S11 | Retry a denied, mapped or busy file | sharing, dispose |
-| S12 | Skip intent flush or resume after restart | torn, double click and restart between rows |
+| S12 | Skip intent flush or resume after restart | torn |
 | S13 | Replace exact bytes with defaults or ignore conflict | restore |
-| S14 | Reuse a ticket or accept a stale selection | grant, double click and restart between rows |
-| S15 | Accept a caller path or bypass local confirmation | grant |
-| S16 | Accept scope drift or an unapproved handler | scope |
+| S14 | Reuse a ticket or accept a stale selection | grant |
+| S18 | Ignore a busy, recent or skipped member, or test contention during the scan | group |
+| S19 | Ignore a prefix, the second value or an unreadable list | pending |
+| S20 | Ignore an owner without a window, or one started after the preview | owners |
+| S21 | Compare with only one clock | times |
+| S22 | Omit a skipped entry, its reason or the program to close | report |
+| S23 | Need new disk space while cleaning, or read the journal of a running instance | full, second |
+
+S10 and S15 to S17 belong to `docs/advanced.md`. Their tests wait with it.
 
 ## Disposable Windows
 
@@ -116,7 +126,7 @@ Probe availability first. Prefetch may be inactive, Windows Temp is shared
 with runner processes and Windows.old may be absent. Never purge these folders.
 Use synthetic equivalents for disposition tests. Keep actual folder probes
 read-only on disposable machines only. For client layouts, elevation prompts,
-weaker writers or real handler effects use a dedicated throwaway Windows client
+weaker writers or real handler effects, all outside v1, use a dedicated throwaway Windows client
 VM with synthetic data, no host mounts, credentials or network. Discard it after
 each case. No Windows Sandbox dependency or local fallback.
 

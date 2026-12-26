@@ -1,124 +1,79 @@
-# What can we guarantee about deletion?
+# What is proven, tested and assumed
 
-Lean proves a statement about an executable model. For every initial file system,
-catalog and finite command history, **each slot changed by a clean step held the
-same object as a row in the displayed and confirmed scan**. Only that slot is
-cleared. This covers every finite prefix of an unbounded run.
+**Proven.** Lean checks these statements about [a small model](../formal/Model.lean) of the v1 rules, for every disk, history and row in the model:
 
-The kernel checks Lean terms. It does not check Blood, the compiler, a Windows
-driver or which files a person needs. A seven-day-old Temp file can still matter.
-A correct policy depends on a correct catalog and truthful observations.
+- A cleaning step removes at most one object. That object was in a preview whose ticket was confirmed while it was live, and it still has the ID and recorded data of that preview.
+- At that moment it is a file or an empty folder, with one link, all its checks known and passed, not busy, not protected and not a root. No parent is a link, protected, busy, unknown or swapped, and the parents lead to an allowlisted root.
+- Its three times exist and are not in the future. In Temp all three are at least 604,800 seconds old. The clock did not go back or jump by more than a second since the scan.
+- A row of the two v1 kinds is never removed by an elevated run.
+- Without a confirmation, cleaning changes nothing. A used or reset ticket never loads work again. Each step takes one row off the queue, also when it skips it.
+- When a Temp row was shown, every listed member of its group was at least a week old, not a link, not protected and fully checked.
+- Undoing a setting restores the exact old value when the record is trusted, the user confirms and the live value is still ours. In every other case it refuses.
 
-## Reproduce
+**Tested.** Generated vectors compare the Blood functions `eligible` and `allow` with the model for all 1,280 inputs, and `age` for 343 combinations of times around each limit. This runs on an [example](../.claude/skills/safe-testing/examples/policy.blood), and on production `core` as soon as it has `allow`. Until that line says otherwise, the product is **not** checked.
 
-Run both commands from the root with Lean 4.37.1 via elan, Python 3 and Blood 0.0.23.
+**Assumed.** That Windows reports the truth to `platform`, that `platform` fills in every fact correctly, and that Lean, the Blood compiler and the file system work. Nothing here says that a file is unimportant: a week-old Temp file can still matter to someone.
+
+## Run it
+
+Needs Lean 4.37.1 through elan and Blood 0.0.23. It takes about 15 seconds and never runs a cleaner.
 
 ```powershell
-python formal/check.py
-just check-all
+cd formal/gate; blood test --show-output
 ```
 
-The first command runs `lake build` in [formal](../formal/), audits
-[`#print axioms`](../formal/Audit.lean), compares regenerated vectors and runs
-the scratch Blood checks. Only Lean's standard `propext`, `Classical.choice`
-and `Quot.sound` are accepted. No Mathlib or proof holes. The second command
-runs the separate repository gates. Neither command runs a cleaner.
+| Test | Passes only if |
+| --- | --- |
+| `model: proofs, axioms and vectors` | Every theorem compiles, is listed in [Audit](../formal/Audit.lean) and uses only Lean's three standard axioms. The committed [vectors](../formal/vectors_tests.blood) are current |
+| `model: every weakened guard is caught twice` | For each of 41 [weakened guards](../formal/gate/mutants_tests.blood), Lean decides that a concrete [witness](../formal/Witness.lean) is false, and a general [theorem](../formal/Proofs.lean) stops compiling |
+| `policy: the example agrees with the model` | The vectors pass on the VM and natively, and each of 14 weakened guards fails them |
+| `core: production agrees with the model` | The same for `core`. Prints `PENDING` while `core` has no `allow` |
 
-## Reading the proof
+A witness decided false is real evidence. A theorem that stops compiling can also mean that only its proof needs work, so the gate asks for both.
 
-- [Policy](../formal/Policy.lean) mirrors the decision core in `docs/architecture.md`.
-  `policy_sound` proves route, privilege, checks, equality, confirmation and
-  isolation for elevated engine work. `age_sound` covers every class, including
-  the separate Managed case. `week_cutoff` in Engine uses the newest of creation,
-  write and change times, in whole seconds. Future timestamps and a clock earlier than the scan fail.
-- [Engine](../formal/Engine.lean) maps exact name slots to optional objects.
-  Each parent hop stores a slot and expected identity. `chain_sound` constructs
-  a path of verified directories ending at a live catalog ID for that kind.
-  `attempt_safe` requires a non-root, unprotected, idle, single-link file or
-  empty directory and equal ID, parent, kind, size, times, attributes and evidence.
-  `missing_skip` and `failed_check` reject missing objects, unknown evidence,
-  explicit failure and failed composite checks. Managed actions cannot erase slots.
-- [Session](../formal/Session.lean) reads command lists newest first. `showRows`
-  filters the proposed selection by scan. A matching `confirm` consumes the
-  displayed batch before work. Each `clean` pops one row, even on a skip.
-  `env` may replace the entire disk between commands, including during a batch.
-  This subsumes renames, junction swaps, new siblings and same-size edits.
-- `invariant` traces queued rows to a matching confirmation and an earlier
-  display. `original_object` locates the saved object in that actual earlier
-  disk. `delete_safe` combines approval and revalidation with the exact update.
-  `unconfirmed_history` proves that without confirmation the entire final
-  disk equals the result of applying only the environment updates.
-- `ticket_once` makes a consumed epoch unusable across all future commands.
-  Wrong tickets invalidate work too. `reset` models crash/restart, cancel,
-  expiry or edit. `restart_safe` excludes queued work without a new display and
-  confirmation. Epochs stand for fresh tickets, never a persisted counter.
-- `round_trip` and `undo_exact` cover one reversible setting. Successful apply
-  records the actual prior image. Confirmed trusted undo against the expected
-  after-image returns precisely the old existence, type and bytes. Otherwise
-  it refuses. This says nothing about recovering permanently deleted files.
+After a reviewed change to the model, join `Model.lean` and `Generate.lean` without its import, run the result with `lean --run` in `formal/`, and save the output as `vectors_tests.blood`.
 
-[Examples](../formal/Examples.lean) deletes a permitted file at exactly one week
-and retains its root. Kernel-checked counterexamples accept a replacement with
-the same metadata if ID comparison is dropped, a two-link file if link count
-is ignored twice, and an unconfirmed row if consent is forced true.
+## Outside the model
 
-## Executable bridge
+These rules of `docs/safety.md` have no theorem. Each needs the named Blood test before the engine may delete anything outside a TempDir. None of these tests exists yet.
 
-[Generate](../formal/Generate.lean) emits the [core test](../formal/vectors_tests.blood).
-Each of 5 kinds × 4 ages checks `eligible` and 64 results of `allow`. Bits
-0–5 encode advanced, elevated, checked, unchanged, confirmed and isolated.
-Each ASCII digit is the result at that mask. No randomness or disk access in core.
-After a reviewed policy change, in `formal/` use PowerShell 7 and run
-`lake env lean --run Generate.lean > vectors_tests.blood`. Review the diff.
-
-The checked-in [example](../.claude/skills/safe-testing/examples/policy.blood)
-implements the proposed interface. The default check compiles this example in
-a temporary package, adds test-only `pkg/verify`, and runs VM and native tests.
-It also requires seven guard removals to fail the vector assertion individually.
-[Two models](../.claude/skills/safe-testing/examples/models_tests.blood) exhaust
-64 row states and 7 ticket states, killing five mutants. They abstract away OS calls.
-
-For production, require `python formal/check.py --core` alongside the
-default check as soon as core implements the interface. It copies core sources
-without tests into a temporary package and compiles the identical tests there.
-Today core only exposes `product()`, so this gate fails. Never fall back to the
-example in this gate. Extend the rows and decoder with every new input variant.
-
-## Windows assumptions and required native tests
-
-These are test specifications, with no passing claim. Use the [fixture fence](testing.md#fixture-fence).
-Each test needs a positive control and a survivor manifest. Inject unsupported
-states through the native adapter. Record actual OS coverage separately.
-
-| ID | Assumption | Named deterministic test in an owned fixture |
+| Rule | What the model leaves out | Test |
 | --- | --- | --- |
-| W01 | Root, volume, class and protection facts are correct. | `roots` maps known folders to fixture trees. Swap root IDs, inject remote, SUBST and sync overlap both ways. Reject all. |
-| W02 | Exact names and relative opens bind each child to the held parent. | `names` renames a parent before open, injects short aliases and case twins, and verifies enumerated long names and IDs at each hop. |
-| W03 | Reparse and recall flags are reliable before descent. | `junction` swaps each component for an internal junction. Inject offline, recall and unknown tags. Count zero child opens and reads. |
-| W04 | Snapshot identity distinguishes objects across reopen. | `identity` compares two handles, renames then replaces a same-sized leaf. Inject reused ID with changed times. Require skip on any mismatch. |
-| W05 | File, directory, link, pending and stream information is complete. | `shape` adds a hard link, ADS, late child and pending state separately. Truncate stream data. Require skip and no recursion. |
-| W06 | Timestamps and clock conversion expose relevant changes. | `times` sets fixture times around 604800 s, rewrites equal bytes, injects future, rollback and query failure. Reject invalid or changed rows. |
-| W07 | Held handles and sharing prevent conflicting access as required. | `sharing` holds a reader or writable mapping, then races rename, write and delete at barriers. Require exclusion or skip. |
-| W08 | Elevated isolation lasts through disposition. | `late` uses a lower-rights fixture writer after the last check for link, ADS, attribute and parent changes. Any success blocks that elevated rule. |
-| W09 | Disposition acts only on the verified handle, nonrecursively. | `dispose` records handle IDs, requests disposition, closes and checks survivors. Try read-only, denied and newly nonempty targets. No retry. |
-| W10 | Journal ownership, ordering and flushes support recovery. | `torn` kills the fixture worker at each write, flush and disposition barrier. Corrupt the tail. Require unknown outcomes and no replay. |
-| W11 | The ticket, UI and privilege boundary supply genuine consent. | `grant` races two consumers, expires the preview and changes SID, category or ticket across a stub helper. Only one valid request may run. |
-| W12 | Setting records are authentic and conditional writes exclude races. | `restore` uses a typed fixture file store, conflicts at each barrier and corrupt records. Compare exact bytes or require refusal. Qualify each real backend separately. |
-| W13 | Windows-managed scope and reported results are trustworthy. | `scope` substitutes a recording handler on fixture drives. Change category, volume and estimate. Require no invocation on drift. Real handler semantics need disposable-machine evidence. |
+| S18 Temp group | It checks the listed group at the scan only. It does not prove the list is complete, nor repeat the check, test contention or skip the rest of the group when cleaning | `group` |
+| S21 clock | A bad clock refuses the row. Stopping the whole run is not modelled | `times` |
+| S19, S20 | Pending restarts and running owners are part of "all checks passed" | `pending`, `owners` |
+| S02 to S06 | Names, volumes, links, cloud entries and streams are facts given to it. A slot is one exact name, so aliases and case twins do not exist. "Empty folder" is a label, not a listing | `roots`, `names`, `junction`, `shape` |
+| S09 deletion | The last check and the deletion are one step. A change between them is an accepted risk | `identity`, `sharing`, `dispose` |
+| S12, S23 journal | No journal, flush, torn record, full disk or second instance. Reset simply forgets the queue | `torn`, `full`, `second` |
+| S14 ticket | Tickets are counters. Randomness, expiry, the selection and two simultaneous clicks are not modelled | `grant` |
+| S22 report | What the user is told | `report` |
+| S13 settings | One value at a time. Partial writes and rollback are not modelled | `restore` |
+| Elevated work | The decision function keeps the inputs, but v1 has no such code and `docs/advanced.md` is not approved | none in v1 |
 
-## Limits that survive a green run
+Showing one path twice is harmless in the model: `erased_skip` proves that the second row finds nothing.
 
-[Handle identity](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info)
-does not rule out [ID reuse over time](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-by_handle_file_information).
-An indistinguishable replacement or a change undone before observation is invisible.
-Equality covers recorded fields, never byte equality of file content.
-The host must reject uncertainty and supply valid evidence for every omitted check.
+## Windows assumptions
 
-The model treats final validation and removal as one step.
-[Sharing is per stream](https://learn.microsoft.com/en-us/windows/win32/fileio/file-streams).
-For unelevated Temp and caches a late stream or metadata change is an accepted
-residual. Elevated engine rules require exclusion of lower-rights writers.
-Hostile peers with equal or greater rights are outside the threat boundary.
-[Disposition](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle)
-is a request. Report its outcome, never infer freed bytes. Managed cleanup has
-category-level consent only. Its individual deletions are outside this proof.
+Each test runs in an owned [fixture](testing.md#fixture-fence), with a case that must succeed and a list of files that must survive.
+
+| ID | Assumption | Test |
+| --- | --- | --- |
+| W01 | Root, volume and protection facts are correct | `roots` swaps root IDs and overlaps sync folders in both directions. Remote and SUBST cases are **fake adapter answers**: never create a drive mapping or touch the network |
+| W02 | Relative opens bind each child to its pinned parent | `names` injects short names and case twins. A parent cannot be moved out while a sibling save by rename works (t0003) |
+| W03 | Link and recall flags are reliable before entering | `junction` swaps each component and injects offline, recall and unknown tags. Zero opens below and zero reads |
+| W04 | ID and metadata tell objects apart | `identity` replaces a file with one of the same size, and injects a reused ID with new times |
+| W05 | Links, streams and children are fully reported | `shape` adds a hard link, a stream and a late child, and truncates stream data. Error 38 means "no stream" on a folder only (t0011) |
+| W06 | Times and clock conversion are correct | `times` moves each of the three times around 604,800 seconds, and injects missing, future, rollback and jump |
+| W07 | Exclusive opens exclude other programs | `sharing` holds a reader, a mapping and a working directory (t0020) |
+| W09 | Deletion acts on the verified handle only | `dispose` records handle IDs and tries read-only, denied and newly filled targets. No retry |
+| W10 | The journal survives a crash | `torn` stops the worker at each write, flush and deletion, and corrupts the tail |
+| W11 | One consent starts one run | `grant` races two consumers, expires the preview and changes the selection |
+| W12 | Setting records are genuine and writes are conditional | `restore` uses a fake store with conflicts and damaged records |
+
+W08 (isolation from weaker programs) and W13 (Windows handlers) belong to `docs/advanced.md`. IDs are not reused.
+
+## Limits that remain
+
+- An object replaced by one with the same ID and data, or a change undone before anyone looks, is invisible. Equality never covers file content.
+- The allowlist is fixed for the whole modelled run. A root redirected midway is caught only by its ID.
+- Deletion is a request to Windows. The model never claims that space was freed.

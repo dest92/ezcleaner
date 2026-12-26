@@ -38,3 +38,64 @@ test "Lean policy vectors" {
     policy_row(.Managed, .Week, false, "0000000000000000000000000000000000000000000000000000000000000000")
     policy_row(.Managed, .Unused, true, "0000000000000000000000000000000100000000000000000000000000000001")
 }
+
+// One character per change time, in the order of `times`: Invalid, Recent, Week.
+fn age_row(created: u64, written: u64, expected: str) needs { std.r#test.Asserts } {
+    let times: [u64; 7] = [0, 1, 395199, 395200, 395201, 1000000, 1000001]
+    for i in 0..7 {
+        let want: Age = match expected.byte(i) { 'I' => .Invalid, 'R' => .Recent, _ => .Week }
+        assert age(1000000, created, written, times[i]) == want
+    }
+}
+
+test "Lean age vectors" {
+    age_row(0, 0, "IIIIIII")
+    age_row(0, 1, "IIIIIII")
+    age_row(0, 395199, "IIIIIII")
+    age_row(0, 395200, "IIIIIII")
+    age_row(0, 395201, "IIIIIII")
+    age_row(0, 1000000, "IIIIIII")
+    age_row(0, 1000001, "IIIIIII")
+    age_row(1, 0, "IIIIIII")
+    age_row(1, 1, "IWWWRRI")
+    age_row(1, 395199, "IWWWRRI")
+    age_row(1, 395200, "IWWWRRI")
+    age_row(1, 395201, "IRRRRRI")
+    age_row(1, 1000000, "IRRRRRI")
+    age_row(1, 1000001, "IIIIIII")
+    age_row(395199, 0, "IIIIIII")
+    age_row(395199, 1, "IWWWRRI")
+    age_row(395199, 395199, "IWWWRRI")
+    age_row(395199, 395200, "IWWWRRI")
+    age_row(395199, 395201, "IRRRRRI")
+    age_row(395199, 1000000, "IRRRRRI")
+    age_row(395199, 1000001, "IIIIIII")
+    age_row(395200, 0, "IIIIIII")
+    age_row(395200, 1, "IWWWRRI")
+    age_row(395200, 395199, "IWWWRRI")
+    age_row(395200, 395200, "IWWWRRI")
+    age_row(395200, 395201, "IRRRRRI")
+    age_row(395200, 1000000, "IRRRRRI")
+    age_row(395200, 1000001, "IIIIIII")
+    age_row(395201, 0, "IIIIIII")
+    age_row(395201, 1, "IRRRRRI")
+    age_row(395201, 395199, "IRRRRRI")
+    age_row(395201, 395200, "IRRRRRI")
+    age_row(395201, 395201, "IRRRRRI")
+    age_row(395201, 1000000, "IRRRRRI")
+    age_row(395201, 1000001, "IIIIIII")
+    age_row(1000000, 0, "IIIIIII")
+    age_row(1000000, 1, "IRRRRRI")
+    age_row(1000000, 395199, "IRRRRRI")
+    age_row(1000000, 395200, "IRRRRRI")
+    age_row(1000000, 395201, "IRRRRRI")
+    age_row(1000000, 1000000, "IRRRRRI")
+    age_row(1000000, 1000001, "IIIIIII")
+    age_row(1000001, 0, "IIIIIII")
+    age_row(1000001, 1, "IIIIIII")
+    age_row(1000001, 395199, "IIIIIII")
+    age_row(1000001, 395200, "IIIIIII")
+    age_row(1000001, 395201, "IIIIIII")
+    age_row(1000001, 1000000, "IIIIIII")
+    age_row(1000001, 1000001, "IIIIIII")
+}

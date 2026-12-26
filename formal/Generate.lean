@@ -1,4 +1,4 @@
-import Policy
+import Model
 
 def kinds : List (String × Kind) :=
   [("Temp",.temp),("Cache",.cache),("AdminTemp",.adminTemp),("AdminFile",.adminFile),("Managed",.managed)]
@@ -6,10 +6,16 @@ def kinds : List (String × Kind) :=
 def ages : List (String × Age) :=
   [("Invalid",.invalid),("Recent",.recent),("Week",.week),("Unused",.unused)]
 
+def Age.name (a : Age) : String := ((ages.find? (·.2 = a)).map (·.1)).getD "?"
+
 def vector (k : Kind) (a : Age) : String :=
   String.ofList ((List.range 64).map fun n =>
     let b := Nat.testBit n
     if allow ⟨k,a,b 0,b 1,b 2,b 3,b 4,b 5⟩ then '1' else '0')
+
+-- Every combination of three times around each limit: missing, old, one week, recent, now, future.
+def moment : Nat := 1000000
+def times : List Nat := [0,1,moment-604801,moment-604800,moment-604799,moment,moment+1]
 
 def main : IO Unit := do
   IO.println r#"namespace core
@@ -34,4 +40,21 @@ test "Lean policy vectors" {"#
   for (name,k) in kinds do
     for (label,a) in ages do
       IO.println s!"    policy_row(.{name}, .{label}, {eligible k a}, \"{vector k a}\")"
+  IO.println (r#"}
+
+// One character per change time, in the order of `times`: Invalid, Recent, Week.
+fn age_row(created: u64, written: u64, expected: str) needs { std.r#test.Asserts } {
+    let times: [u64; 7] = ["# ++ ", ".intercalate (times.map toString) ++ r#"]
+    for i in 0..7 {
+        let want: Age = match expected.byte(i) { 'I' => .Invalid, 'R' => .Recent, _ => .Week }
+        assert age("# ++ toString moment ++ r#", created, written, times[i]) == want
+    }
+}
+
+test "Lean age vectors" {"#)
+  for a in times do
+    for b in times do
+      let cells := times.map fun d =>
+        ((age moment ⟨0,.file,1,false,0,a,b,d,0⟩).name.toList.head?).getD '?'
+      IO.println s!"    age_row({a}, {b}, \"{String.ofList cells}\")"
   IO.println "}"
