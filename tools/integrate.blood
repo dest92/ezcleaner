@@ -109,25 +109,28 @@ fn eval_blobs(root: str, commit: str) -> Map<str, str> needs { std.sys.Process }
     found
 }
 
-fn find_field_line(text: str, prefix: str) -> Option<str> {
+fn find_unique_field_line(path: str, text: str, prefix: str) -> str fails { Refused } {
+    let found = Option<str>.None
     for line in text.lines() {
         if line.starts_with(prefix) {
-            return .Some(std.text.trim(sub(line, prefix.len(), line.len())))
+            if found is .Some(_) {
+                fail Refused { msg: "${path}: duplicate '${prefix}' line." }
+            }
+            found = .Some(std.text.trim(sub(line, prefix.len(), line.len())))
         }
     }
-    .None
+    let .Some(val) = found else {
+        fail Refused { msg: "${path}: needs 'Verdict: PASS|FAIL' and 'Reviewed-Commit: <40 hex>'." }
+    }
+    val
 }
 
 fn verify_review_file(root: str, head: str, path: str) -> str needs { std.sys.Process } fails { Refused } {
     let .Some(text) = git_try(root, ["show", "${head}:${path}"]) else {
         fail Refused { msg: "${path}: could not read review report at ${head}." }
     }
-    let .Some(verdict) = find_field_line(text, "Verdict: ") else {
-        fail Refused { msg: "${path}: needs 'Verdict: PASS|FAIL' and 'Reviewed-Commit: <40 hex>'." }
-    }
-    let .Some(reviewed) = find_field_line(text, "Reviewed-Commit: ") else {
-        fail Refused { msg: "${path}: needs 'Verdict: PASS|FAIL' and 'Reviewed-Commit: <40 hex>'." }
-    }
+    let verdict = find_unique_field_line(path, text, "Verdict:")?
+    let reviewed = find_unique_field_line(path, text, "Reviewed-Commit:")?
     if (verdict != "PASS" && verdict != "FAIL") || !is_hex40(reviewed) {
         fail Refused { msg: "${path}: needs 'Verdict: PASS|FAIL' and 'Reviewed-Commit: <40 hex>'." }
     }

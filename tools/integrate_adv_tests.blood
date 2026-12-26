@@ -95,3 +95,34 @@ test "F6 push failure and empty ls-remote leave local main untouched" {
         assert err is .None
     }
 }
+
+test "F2 review report rejects duplicate Verdict and Reviewed-Commit lines in both orders" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("ezt-r17-f2")?
+        let err = try {
+            let (root, _origin) = t_setup(tmp)?
+            t_git(root, ["checkout", "-q", "-b", "feat/x"])?
+            t_write(tmp, "a.txt", "a")?
+            let rev = t_commit(root, "work")?
+            let cases = [
+                "Verdict: PASS\nVerdict: FAIL\nReviewed-Commit: ${rev}\n",
+                "Verdict: FAIL\nVerdict: PASS\nReviewed-Commit: ${rev}\n",
+                "Verdict: PASS\nVerdict: PASS\nReviewed-Commit: ${rev}\n",
+                "Verdict: PASS\nReviewed-Commit: ${rev}\nReviewed-Commit: ${rev}\n",
+            ]
+            for body in cases {
+                t_write(tmp, "docs/qa/review-0001-x.md", body)?
+                let tip = t_commit(root, "review")?
+                t_git(root, ["checkout", "-q", "main"])?
+                t_assert_refused(root, tip, .AlwaysPass, "duplicate")?
+                t_git(root, ["checkout", "-q", "feat/x"])?
+            }
+            Option<str>.None
+        } catch {
+            Refused { msg } => Option.Some(msg),
+            std.sys.IoError { path, .. } => Option.Some("io: ${path}"),
+        }
+        tmp.close_quiet()
+        assert err is .None
+    }
+}

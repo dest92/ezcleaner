@@ -18,6 +18,11 @@ test "F2 deletion-gateway rejects Process, shell, ShellExecuteW, WinExec, Create
     assert check_deletion_gateway("app/e3.blood", "fn bad() { WinExec(p, 0) }").len() == 1
     assert check_deletion_gateway("app/e4.blood", "fn bad() { CreateProcessW(p) }").len() == 1
     assert check_deletion_gateway("app/e5.blood", "fn bad() { std.sys.Command.win_shell(c, r) }").len() >= 1
+    assert check_deletion_gateway("app/w_sh.blood", "fn bad() { std.sys.shell_command(\"cmd /c x\") }").len() >= 1
+    assert check_deletion_gateway("app/w_rb.blood", "fn bad() { std.sys.run_bytes(c, 10)? }").len() >= 1
+    assert check_deletion_gateway("app/w_bt.blood", "fn bad() { std.sys.run_batch(cs, 1)? }").len() >= 1
+    assert check_deletion_gateway("app/w_sp.blood", "fn bad() { std.sys.spawn_stdin(c)? }").len() >= 1
+    assert check_deletion_gateway("app/w_unk.blood", "fn bad() { std.sys.future_process_api(c)? }").len() >= 1
 }
 
 test "F3 deletion-gateway catches whitespace and newlines around dots" {
@@ -33,6 +38,8 @@ test "F4 deletion-gateway checks extern strings, .c files, and ffi.symbols" {
     assert check_deletion_gateway("app/native.c", "void bad(void) { DeleteFileW(L\"x\"); }").len() == 1
     assert check_deletion_gateway("app/native.c", "void bad(void) { RegSetValueExW(0); }").len() == 1
     assert check_deletion_gateway("app/native.c", "void bad(void) { ShellExecuteW(0); }").len() == 1
+    assert check_deletion_gateway("app/native.c", "void bad(void) { GetProcAddress(0, \"DeleteFileW\"); }").len() == 1
+    assert check_deletion_gateway("platform/win.c", "void ok(void) { GetProcAddress(0, \"SHQueryRecycleBinW\"); }").is_empty()
     assert check_deletion_gateway("app/package.blood", "Package { name: \"app\" ffi: Ffi { symbols: [\"ez_*\"] } }").is_empty()
     assert check_deletion_gateway("app/package.blood", "Package { name: \"app\" ffi: Ffi { symbols: [\"*\"] } }").len() >= 1
     assert check_deletion_gateway("app/package.blood", "Package { name: \"app\" ffi: Ffi { symbols: [\"DeleteFile*\"] } }").len() >= 1

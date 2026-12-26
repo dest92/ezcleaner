@@ -3,8 +3,6 @@ namespace tools
 
 pub struct Refused { msg: str }
 
-fn refused(msg: str) -> Refused { Refused { msg: msg.clone() } }
-
 fn run_proc(root: str, program: str, args: [str], timeout_ns: u64) -> std.sys.Output needs { std.sys.Process } fails { Refused } {
     let argv = Vec.new<str>()
     for a in args { argv.push(a.clone()) }

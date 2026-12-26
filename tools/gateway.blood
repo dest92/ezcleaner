@@ -25,10 +25,38 @@ fn is_danger_fs_method(owner: str, meth: str) -> bool {
     false
 }
 
-fn is_process_pair(owner: str, meth: str) -> bool {
-    if owner == "Process" { return meth == "run" || meth == "run_status" || meth == "spawn_io" || meth == "kill" }
-    if owner == "Command" { return meth == "win_shell" }
-    if owner == "sys" { return meth == "command" || meth == "spawn_io" }
+/// Safe non-process `std.sys.*` items derived from Blood 0.0.23 `std.sig`.
+/// Anything else under `std.sys.*` fails closed outside `tools/git.blood`
+/// (except `write_text`/`write_at_non_append_fd`, handled by `is_danger_fs_method`).
+fn is_safe_std_sys(name: str) -> bool {
+    name == "Fs" || name == "FsSys" || name == "Env" || name == "Stdio" ||
+    name == "Clock" || name == "Random" || name == "Host" || name == "MemFs" ||
+    name == "IoError" || name == "IoKind" || name == "FileKind" || name == "DirEntry" ||
+    name == "Stat" || name == "OpenHow" || name == "CopyOptions" || name == "FileTime" ||
+    name == "Exit" || name == "Output" || name == "Nonzero" || name == "Stream" ||
+    name == "BytesOutput" || name == "ByteOutput" || name == "cwd" || name == "home_dir" ||
+    name == "home_dir_for" || name == "cache_dir" || name == "cache_dir_for" ||
+    name == "config_dir" || name == "config_dir_for" || name == "state_dir" ||
+    name == "state_dir_for" || name == "temp_dir" || name == "temp_dir_for" ||
+    name == "host_is_windows" || name == "which" || name == "which_for" ||
+    name == "sleep_step_us" || name == "open_flags" || name == "file_time_to_timespec" ||
+    name == "env_knob" || name == "close_quiet" || name == "write_text" ||
+    name == "write_at_non_append_fd" || name == "utf8_to_utf16_nul" ||
+    name == "utf16_to_utf8" || name == "utf16_slice_to_utf8"
+}
+
+fn is_process_owner(owner: str) -> bool {
+    owner == "Process" || owner == "Command" || owner == "RawCommand" ||
+    owner == "ShBuilder" || owner == "ProcSys" || owner == "PipeChild" ||
+    owner == "IoChild" || owner == "ReadPipeChild"
+}
+
+fn is_process_pair(owner: str, meth: str, in_tools: bool) -> bool {
+    if is_process_owner(owner) { return true }
+    if owner == "sys" {
+        if in_tools && meth == "Process" { return false }
+        return !is_safe_std_sys(meth)
+    }
     false
 }
 
@@ -200,8 +228,9 @@ fn check_ffi_symbols(rel: str, text: str) -> Vec<str> {
 
 fn check_c_file(rel: str, text: str) -> Vec<str> {
     let out = Vec.new<str>()
+    let allow_gpa = rel.replace("\\", "/").starts_with("platform/")
     for tok in tokenize(text) {
-        if tok.kind == .Ident && is_c_danger_symbol(tok.text) {
+        if tok.kind == .Ident && (is_c_danger_symbol(tok.text) || (!allow_gpa && tok.text == "GetProcAddress")) {
             out.push("${rel}:${line_of(text, tok.offset)}: C symbol '${tok.text}' forbidden outside allowlist.")
         }
     }
@@ -234,7 +263,7 @@ fn check_deletion_gateway(rel: str, text: str) -> Vec<str> {
         if tok.kind == .Ident && i + 2 < toks.len() && toks[i + 1].kind == .Dot && toks[i + 2].kind == .Ident {
             let owner = tok.text
             let meth = toks[i + 2].text
-            if is_process_pair(owner, meth) && !allow_proc {
+            if is_process_pair(owner, meth, p.starts_with("tools/")) && !allow_proc {
                 out.push("${rel}:${line_of(text, tok.offset)}: '${owner}.${meth}' allowed only in tools/git.blood.")
             }
             if is_danger_fs_method(owner, meth) && !allow_fs {

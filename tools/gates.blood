@@ -179,11 +179,6 @@ fn eval_id_of(name: str) -> Option<str> {
     .Some(id)
 }
 
-fn is_eval_path(rel: str) -> bool {
-    let p = rel.replace("\\", "/")
-    dir_name(p) == "regressions" && eval_id_of(base_name(p)) is .Some(_)
-}
-
 fn has_test_with_id(code: str, eval_id: str) -> bool {
     let i: u64 = 0
     while i < code.len() {
