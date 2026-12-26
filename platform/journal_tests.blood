@@ -66,6 +66,25 @@ test "journal: damage anywhere in the batch after the newest record is a gap" {
     }
 }
 
+test "journal: in a full ring only a torn next write excuses the oldest records" {
+    // Slot 9 is the newest record. The run is longer than the ring.
+    let full: Vec<u8> = Vec.filled<u8>(JOURNAL_BYTES, 0)
+    for seq in 10..SLOTS + 10 { place(mut full, entry_of(seq, .Requested)) }
+    assert read(full) == .Some((0, false))
+    for ahead in [1u64, 2, 63, 64, 65, 4_000] {
+        let data: Vec<u8> = full.clone()
+        data[(9 + ahead) * RECORD] = 7
+        assert read(data) == (if ahead <= BATCH { .Some((0, true)) } else { .None })
+        // A record that vanished is no torn write.
+        for i in 0..RECORD { data[(9 + ahead) * RECORD + i] = 0 }
+        assert read(data) is .None
+    }
+    // Torn, and damaged somewhere else too.
+    full[10 * RECORD] = 7
+    full[4_000 * RECORD] = 7
+    assert read(full) is .None
+}
+
 test "journal: every code is written and read as the same step, and no other code is" {
     let steps = [Step.Start, Step.Intent, Step.Requested, Step.Skipped, Step.Unknown, Step.Unattempted, Step.Reset]
     for i in 0..steps.len() {

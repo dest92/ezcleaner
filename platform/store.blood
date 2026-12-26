@@ -67,6 +67,8 @@ priv fn standard(h: i64, at: u64) -> u64 needs { Kernel32 } fails { Lost } {
 }
 
 priv fn hold(local: str) -> i64 needs { Kernel32, Userenv, JournalApi } fails { Stop } {
+    let parent = pin_local(local)?
+    defer close_handle(parent)
     let dir = "${local}\\ezcleaner"
     let wide_dir = std.sys.utf8_to_utf16_nul("\\\\?\\${dir}")
     // ERROR_ALREADY_EXISTS
@@ -85,6 +87,22 @@ priv fn hold(local: str) -> i64 needs { Kernel32, Userenv, JournalApi } fails { 
     errdefer close_handle(h)
     let fit = try { ours(h, path)? } catch { Fault.Missing => false, Fault.Refused { .. } => false }
     if !fit { fail Stop.Journal }
+    h
+}
+
+/// Holds `local` when it is an ordinary folder at exactly that path. It cannot move away
+/// until the handle is closed, so what is created below stays on this side of any link.
+priv fn pin_local(local: str) -> i64 needs { Kernel32 } fails { Stop } {
+    let wide = std.sys.utf8_to_utf16_nul("\\\\?\\${local}")
+    // Sharing read and write, not delete.
+    let h = Kernel32.create_file(wide.view_of(), LIST_ACCESS, 3, 0, OPEN_EXISTING, OPEN_FLAGS, 0)
+    if h == -1 { fail Stop.Journal }
+    errdefer close_handle(h)
+    let plain = try { bare_directory_attributes(attributes(h)?) && real_path(h)? == local } catch {
+        Fault.Missing => false,
+        Fault.Refused { .. } => false,
+    }
+    if !plain { fail Stop.Journal }
     h
 }
 

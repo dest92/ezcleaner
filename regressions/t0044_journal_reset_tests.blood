@@ -50,7 +50,7 @@ test "t0044 a sound journal and a longer file are left as they are" {
 }
 
 test "t0044 a reset cut short never looks like a clean end" {
-    for step in 0..2u64 {
+    for step in 0..4u64 {
         for kept in [0u64, 60, 128, 5_000, 1_048_575] {
             let start = spoiled()
             start.fail_at = .Some(step)

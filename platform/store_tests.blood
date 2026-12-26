@@ -120,6 +120,23 @@ test "store: nothing is created when a folder above is a junction" {
 }
 
 @target(os: "windows")
+test "store: the folder above stays in place while it is pinned" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Kernel32 } {
+            let local = "${real_dir(t.path())?}\\local"
+            std.sys.Fs.make_dir_all(local)?
+            let h = pin_local(local)?
+            let moved = try { sh("move \"${local}\" \"${local}2\"")?; true } catch { std.sys.Nonzero { .. } => false, _ => ? }
+            assert !moved
+            close_handle(h)
+            sh("move \"${local}\" \"${local}2\"")?
+        }
+    }
+}
+
+@target(os: "windows")
 test "store: a file of Windows itself is not ours" {
     provide { Kernel32, Userenv, JournalApi } {
         // GENERIC_READ, all sharing, OPEN_EXISTING: only its owner is read.

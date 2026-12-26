@@ -70,10 +70,11 @@ pub service Cleaner {
 }
 ```
 
-- `scan` replaces the live preview, even when it fails. It gives no ticket when there are no rows. `past` has the rows a crash left unresolved and whether records were lost. `watch` answers false to cancel.
+- One call at a time: `scan`, `clean`, `damaged` and `reset` fail with `Running` while another works, also from `watch` or `go`, and change nothing.
+- `scan` replaces the live preview, even when it fails. A repeated category counts once. It gives no ticket when there are no rows. `past` has the rows a crash left unresolved and whether records were lost. `watch` answers false to cancel.
 - `close` is set exactly when `reason` is `Active` and the program is known. With several owners, it names the first one found running.
 - `clean` takes no path. It fails only before the first deletion, with `Ticket` for one that is not live. Later stops go in `stopped`, with one outcome per row in order.
-- `cancel` voids the ticket. During a run, `go` answers false: that takes effect after the current row, and the rest are `Unattempted`.
+- `cancel` voids the ticket, and a scan in progress gives none. During a run, `go` answers false: that takes effect after the current row, and the rest are `Unattempted`.
 - `damaged` gives the one-use `Reset` for a damaged journal, and nothing for a sound one. A `Reset` cannot clean.
 - `app` turns enums into text, sends the ticket only on confirmation and cancels on dismissal.
 

@@ -91,13 +91,16 @@ test "gate: foreign functions are declared in one file and handles only list" {
         }
         // A split gives one piece more than there are calls, for each of the sources.
         // `win.blood` reads, `store.blood` writes the journal, `delete.blood` deletes.
-        assert declaring == 3 && opening == files + 2 && relative == files + 1
+        assert declaring == 3 && opening == files + 3 && relative == files + 1
         let handles = std.sys.Fs.read_text("platform/handles.blood")?.replace("\r\n", "\n")
         for line in ["const LIST_ACCESS: u32 = 1\n", "const OPEN_EXISTING: u32 = 3\n",
             "const OPEN_FLAGS: u32 = 0x0230_0000\n",
             "create_file(wide.view_of(), LIST_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, OPEN_FLAGS, 0)"] {
             assert handles.contains(line)
         }
+        // The journal's parent, held for listing only while its folder is made.
+        let store = std.sys.Fs.read_text("platform/store.blood")?.replace("\r\n", "\n")
+        assert store.contains("create_file(wide.view_of(), LIST_ACCESS, 3, 0, OPEN_EXISTING, OPEN_FLAGS, 0)")
         let sync = std.sys.Fs.read_text("platform/syncroots.blood")?.replace("\r\n", "\n")
         assert sync.contains("const KEY_ACCESS: u32 = 0x2_0119\n")
         assert sync.contains("open_key(LOCAL_MACHINE, wide.view_of(), 0, KEY_ACCESS, mut key)")

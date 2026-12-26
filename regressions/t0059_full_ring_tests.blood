@@ -1,0 +1,23 @@
+/// t0059 (contract Journal): a torn last record is a gap also when it overwrote the oldest record of its own run.
+namespace regressions.t0059
+
+/// `batches` full batches, the flush of the last results fails, and `kept` bytes of them arrive.
+priv fn cut(batches: u64, kept: u64) -> Option<regressions.journal.Told> {
+    // Two operations reserve the space, two write the start, and each batch takes four.
+    let wraps: u64 = if batches >= 64 { 1 } else { 0 }
+    let fail_at = 4 * batches + 3 + wraps
+    let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(fail_at) })
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { assert regressions.journal.run(batches, 64).len() == batches * 64 }
+    regressions.journal.told(regressions.journal.after_cut(d, kept))
+}
+
+test "t0059 a cut at the end of a full ring is a gap" {
+    // The run fills the ring exactly: its last record goes over its start.
+    let full = cut(64, 63 * 128 + 60).get()?
+    assert full.gap && full.unknown == 1
+    let next = cut(65, 60).get()?
+    assert next.gap && next.unknown == 64
+    let middle = cut(65, 10 * 128 + 60).get()?
+    assert middle.gap && middle.unknown == 54
+}

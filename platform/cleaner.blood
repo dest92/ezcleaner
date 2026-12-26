@@ -31,10 +31,12 @@ pub enum Stop { Elevated, Running, Journal, Clock, Ticket }
 /// One outcome per row, in order. `stopped` is the condition that ended the run early.
 pub struct Done { pub outcomes: Vec<Outcome>, pub stopped: Option<Stop> }
 
+/// One call at a time. A call made while another works, as from its callback, fails with
+/// `Running` and changes nothing; only `cancel` is heard.
 pub service Cleaner {
     /// Replaces the live preview, even when it fails. `watch` answers false to cancel.
     fn scan(categories: [core.Category], watch: Progress -> bool) -> Preview fails { Stop };
-    /// Voids the ticket.
+    /// Voids the ticket. A scan at work will give none.
     fn cancel();
     /// Cleans the rows of the preview that `t` belongs to. Fails only before the first
     /// deletion. Once `go` answers false, the rest is `Unattempted`.
@@ -51,7 +53,7 @@ priv const LIFE_MS: u64 = 900_000
 priv struct Live { ticket: Ticket, rows: Confirmed, ended_ms: u64 }
 
 /// The one session. A new layer knows no old ticket.
-priv struct Desk { live: Option<Live> = .None, reset: Option<Reset> = .None }
+priv struct Desk { live: Option<Live> = .None, reset: Option<Reset> = .None, busy: bool = false, cancelled: bool = false }
 
 pub layer Cleaner.Live: Cleaner
     needs { Engine, Disk, Folders, Machine, std.sys.Clock, std.sys.Random } {
@@ -59,8 +61,10 @@ pub layer Cleaner.Live: Cleaner
     defer forget(move desk)
 
     fn scan(categories: [core.Category], watch: Progress -> bool) -> Preview fails { Stop } {
+        claim(desk)?
+        defer yield_desk(desk)
         clear(desk)
-        let report = survey(categories, watch)?
+        let report = survey(once(categories).view_of(), watch)?
         let past = Engine.past()?
         let rows: Vec<Row> = []
         for p in report.plans {
@@ -71,19 +75,30 @@ pub layer Cleaner.Live: Cleaner
         if ticket is .Some(t) {
             let rows = Confirmed { plans: std.mem.take(mut report.plans), at: report.at }
             let live = Live { ticket: t, rows: move rows, ended_ms: report.ended.tick_ms }
-            std.sync.Shared.with_mutex(desk, { mut d => d.live = .Some(move live) })
+            let heard = std.sync.Shared.with_mutex(desk, { mut d =>
+                if !d.cancelled { d.live = .Some(move live) }
+                d.cancelled
+            })
+            if heard { ticket = .None }
         }
         Preview { ticket, rows, skipped, past }
     }
 
-    fn cancel() { clear(desk) }
+    fn cancel() {
+        clear(desk)
+        std.sync.Shared.with_mutex(desk, { mut d => d.cancelled = true })
+    }
 
     fn clean(t: Ticket, go: () -> bool) -> Done fails { Stop } {
+        claim(desk)?
+        defer yield_desk(desk)
         let live = take(desk, t, Machine.ticks_ms())?
         Engine.run(live.rows, go)?
     }
 
     fn damaged() -> Reset fails { Stop } {
+        claim(desk)?
+        defer yield_desk(desk)
         clear(desk)
         let whole = try { let _ = Engine.past()?; true } catch { why => why != Stop.Journal }
         if whole { fail Stop.Ticket }
@@ -98,6 +113,8 @@ pub layer Cleaner.Live: Cleaner
     }
 
     fn reset(r: Reset) fails { Stop } {
+        claim(desk)?
+        defer yield_desk(desk)
         let ours = std.sync.Shared.with_mutex(desk, { mut d => d.reset == .Some(r) })
         if !ours { fail Stop.Ticket }
         clear(desk)
@@ -121,6 +138,25 @@ priv fn survey(categories: [core.Category], watch: Progress -> bool) -> Report
 }
 
 priv fn forget(move desk: std.sync.Shared<std.sync.Mutex<Desk>>) { std.sync.Shared.release_mutex(move desk) }
+
+priv fn claim(desk: std.sync.Shared<std.sync.Mutex<Desk>>) fails { Stop } {
+    let free = std.sync.Shared.with_mutex(desk, { mut d =>
+        let free = !d.busy
+        if free { d.cancelled = false }
+        d.busy = true
+        free
+    })
+    if !free { fail Stop.Running }
+}
+
+priv fn yield_desk(desk: std.sync.Shared<std.sync.Mutex<Desk>>) { std.sync.Shared.with_mutex(desk, { mut d => d.busy = false }) }
+
+/// Each category once, in the order asked for, so that no object gets two rows.
+priv fn once(categories: [core.Category]) -> Vec<core.Category> {
+    let out: Vec<core.Category> = []
+    for c in categories { if !out.contains(c) { out.push(c) } }
+    out
+}
 
 priv fn clear(desk: std.sync.Shared<std.sync.Mutex<Desk>>) {
     std.sync.Shared.with_mutex(desk, { mut d =>
