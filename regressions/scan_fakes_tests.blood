@@ -52,6 +52,8 @@ priv layer platform.Machine.Script(busy: str, listed: str): platform.Machine {
         [platform.pending_target(listed)]
     }
 
+    fn sync_roots() -> Vec<str> fails { platform.Unreadable } { [] }
+
     fn lineage(_dir: str) -> Vec<platform.FileId> fails { platform.Fault } { fail platform.Fault.Missing }
 }
 

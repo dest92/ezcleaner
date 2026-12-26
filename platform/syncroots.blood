@@ -1,0 +1,83 @@
+/// Registered cloud sync roots: `SyncRootManager\*\UserSyncRoots`, one path per user.
+namespace platform
+
+// KEY_READ | KEY_WOW64_64KEY
+priv const KEY_ACCESS: u32 = 0x2_0119
+priv const NAME_UNITS: u64 = 16_384
+priv const DATA_BYTES: u64 = 65_536
+priv const MANAGER: str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SyncRootManager"
+
+/// Every user's paths: more trees to stay out of, and no need to tell users apart.
+priv fn registered_roots() -> Vec<str> needs { Advapi32 } fails { Unreadable } {
+    let out: Vec<str> = []
+    let manager = match open_read(MANAGER)? {
+        .Some(k) => k,
+        .None => return out,
+    }
+    defer close_key(manager)
+    let name: Vec<u16> = Vec.filled<u16>(NAME_UNITS, 0)
+    let index: u32 = 0
+    loop {
+        let units = Cell { value: NAME_UNITS }
+        let code = Advapi32.subkey(manager, index, mut name, mut units, 0, 0, 0, 0)
+        // ERROR_NO_MORE_ITEMS
+        if code == 259 { break }
+        if code != 0 || units.value >= NAME_UNITS { fail Unreadable {} }
+        let provider = try { std.utf16.utf16_to_utf8_strict(name.view_of()[0..units.value])? } catch {
+            std.Malformed { .. } => { fail Unreadable {} }
+        }
+        user_paths("${MANAGER}\\${provider}\\UserSyncRoots", mut out)?
+        index += 1
+    }
+    out
+}
+
+/// `.None` when the key does not exist.
+priv fn open_read(path: str) -> Option<u64> needs { Advapi32 } fails { Unreadable } {
+    let wide = std.sys.utf8_to_utf16_nul(path)
+    let key = Cell {}
+    let code = Advapi32.open_key(LOCAL_MACHINE, wide.view_of(), 0, KEY_ACCESS, mut key)
+    // ERROR_FILE_NOT_FOUND
+    if code == 2 { return .None }
+    if code != 0 { fail Unreadable {} }
+    .Some(key.value)
+}
+
+priv fn close_key(key: u64) needs { Advapi32 } { let _ = Advapi32.close_key(key) }
+
+priv fn user_paths(path: str, mut out: Vec<str>) needs { Advapi32 } fails { Unreadable } {
+    let key = match open_read(path)? {
+        .Some(k) => k,
+        .None => return,
+    }
+    defer close_key(key)
+    let name: Vec<u16> = Vec.filled<u16>(NAME_UNITS, 0)
+    let data: Vec<u8> = Vec.filled<u8>(DATA_BYTES, 0)
+    let index: u32 = 0
+    loop {
+        let units = Cell { value: NAME_UNITS }
+        let kind = Cell {}
+        let size = Cell { value: DATA_BYTES }
+        let code = Advapi32.value(key, index, mut name, mut units, 0, mut kind, mut data, mut size)
+        if code == 259 { break }
+        if code != 0 || size.value > DATA_BYTES { fail Unreadable {} }
+        out.push(tree_path(kind.value, data.view_of()[0..size.value])?)
+        index += 1
+    }
+}
+
+/// A `REG_SZ` or `REG_EXPAND_SZ` path. One that needs the environment cannot be determined.
+pub fn tree_path(kind: u64, data: [u8]) -> str fails { Unreadable } {
+    if (kind != 1 && kind != 2) || data.len() % 2 != 0 { fail Unreadable {} }
+    let units: Vec<u16> = []
+    for i in 0..data.len() / 2 {
+        let unit = data[2 * i].to_u16() | (data[2 * i + 1].to_u16() << 8)
+        if unit == 0 { break }
+        units.push(unit)
+    }
+    let path = try { std.utf16.utf16_to_utf8_strict(units.view_of())? } catch {
+        std.Malformed { .. } => { fail Unreadable {} }
+    }
+    if path.is_empty() || path.contains("%") { fail Unreadable {} }
+    path
+}

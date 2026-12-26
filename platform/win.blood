@@ -25,10 +25,17 @@ pub shareable extern service Kernel32 {
     fn next_process(snapshot: i64, @ptr mut entry: [u8]) -> i32 = "Process32NextW";
 }
 
-/// Reading one registry value. There is no binding that writes.
+/// Reading the registry. There is no binding that writes.
 pub shareable extern service Advapi32 {
     fn registry_value(key: i64, @ptr sub: [u16], @ptr name: [u16], flags: u32, kind: u64,
         @ptr mut data: [u8], mut size: Cell) -> i32 = "RegGetValueW";
+    fn open_key(key: i64, @ptr sub: [u16], options: u32, access: u32, mut out: Cell) -> i32
+        = "RegOpenKeyExW";
+    fn subkey(key: u64, index: u32, @ptr mut name: [u16], mut units: Cell, reserved: u64,
+        class: u64, class_units: u64, written: u64) -> i32 = "RegEnumKeyExW";
+    fn value(key: u64, index: u32, @ptr mut name: [u16], mut units: Cell, reserved: u64,
+        mut kind: Cell, @ptr mut data: [u8], mut size: Cell) -> i32 = "RegEnumValueW";
+    fn close_key(key: u64) -> i32 = "RegCloseKey";
 }
 
 /// Known folder lookup.

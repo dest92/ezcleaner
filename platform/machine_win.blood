@@ -38,6 +38,8 @@ pub layer Machine.Win: Machine needs { Kernel32, Advapi32 } {
         all
     }
 
+    fn sync_roots() -> Vec<str> fails { Unreadable } { registered_roots()? }
+
     fn lineage(dir: str) -> Vec<FileId> fails { Fault } {
         // Never probe a network path.
         if !on_local_drive(dir) { fail Fault.Missing }

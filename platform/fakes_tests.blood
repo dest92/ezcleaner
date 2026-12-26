@@ -64,13 +64,19 @@ pub layer Folders.Fake(local: str, redirect: str, documents: str, onedrive: str)
 pub layer Machine.Quiet: Machine {
     fn running() -> Vec<str> fails { Unreadable } { [] }
     fn pending() -> Vec<Target> fails { Unreadable } { [] }
+    fn sync_roots() -> Vec<str> fails { Unreadable } { [] }
     fn lineage(_dir: str) -> Vec<FileId> fails { Fault } { fail Fault.Missing }
 }
 
-/// `procs` running and `listed` pending; `broken` makes both unreadable. `ids` maps a path
+/// `procs` running, `listed` pending and `synced` registered; `broken` makes all unreadable. `ids` maps a path
 /// to the numbers of its identity and of the directories above it.
-pub layer Machine.Fake(procs: view Vec<str>, listed: view Vec<str>, ids: view Map<str, Vec<u64>>,
-    broken: bool): Machine {
+pub layer Machine.Fake(procs: view Vec<str>, listed: view Vec<str>, synced: view Vec<str>,
+    ids: view Map<str, Vec<u64>>, broken: bool): Machine {
+    fn sync_roots() -> Vec<str> fails { Unreadable } {
+        if broken { fail Unreadable {} }
+        [p.clone() for p in synced.view_of()]
+    }
+
     fn running() -> Vec<str> fails { Unreadable } {
         if broken { fail Unreadable {} }
         [p.clone() for p in procs.view_of()]

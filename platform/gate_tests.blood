@@ -10,7 +10,8 @@ priv fn allowed() -> Vec<str> {
         "GetVolumeInformationByHandleW", "GetDriveTypeW", "GetLastError", "GetCurrentProcess",
         "OpenProcessToken", "GetUserProfileDirectoryW", "SHGetKnownFolderPath", "CoTaskMemFree",
         "lstrcpynW", "CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW",
-        "RegGetValueW"]
+        "RegGetValueW", "RegOpenKeyExW", "RegEnumKeyExW",
+        "RegEnumValueW", "RegCloseKey"]
 }
 
 priv const BANNED: [str; 16] = ["Fs.write", "sys.write", "remove", "unlink", "rename",
@@ -85,6 +86,9 @@ test "gate: foreign functions are declared in one file and handles only list" {
             "create_file(wide.view_of(), ATTRIBUTES, SHARE_ALL, 0, OPEN_EXISTING, OPEN_FLAGS, 0)"] {
             assert disk.replace("\r\n", "\n").contains(line)
         }
+        let sync = std.sys.Fs.read_text("platform/syncroots.blood")?.replace("\r\n", "\n")
+        assert sync.contains("const KEY_ACCESS: u32 = 0x2_0119\n")
+        assert sync.contains("open_key(LOCAL_MACHINE, wide.view_of(), 0, KEY_ACCESS, mut key)")
         let ids = std.sys.Fs.read_text("platform/machine_win.blood")?.replace("\r\n", "\n")
         for line in ["const ID_ACCESS: u32 = 0x80\n", "const ID_FLAGS: u32 = 0x0210_0000\n",
             "create_file(wide.view_of(), ID_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, ID_FLAGS, 0)"] {

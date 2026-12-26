@@ -22,6 +22,10 @@ Package {
             "Process32FirstW",
             "Process32NextW",
             "RegGetValueW",
+            "RegOpenKeyExW",
+            "RegEnumKeyExW",
+            "RegEnumValueW",
+            "RegCloseKey",
         ]
         windows: Link { libs: ["kernel32", "advapi32", "userenv", "shell32", "ole32"] }
     }

@@ -41,3 +41,10 @@ test "a doubtful entry keeps what precedes the doubt" {
         assert !doubtful(one.view_of(), "D:\\t") && !touched(one.view_of(), "C:\\t")
     }
 }
+
+test "a sync root must be a literal string" {
+    assert tree_path(1, utf16("C:\\Sync\u{0}").view_of())? == "C:\\Sync"
+    assert tree_path(2, utf16("C:\\Sync").view_of())? == "C:\\Sync"
+    for bad in ["", "%USERPROFILE%\\Sync"] { assert (try tree_path(1, utf16(bad).view_of())).is_err() }
+    assert (try tree_path(4, utf16("C:\\Sync").view_of())).is_err()
+}

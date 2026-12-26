@@ -141,8 +141,9 @@ test "progress counts files per category" {
 priv fn look(tree: Map<str, Vec<Node>>, c: core.Category, procs: Vec<str>, listed: Vec<str>,
     ids: Map<str, Vec<u64>>, broken: bool) -> Report fails { NoFolder } {
     let faults: Map<str, core.Reason> = []
+    let synced: Vec<str> = []
     provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S),
-        Machine.Fake(procs, listed, ids, broken) } {
+        Machine.Fake(procs, listed, synced, ids, broken) } {
         scan(roots()?, [c], { _p => true })
     }
 }
@@ -158,12 +159,42 @@ test "only the running owner's cache is left, and unknown processes leave every 
     let edge = look(browser_tree(), .Browser, ["msedge.exe"], [], [], false)?
     assert edge.found[0].total.files == 1 && edge.skipped.len() == 1
     assert edge.skipped[0].close == .Some(.Edge)
-    let blind = look(browser_tree(), .Browser, [], [], [], true)?
-    assert blind.found[0].total.files == 0 && blind.skipped.len() == 2
-    assert blind.skipped[0].reason is .Active && blind.skipped[0].close == .None
-    let shader: Map<str, Vec<Node>> = []
-    put(mut shader, "${L}\\D3DSCache", [file("s")])
-    assert look(shader, .Shader, [], [], [], true)?.found[0].total.files == 1
+}
+
+/// Only the process list is unreadable.
+layer Machine.Blind: Machine needs { Machine } {
+    fn running() -> Vec<str> fails { Unreadable } { fail Unreadable {} }
+    ..
+}
+
+test "an unreadable process list leaves every folder that has owners" {
+    let faults: Map<str, core.Reason> = []
+    let tree = browser_tree()
+    put(mut tree, "${L}\\D3DSCache", [file("s")])
+    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S),
+        Machine.Quiet, Machine.Blind } {
+        let r = scan(roots()?, [.Browser, .Shader], { _p => true })
+        assert r.found[0].total.files == 0 && r.found[1].total.files == 1
+        assert r.skipped.len() == 2
+        assert r.skipped[0].reason is .Active && r.skipped[0].close == .None
+    }
+}
+
+test "a registered sync root excludes what it overlaps, and an unreadable list excludes all" {
+    let faults: Map<str, core.Reason> = []
+    let tree = browser_tree()
+    put(mut tree, "${L}\\D3DSCache", [file("s")])
+    let synced: Vec<str> = ["${L}\\Microsoft"]
+    let ids: Map<str, Vec<u64>> = []
+    let none: Vec<str> = []
+    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S),
+        Machine.Fake(none, none, synced, ids, false) } {
+        let r = scan(roots()?, [.Browser, .Shader], { _p => true })
+        assert r.found[0].total.files == 0 && r.found[0].total.skipped(.Personal) == 2
+        assert r.found[1].total.files == 1
+    }
+    let all = look(tree, .Shader, [], [], [], true)?
+    assert all.found[0].total.files == 0 && all.skipped[0].reason is .Personal
 }
 
 test "an owner is only reported for a folder that exists" {
@@ -171,11 +202,21 @@ test "an owner is only reported for a folder that exists" {
     assert r.skipped.is_empty() && r.found[0].total.skipped(.Active) == 0
 }
 
+/// Only the pending list is unreadable.
+layer Machine.Unlisted: Machine needs { Machine } {
+    fn pending() -> Vec<Target> fails { Unreadable } { fail Unreadable {} }
+    ..
+}
+
 test "an unreadable pending list leaves Temp out and says why" {
     let tree: Map<str, Vec<Node>> = []
     put(mut tree, "${L}\\Temp", [file("a")])
-    let r = look(tree, .Temp, [], [], [], true)?
-    assert r.found[0].total.files == 0 && r.skipped.len() == 1 && r.skipped[0].reason is .Pending
+    let faults: Map<str, core.Reason> = []
+    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S),
+        Machine.Quiet, Machine.Unlisted } {
+        let r = scan(roots()?, [.Temp], { _p => true })
+        assert r.found[0].total.files == 0 && r.skipped.len() == 1 && r.skipped[0].reason is .Pending
+    }
 }
 
 test "a pending operation on the root or above it covers everything" {

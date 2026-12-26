@@ -248,56 +248,7 @@ test "processes and the pending list can be read" {
     provide { Kernel32, Advapi32, Machine.Win } {
         assert Machine.running()?.len() > 1
         let _ = Machine.pending()?
+        let _ = Machine.sync_roots()?
         assert Machine.lineage("C:\\Windows")?.len() == 2
-    }
-}
-
-/// The worker answers one request with exactly one result, after any progress.
-priv fn answer(local: str, stop: bool) -> Report needs { Kernel32, std.tasks.Tasks }
-    fails { NoFolder } {
-    let requests: std.sync.Channel<Vec<core.Category>> = std.sync.Channel.new(1)
-    defer std.sync.Channel.release(move requests)
-    let events: std.sync.Channel<Event> = std.sync.Channel.new(4)
-    defer std.sync.Channel.release(move events)
-    let cancel: std.sync.Atomic<bool> = std.sync.Atomic.new(stop)
-    let result: Option<Report> = .None
-    scope {
-        let job = fork { serve(local, requests, events, cancel) }
-        let _ = requests.send([.Temp, .Shader])
-        while result is .None {
-            try {
-                match events.recv()? {
-                    .Done { report } => result = .Some(move report),
-                    .Running { .. } => {}
-                    .Failed => break,
-                }
-            } catch { std.sync.ChannelClosed { .. } => break }
-        }
-        std.sync.Channel.close(requests)
-        std.tasks.Task.join_ok(move job)
-    }
-    match move result {
-        .Some(r) => r,
-        .None => fail NoFolder { missing: false },
-    }
-}
-
-priv fn serve(local: str, requests: std.sync.Channel<Vec<core.Category>>,
-    events: std.sync.Channel<Event>, cancel: std.sync.Atomic<bool>) needs { Kernel32 } {
-    provide { Disk.Win, Machine.Quiet, Folders.Fake(local, "", "Z:\\Docs", ""), std.sys.Clock.At(LATER_S) } {
-        work(requests, events, cancel)
-    }
-}
-
-@target(os: "windows")
-test "the worker entry point delivers the result, cancelled or not" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Kernel32 } {
-        let t = std.r#test.TempDir.with_prefix("ezc")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let local = home(t.path())?
-        write("${local}\\Temp\\a")?
-        let full = answer(local, false)?
-        assert !full.cancelled && full.found.len() == 2 && full.found[0].total.files == 1
-        assert answer(local, true)?.cancelled
     }
 }

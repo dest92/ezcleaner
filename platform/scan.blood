@@ -34,8 +34,10 @@ priv struct Walk {
     stopped: bool = false
 }
 
-/// What is read once for the whole scan. `personal` holds each personal tree's identities.
+/// What is read once for the whole scan. `personal` holds the identities of each personal
+/// or sync tree; `unsure` means one of them could not be determined.
 priv struct Guards {
+    synced: Vec<str>
     personal: Vec<Vec<FileId>>
     unsure: bool
     pending: Vec<Target>
@@ -66,7 +68,11 @@ pub fn scan(at: Roots, categories: [core.Category], watch: Progress -> bool) -> 
 priv fn guard(at: Roots) -> Guards needs { Machine } {
     let personal: Vec<Vec<FileId>> = []
     let unsure = false
-    for p in at.personal {
+    let synced: Vec<str> = []
+    try { synced = Machine.sync_roots()? } catch { Unreadable { .. } => unsure = true }
+    let trees: Vec<str> = [p.clone() for p in at.personal.view_of()]
+    for s in synced { trees.push(s.clone()) }
+    for p in trees {
         try { personal.push(Machine.lineage(p)?) } catch {
             // Nothing there, so only the path comparison applies.
             Fault.Missing => continue,
@@ -76,7 +82,7 @@ priv fn guard(at: Roots) -> Guards needs { Machine } {
     let pending: Vec<Target> = []
     let unlisted = false
     try { pending = Machine.pending()? } catch { Unreadable { .. } => unlisted = true }
-    Guards { personal, unsure, pending, unlisted }
+    Guards { synced, personal, unsure, pending, unlisted }
 }
 
 priv fn leave(mut report: Report, mut total: core.Total, move gone: Skip) {
@@ -92,12 +98,11 @@ priv fn scan_category(mut walk: Walk, at: Roots, guards: Guards, mut total: core
         return leave(mut report, mut total, Skip { category: c, reason: .Pending })
     }
     let roots = c.roots()
-    // One root touching a personal tree leaves the whole category.
-    let private = false
+    // One root touching a personal or sync tree leaves the whole category, and a tree that
+    // cannot be determined leaves every category.
+    let private = guards.unsure
     for root in roots {
-        if at.path(root) is .Some(p) && (at.personal_path(p) || personal_alias(guards, p)) {
-            private = true
-        }
+        if at.path(root) is .Some(p) && private_path(at, guards, p) { private = true }
     }
     for root in roots {
         if walk.stopped { return }
@@ -132,10 +137,14 @@ priv fn open_owner(owners: [core.Owner]) -> Option<core.Owner> needs { Machine }
     .None
 }
 
+priv fn private_path(at: Roots, guards: Guards, path: str) -> bool needs { Machine } {
+    for s in guards.synced { if overlaps(path, s) { return true } }
+    at.personal_path(path) || personal_alias(guards, path)
+}
+
 /// True when the root and a personal tree are the same directory or one holds the other,
 /// by identity, whatever the spelling.
 priv fn personal_alias(guards: Guards, root: str) -> bool needs { Machine } {
-    if guards.unsure { return true }
     try {
         let own = Machine.lineage(root)?
         for other in guards.personal {
