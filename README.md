@@ -1,12 +1,22 @@
-# ezcleaner
+<div align="center">
 
-A minimal Windows cleaner and optimizer, written in [Blood](https://blood-lang.org/) with its native UI.
+<img src="docs/assets/banner.png" alt="ezcleaner. Cleans the junk. Asks first." width="100%">
 
-**Status: early development.** There is no release. The window is on `feat/ui` and shows sample data; a read-only scan is on `feat/scan`. Nothing can delete anything yet.
+**A minimal cleaner and optimizer for Windows, written natively in Blood.**
 
-<img src="docs/assets/window.png" alt="ezcleaner window with sample data" width="360">
+[![Status](https://img.shields.io/badge/status-early%20development-E8304A?style=flat-square&labelColor=090909)](docs/progress.md) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-E3E1DD?style=flat-square&labelColor=090909)](#build-and-test) [![Blood](https://img.shields.io/badge/blood-0.0.23-E8304A?style=flat-square&labelColor=090909)](https://blood-lang.org/) [![Lean](https://img.shields.io/badge/rules%20modelled%20in-Lean%204-E3E1DD?style=flat-square&labelColor=090909)](#what-lean-proves) [![License: MIT](https://img.shields.io/badge/license-MIT-E8304A?style=flat-square&labelColor=090909)](LICENSE)
 
-*Sample data.*
+[What it does](#what-it-will-do) • [Safety](#how-it-stays-safe) • [Lean](#what-lean-proves) • [Build](#build-and-test) • [How we work](#how-the-repository-works) • [License](#layout-license-and-credits)
+
+<img src="docs/assets/window.png" alt="ezcleaner window with sample data" width="400">
+
+*The real window, with sample data.*
+
+</div>
+
+> **Nothing can delete anything yet.** There is no release. The window is on `feat/ui` and a read-only scan is on `feat/scan`.
+
+<img src="docs/assets/rule.png" alt="" width="100%">
 
 ## What it will do
 
@@ -48,6 +58,8 @@ It checks the model, not the Blood code or Windows. Tests have to cover that gap
 | Proven | In the model, only confirmed and unchanged items are removed, and undo restores the exact old value or refuses. |
 | Tested | The age rule and the final yes or no, in an example written in Blood, not yet in the app. |
 | Assumed | Windows reports files truthfully, and the app passes that on correctly. |
+
+<img src="docs/assets/rule.png" alt="" width="100%">
 
 ## Build and test
 
