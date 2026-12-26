@@ -15,11 +15,11 @@ pub service Disk {
 
 const DRIVE_FIXED: u32 = 3
 // FILE_LIST_DIRECTORY, shared with every kind of access, OPEN_EXISTING,
-// FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+// FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL.
 const LIST_ACCESS: u32 = 1
 const SHARE_ALL: u32 = 7
 const OPEN_EXISTING: u32 = 3
-const OPEN_FLAGS: u32 = 0x0220_0000
+const OPEN_FLAGS: u32 = 0x0230_0000
 
 pub layer Disk.Win: Disk needs { Kernel32 } {
     fn resolve(root: str) -> str fails { Fault } {

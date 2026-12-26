@@ -1,0 +1,49 @@
+/// Scripted Windows for scan evals: one user, one old Temp tree, a fixed clock.
+namespace regressions.scan
+
+pub const LOCAL: str = "C:\\Users\\u\\AppData\\Local"
+const OLD_S: u64 = 1_900_000_000
+const NOW_S: u64 = 2_000_000_000
+
+pub struct Node { pub dir: str, pub name: str, pub shape: core.Shape = .File }
+
+priv layer platform.Disk.Script(nodes: view Vec<Node>): platform.Disk {
+    fn resolve(root: str) -> str fails { platform.Fault } { root.clone() }
+
+    fn list(dir: str) -> Vec<platform.Entry> fails { platform.Fault } {
+        let out: Vec<platform.Entry> = []
+        for n in nodes.view_of() {
+            if n.dir == dir {
+                out.push(platform.Entry {
+                    name: n.name.clone(), shape: n.shape, bytes: 1, created_s: OLD_S, modified_s: OLD_S
+                })
+            }
+        }
+        out
+    }
+}
+
+priv layer platform.Folders.Script: platform.Folders {
+    fn known(f: platform.Folder, _fallback: bool) -> str fails { platform.NoFolder } {
+        match f {
+            .Local => LOCAL.clone(),
+            .Roaming => "C:\\Users\\u\\AppData\\Roaming",
+            .Documents | .Desktop | .Pictures | .Music | .Videos | .Downloads | .OneDrive => "D:\\Mine",
+        }
+    }
+
+    fn profile() -> str fails { platform.NoFolder } { "C:\\Users\\u" }
+}
+
+priv layer std.sys.Clock.Script: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: (NOW_S * 1_000_000_000).to_i64() } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+pub fn temp_total(nodes: Vec<Node>) -> core.Total fails { platform.NoFolder } {
+    provide { platform.Disk.Script(nodes), platform.Folders.Script, std.sys.Clock.Script } {
+        platform.scan(platform.roots()?, [.Temp], { _p => true }).found[0].total.clone()
+    }
+}

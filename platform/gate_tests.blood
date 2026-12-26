@@ -73,7 +73,7 @@ test "gate: foreign functions are declared in one file and handles only list" {
         assert declaring == 1 && opening == 1
         let disk = std.sys.Fs.read_text("platform/disk.blood")?
         for line in ["const LIST_ACCESS: u32 = 1\n", "const OPEN_EXISTING: u32 = 3\n",
-            "const OPEN_FLAGS: u32 = 0x0220_0000\n",
+            "const OPEN_FLAGS: u32 = 0x0230_0000\n",
             "create_file(wide.view_of(), LIST_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, OPEN_FLAGS, 0)"] {
             assert disk.replace("\r\n", "\n").contains(line)
         }

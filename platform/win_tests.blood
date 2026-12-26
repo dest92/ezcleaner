@@ -162,6 +162,37 @@ test "a folder that vanishes or becomes a junction during the scan is not read" 
     }
 }
 
+/// Rewrites `file` right after `parent` has been listed.
+layer Disk.Rewrite(parent: str, file: str): Disk needs { Disk, std.sys.Fs } {
+    fn list(dir: str) -> Vec<Entry> fails { Fault } {
+        let out = Disk.list(dir)?
+        if dir == parent {
+            try { std.sys.write_text(file, "a much longer body than before")? } catch {
+                std.sys.IoError { .. } => { fail Fault.Refused(.Io) }
+            }
+        }
+        out
+    }
+    ..
+}
+
+@target(os: "windows")
+test "a file written during the scan keeps the size it was listed with" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let local = home(t.path())?
+        let temp = "${local}\\Temp"
+        write("${temp}\\a")?
+        let r = core.Total.new()
+        provide { Disk.Win, Disk.Rewrite(temp, "${temp}\\a"), Folders.Fake(local, "", "Z:\\Docs", ""),
+            std.sys.Clock.At(LATER_S) } {
+            r = scan(roots()?, [.Temp], { _p => true }).found[0].total.clone()
+        }
+        assert r.files == 1 && r.bytes == 4
+    }
+}
+
 @target(os: "windows")
 test "the scan runs on a worker thread and reports progress from it" {
     provide { std.sys.Host, std.tasks.PoolTasks, Kernel32 } {

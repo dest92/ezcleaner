@@ -65,9 +65,10 @@ priv fn scan_root(mut walk: Walk, path: str, mut total: core.Total, watch: Progr
         Fault.Missing => return,
         Fault.Refused { why } => return total.skip(why),
     }
+    let names = lower_names(entries)
     for e in entries {
         if walk.stopped { return }
-        if !(visit(mut walk, e, mut total) is .Descend) { continue }
+        if !(visit(mut walk, e, twin(names, e.name), mut total) is .Descend) { continue }
         let child = "${dir}\\${e.name}"
         if !walk.seen.category.grouped() {
             walk_tree(mut walk, child, mut total, watch)
@@ -97,8 +98,11 @@ priv fn walk_tree(mut walk: Walk, start: str, mut total: core.Total, watch: Prog
             Fault.Missing => refuse(mut walk, mut total, .Changed),
             Fault.Refused { why } => refuse(mut walk, mut total, why),
         }
+        let names = lower_names(entries)
         for e in entries {
-            if visit(mut walk, e, mut total) is .Descend { pending.push("${dir}\\${e.name}") }
+            if visit(mut walk, e, twin(names, e.name), mut total) is .Descend {
+                pending.push("${dir}\\${e.name}")
+            }
         }
     }
 }
@@ -108,10 +112,29 @@ priv fn refuse(mut walk: Walk, mut total: core.Total, why: core.Reason) {
     walk.tainted = .Some(why)
 }
 
-/// Accounts for one entry and returns what `core` decided.
-priv fn visit(mut walk: Walk, e: Entry, mut total: core.Total) -> core.Verdict {
+/// Each name of one listing, ignoring case: true when two entries share it.
+priv fn lower_names(entries: [Entry]) -> Map<str, bool> {
+    let names: Map<str, bool> = []
+    for e in entries {
+        let key = std.text.lower(e.name)
+        let again = names.contains(key)
+        names.insert(move key, again)
+    }
+    names
+}
+
+priv fn twin(names: Map<str, bool>, name: str) -> bool {
+    !(names.get_cloned(std.text.lower(name)) == .Some(false))
+}
+
+/// Accounts for one entry and returns what `core` decided. A case twin is never authorized.
+priv fn visit(mut walk: Walk, e: Entry, twin: bool, mut total: core.Total) -> core.Verdict {
     let age = core.age(walk.now_s, e.created_s, e.modified_s)
-    let verdict = core.judge(walk.seen.category, e.name, e.shape, age)
+    let verdict: core.Verdict = if twin {
+        .Skip(.Unsafe)
+    } else {
+        core.judge(walk.seen.category, e.name, e.shape, age)
+    }
     match verdict {
         .Count => {
             total.count(e.bytes)
@@ -119,10 +142,8 @@ priv fn visit(mut walk: Walk, e: Entry, mut total: core.Total) -> core.Verdict {
             walk.seen.bytes = core.plus(walk.seen.bytes, e.bytes)
         }
         .Link => total.links = core.plus(total.links, 1),
-        .Skip { why } => {
-            total.skip(why)
-            if why is .Recent || why is .Clock { walk.tainted = .Some(why) }
-        }
+        // Anything not checked may hide recent work, so it taints its group too.
+        .Skip { why } => refuse(mut walk, mut total, why),
         .Descend => if age is .Recent {
             walk.tainted = .Some(.Recent)
         } else if age is .Invalid {
