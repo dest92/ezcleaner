@@ -106,3 +106,39 @@ test "gateway restricts tools/ to removing .worktrees/_candidate only" {
     assert gw_errs("tools/integrate.blood", "fn wipe(p: str) { std.sys.Fs.remove_tree(p)? }").len() == 1
     assert gw_errs("tools/gates.blood", "fn wipe(p: str) { std.sys.Fs.remove(p)? }").len() == 1
 }
+
+test "B1 std allowlist applies to *_tests.blood, regressions, and crash (no std.os or std.net)" {
+    let t_os = "namespace platform\ntest \"os bypass\" { provide { std.sys.Host } { provide { std.os.Libc } { std.os.unlink(\"C:\\\\Windows\\\\win.ini\")? } } }"
+    assert has_msg(gw_errs("platform/evil_tests.blood", t_os), "std.os.Libc")
+    assert has_msg(gw_errs("platform/evil_tests.blood", "test \"n\" { let fd = std.os.tcp_connect(0, 0, .None)? }"), "std.os.tcp_connect")
+    assert has_msg(gw_errs("crash/evil.blood", "pub fn bad(path: str) needs { std.os.Libc } fails { std.os.Errno } { std.os.unlink(path)? }"), "std.os.Libc")
+    assert has_msg(gw_errs("regressions/bad_tests.blood", "fn f() fails { std.os.Errno } {}"), "std.os.Errno")
+    assert gw_errs("platform/win_tests.blood", "fn f() { let t = std.r#test.TempDir.with_prefix(\"ezc\")? }").is_empty()
+    assert gw_errs("regressions/t0031_ok_tests.blood", "fn f() { let t = std.r#test.TempDir.with_prefix(\"ezc\")? }").is_empty()
+    assert gw_errs("crash/crash.blood", "fn f(s: str) { let _ = std.num.parse_u64(s)? }").is_empty()
+}
+
+test "B2 Service.method wrapper table restricts callers to exact owning files" {
+    assert has_msg(gw_errs("platform/evil.blood", "pub fn raw_open(p: [u16]) -> i64 needs { Kernel32 } { Kernel32.create_file(p, 0x0001_0000, 0, 0, 3, 0, 0) }"), "Kernel32.create_file")
+    assert has_msg(gw_errs("platform/evil.blood", "pub fn raw_del(h: i64) -> i32 needs { DeleteApi } { DeleteApi.dispose(h, 4, [1u8], 1) }"), "DeleteApi.dispose")
+    assert has_msg(gw_errs("platform/evil_tests.blood", "test \"x\" { JournalApi.open(p, 0, 0, 0, 3, 0, 0) }"), "JournalApi.open")
+    assert gw_errs("platform/handles.blood", "fn f(p: [u16]) -> i64 { Kernel32.create_file(p, 0, 0, 0, 3, 0, 0) }").is_empty()
+    assert gw_errs("platform/delete.blood", "fn f(h: i64) -> i32 { DeleteApi.dispose(h, 4, [1u8], 1) }").is_empty()
+    assert gw_errs("platform/hold.blood", "fn f(h: i64) -> i64 { DeleteApi.hold_at(h, p, 1, 0) }").is_empty()
+    assert gw_errs("platform/store.blood", "fn f(h: i64) { JournalApi.write(h, b, 1, mut d, mut t) }").is_empty()
+    assert gw_errs("platform/store_tests.blood", "fn f() { JournalApi.open(p, 0, 0, 0, 3, 0, 0) }").is_empty()
+}
+
+test "B3 ez_wait_for_frame is owned by app/main.blood only" {
+    assert gw_errs("app/main.blood", "priv extern service Native { fn wait_for_frame(ns: u64) = \"ez_wait_for_frame\" }").is_empty()
+    assert has_msg(gw_errs("app/other.blood", "priv extern service Native { fn wait_for_frame(ns: u64) = \"ez_wait_for_frame\" }"), "ez_wait_for_frame")
+}
+
+test "B4 literal path checks only the start of the argument, not nested call literals" {
+    let nested = r#"fn put(path: str) { std.sys.Fs.make_dir_all(path[0..path.rfind("\\") ?? 0].clone())? }"#
+    assert gw_errs("regressions/run_fakes_tests.blood", nested).is_empty()
+    assert gw_notes("regressions/run_fakes_tests.blood", nested).len() == 1
+    assert gw_errs("regressions/run_fakes_tests.blood", r#"fn put() { std.sys.Fs.make_dir_all(join("a", "\\"))? }"#).is_empty()
+    assert gw_errs("platform/evil_tests.blood", "test \"c\" { std.sys.Fs.remove(\"C:\\\\Windows\\\\\" + s)? }").len() == 1
+    assert gw_errs("platform/evil_tests.blood", r#"test "i" { std.sys.Fs.remove("C:\\Windows\\${s}")? }"#).len() == 1
+}

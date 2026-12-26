@@ -18,8 +18,8 @@ fn symbol_allowed_files(sym: str) -> Vec<str> {
         "RegGetValueW" | "RegOpenKeyExW" | "RegEnumKeyExW" | "RegEnumValueW" |
         "RegCloseKey" => ["platform/win.blood"],
         "ez_mask" | "ez_font" | "ez_render_in_software" | "ez_wait_for_input" |
-        "ez_wait_plain" | "ez_release" | "ez_repeat_pointer" | "ez_dress_window" |
-        "ez_animations_enabled" => ["app/main.blood"],
+        "ez_wait_for_frame" | "ez_wait_plain" | "ez_release" | "ez_repeat_pointer" |
+        "ez_dress_window" | "ez_animations_enabled" => ["app/main.blood"],
         _ => [],
     }
 }
@@ -32,24 +32,92 @@ fn symbol_allowed_in_pkg(pkg: str, sym: str) -> bool {
     false
 }
 
-/// Exact `std.*` namespace/service allowlist for product packages (core, platform, app).
-/// `std.os` and `std.net` are refused completely.
-fn is_allowed_std_ref(pkg: str, ns: str, item: str) -> bool {
-    if item.is_empty() { return ns == "Malformed" }
-    match ns {
-        "sys" => pkg == "platform" && in_list(item, ["Clock", "Fs", "IoError", "Random", "utf8_to_utf16_nul"]),
-        "sync" => pkg == "platform" && in_list(item, ["Atomic", "Channel", "ChannelClosed", "Mutex", "Shared"]),
-        "text" => in_list(item, ["ascii_lower_str", "char_count", "from_scalar", "from_utf8_lossy", "lower", "push_char", "upper"]),
-        "utf16" => in_list(item, ["utf16_to_utf8_lossy", "utf16_to_utf8_strict", "utf8_to_utf16"]),
-        "compress" => item == "deflate",
-        "hash" => item == "xxh64",
-        "mem" => item == "replace" || item == "take",
-        "num" => item == "max",
-        "f32" => item == "round",
-        "u64" => item == "MAX",
-        "Vec" => item == "filled",
-        _ => false,
+/// Exact files allowed to call wrapped native-service methods (`Service.method`).
+fn wrapper_allowed_files(svc: str, meth: str) -> Vec<str> {
+    if svc == "DeleteApi" {
+        return match meth {
+            "dispose" => ["platform/delete.blood"],
+            "hold_at" => ["platform/hold.blood"],
+            _ => [],
+        }
     }
+    if svc == "Kernel32" && meth == "create_file" {
+        return ["platform/handles.blood", "platform/machine_win.blood", "regressions/run_fakes_tests.blood"]
+    }
+    if svc == "JournalApi" {
+        return match meth {
+            "make_dir" => ["platform/store.blood", "platform/delete.blood"],
+            "open" => ["platform/store.blood", "platform/store_tests.blood"],
+            "read" | "write" | "flush" | "owner" | "same_sid" | "free" => ["platform/store.blood"],
+            _ => [],
+        }
+    }
+    []
+}
+
+/// Exact `std.*` allowlist by row: "prod", "test", "regressions", "crash".
+/// `std.os` and `std.net` are in no row.
+fn is_allowed_std_ref(row: str, pkg: str, ns: str, item: str) -> bool {
+    if row == "prod" {
+        if item.is_empty() { return ns == "Malformed" }
+        return match ns {
+            "sys" => pkg == "platform" && in_list(item, ["Clock", "Fs", "IoError", "Random", "utf8_to_utf16_nul"]),
+            "sync" => pkg == "platform" && in_list(item, ["Atomic", "Channel", "ChannelClosed", "Mutex", "Shared"]),
+            "text" => in_list(item, ["ascii_lower_str", "char_count", "from_scalar", "from_utf8_lossy", "lower", "push_char", "upper"]),
+            "utf16" => in_list(item, ["utf16_to_utf8_lossy", "utf16_to_utf8_strict", "utf8_to_utf16"]),
+            "compress" => item == "deflate",
+            "hash" => item == "xxh64",
+            "mem" => item == "replace" || item == "take",
+            "num" => item == "max",
+            "f32" => item == "round",
+            "u64" => item == "MAX",
+            "Vec" => item == "filled",
+            _ => false,
+        }
+    }
+    if row == "test" {
+        if item.is_empty() { return ns == "Malformed" || ns == "NotFound" || ns == "Tape" }
+        return match ns {
+            "sys" => in_list(item, ["Clock", "Command", "Env", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Output", "Process", "Stdio", "argv_command", "run_batch", "utf8_to_utf16_nul", "write_text"]),
+            "sync" => in_list(item, ["Atomic", "Channel", "ChannelClosed"]),
+            "tasks" => in_list(item, ["PoolTasks", "Task", "Tasks"]),
+            "test" => item == "Asserts" || item == "TempDir",
+            "time" => in_list(item, ["Duration", "Timestamp", "millis"]),
+            "text" => in_list(item, ["Builder", "char_count", "join", "parse_u64", "split_once"]),
+            "path" => item == "join" || item == "parent_view",
+            "utf16" => item == "utf8_to_utf16",
+            "perf" => item == "heap_allocs",
+            "mem" => item == "size_of",
+            "hash" => item == "xxh64",
+            "f32" => item == "abs",
+            "u64" => item == "MAX",
+            _ => false,
+        }
+    }
+    if row == "regressions" {
+        if item.is_empty() { return ns == "NotFound" }
+        return match ns {
+            "sys" => in_list(item, ["Clock", "Command", "Exit", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Process", "Random", "command", "utf8_to_utf16_nul", "write_text"]),
+            "sync" => in_list(item, ["Atomic", "Mutex", "Shared"]),
+            "tasks" => item == "PoolTasks" || item == "Task",
+            "test" => item == "TempDir",
+            "time" => item == "Duration" || item == "Timestamp",
+            "mem" => item == "take",
+            "u64" => item == "MAX",
+            "utf16" => item == "utf8_to_utf16",
+            _ => false,
+        }
+    }
+    if row == "crash" {
+        if item.is_empty() { return ns == "Malformed" || ns == "Overflow" }
+        return match ns {
+            "sys" => in_list(item, ["Fs", "Host", "IoError", "Process", "write_text"]),
+            "sync" => item == "Mutex" || item == "Shared",
+            "num" => item == "parse_u64",
+            _ => false,
+        }
+    }
+    false
 }
 
 /// Exact `windows: Link` entries allowed per package manifest.
