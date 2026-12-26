@@ -1,0 +1,13 @@
+/// t0020: the identity chain of a directory must end at the volume root, or a personal
+/// folder that is the whole drive goes unnoticed. Reads only the Windows folder.
+namespace regressions.t0020
+
+@target(os: "windows")
+test "t0020 lineage includes the volume root" {
+    provide { platform.Kernel32, platform.Advapi32, platform.Machine.Win } {
+        let chain = platform.Machine.lineage("C:\\Windows")?
+        let root = platform.Machine.lineage("C:\\")?
+        assert chain.len() == 2 && root.len() == 1
+        assert chain[1] == root[0]
+    }
+}

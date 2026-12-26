@@ -1,0 +1,19 @@
+/// Real NTFS, only inside a TempDir the test created.
+namespace platform
+
+@target(os: "windows")
+test "a pending path that exists and cannot be followed could be anywhere" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let held = t.join("held")?
+        write(held)?
+        assert real_target(t.join("gone")?) is .None
+        assert real_target(held) is .Some(Target.Literal { .. })
+        // S-1-1-0 is Everyone; S denies opening even for attributes. Restored right after.
+        sh("icacls \"${held}\" /deny *S-1-1-0:(S)")?
+        let denied = real_target(held)
+        sh("icacls \"${held}\" /remove:d *S-1-1-0")?
+        assert denied is .Some(Target.Doubtful { .. })
+    }
+}

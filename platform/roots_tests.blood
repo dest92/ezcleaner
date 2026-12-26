@@ -1,0 +1,52 @@
+namespace platform
+
+priv const TEMP: str = "C:\\Users\\u\\AppData\\Local\\Temp"
+
+priv fn temp_root(documents: str, onedrive: str) -> Option<str> fails { NoFolder } {
+    provide { Folders.Fake(L, "", documents, onedrive) } {
+        let r = roots()?
+        match r.path(core.Root { base: .Local, parts: ["Temp"] }) {
+            .Some(p) => if r.personal_path(p) { .None } else { .Some(p.clone()) },
+            .None => .None,
+        }
+    }
+}
+
+test "the root is the verified known folder plus literal parts" {
+    assert temp_root("C:\\Users\\u\\Documents", "")? == .Some(TEMP.clone())
+}
+
+priv fn resolved(local: str, redirect: str) -> (bool, bool) fails { NoFolder } {
+    provide { Folders.Fake(local, redirect, "D:\\Docs", "") } {
+        let r = roots()?
+        (r.path(core.Root { base: .Local, parts: ["x"] }).is_some(),
+            r.path(core.Root { base: .Roaming, parts: ["x"] }).is_some())
+    }
+}
+
+test "a redirected AppData folder loses only its own root" {
+    assert resolved(L, "D:\\Elsewhere")? == (false, true)
+}
+
+test "a UNC or relative AppData gives no root" {
+    for bad in ["\\\\server\\share\\AppData\\Local", "AppData\\Local", "C:\\x\\..\\AppData\\Local"] {
+        assert resolved(bad, "")?.0 == false
+    }
+}
+
+test "a personal or sync tree overlapping a root excludes it, in either direction" {
+    assert temp_root("${TEMP}\\Documents", "")? == .None
+    assert temp_root("c:\\users\\U\\appdata\\local\\temp", "")? == .None
+    assert temp_root("D:\\Docs", "C:\\Users\\u\\AppData")? == .None
+    assert temp_root("C:\\", "")? == .None
+    assert temp_root("${TEMP}x", "")? == .Some(TEMP.clone())
+}
+
+test "only OneDrive may be absent" {
+    assert (try temp_root("", "")).is_err()
+}
+
+test "overlap compares whole components" {
+    assert overlaps("C:\\a\\b", "C:\\A") && overlaps("C:\\a", "C:\\a\\b\\c")
+    assert !overlaps("C:\\ab", "C:\\a") && !overlaps("C:\\a", "D:\\a")
+}

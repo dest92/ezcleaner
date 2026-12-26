@@ -1,0 +1,21 @@
+/// Which volumes may be scanned.
+namespace platform
+
+priv const DRIVE_FIXED: u32 = 3
+
+/// Apart from `Disk` so that a test can answer for a volume it cannot create.
+pub service Volumes {
+    /// True when `drive` (`C:`) is a fixed disk and the volume of `dir` is NTFS.
+    fn fixed_ntfs(dir: i64, drive: str) -> bool;
+}
+
+/// Asks Windows.
+pub layer Volumes.Win: Volumes needs { Kernel32 } {
+    fn fixed_ntfs(dir: i64, drive: str) -> bool {
+        let root = std.sys.utf8_to_utf16_nul("${drive}\\")
+        if Kernel32.drive_type(root.view_of()) != DRIVE_FIXED { return false }
+        let fs: Vec<u16> = Vec.filled<u16>(16, 0)
+        if Kernel32.volume(dir, 0, 0, 0, 0, 0, mut fs, 16) == 0 { return false }
+        fs[0] == 'N' && fs[1] == 'T' && fs[2] == 'F' && fs[3] == 'S' && fs[4] == 0
+    }
+}

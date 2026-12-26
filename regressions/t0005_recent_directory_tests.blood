@@ -1,0 +1,17 @@
+/// t0005: recency in a Temp group counts directories too, the first-level one included.
+namespace regressions.t0005
+
+test "t0005 a recent directory keeps its whole Temp group" {
+    let temp: str = "${regressions.scan.LOCAL}\\Temp"
+    let recent = regressions.scan.NOW_S - 60
+    let t = regressions.scan.temp_total([
+        regressions.scan.Node { dir: temp.clone(), name: "fresh", shape: .Dir, at: recent },
+        regressions.scan.Node { dir: "${temp}\\fresh", name: "old" },
+        regressions.scan.Node { dir: temp.clone(), name: "deep", shape: .Dir },
+        regressions.scan.Node { dir: "${temp}\\deep", name: "old" },
+        regressions.scan.Node { dir: "${temp}\\deep", name: "new", shape: .Dir, at: recent },
+        regressions.scan.Node { dir: temp.clone(), name: "idle", shape: .Dir },
+        regressions.scan.Node { dir: "${temp}\\idle", name: "old" },
+    ])?
+    assert t.files == 1 && t.skipped(.Recent) == 2
+}

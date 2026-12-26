@@ -7,7 +7,7 @@ Work moves by evidence: a failing test first, a review bound to an exact commit,
 1. **Issue.** The Orchestrator assigns a feature from [features.json](features.json) with owned files. Two active tasks never own the same file.
 2. **Worktree.** `git worktree add .worktrees/<slug> -b <type>/<slug> main`. Worktrees live inside this repository folder and are ignored by Git.
 3. **Spec.** Write `docs/specs/fNNN-slug.md` from the [template](specs/TEMPLATE.md). QA approves it before code.
-4. **Red.** Commit one failing test per acceptance criterion. A bug starts as `regressions/<id>_<slug>_tests.blood`.
+4. **Red.** Commit one failing test per acceptance criterion. A bug starts as `regressions/<id>_<slug>_tests.blood`. A finding about guidance, with no production code to run, is closed by a compiled example or a named gate.
 5. **Green.** Smallest complete change. Run `just check-all`.
 6. **Hand off.** Report the full output of `git rev-parse HEAD`, the commands you ran and their results.
 7. **Review.** Someone else reviews that commit and adds `docs/qa/review-NNNN-slug.md` with these two lines:

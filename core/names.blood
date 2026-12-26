@@ -1,0 +1,45 @@
+/// Name grammars. Exact bytes: never trimmed, repaired or case folded.
+namespace core
+
+/// True when `name` is one ordinary Windows path component. Rejects empty, `.`, `..`,
+/// separators, streams, wildcards, control characters, trailing dots or spaces and devices.
+pub fn name_ok(name: str) -> bool {
+    let n = name.len()
+    if n == 0 { return false }
+    let last = name.byte(n - 1)
+    if last == '.' || last == ' ' { return false }
+    for i in 0..n {
+        let c = name.byte(i)
+        if c < ' ' || c == 0x7F || c == '\\' || c == '/' || c == ':' || c == '*' { return false }
+        if c == '?' || c == '"' || c == '<' || c == '>' || c == '|' { return false }
+    }
+    !device_name(name)
+}
+
+/// `CON`, `PRN`, `AUX`, `NUL`, `CONIN$$`, `CONOUT$$`, `COM0`-`COM9` and `LPT0`-`LPT9`, with or without an extension.
+priv fn device_name(name: str) -> bool {
+    let end = loop (i: u64 = 0) {
+        if i >= name.len() || name.byte(i) == '.' { break i }
+        continue(i + 1)
+    }
+    let stem = std.text.ascii_lower_str(name[0..end].trim())
+    if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" { return true }
+    if stem == "conin$$" || stem == "conout$$" { return true }
+    if stem.len() != 4 { return false }
+    let digit = stem.byte(3)
+    (stem.starts_with("com") || stem.starts_with("lpt")) && digit >= '0' && digit <= '9'
+}
+
+/// `^thumbcache_[a-z0-9_]+\.db$`
+priv fn thumbnail_name(name: str) -> bool {
+    let head: u64 = 11
+    let tail: u64 = 3
+    if name.len() <= head + tail { return false }
+    if !name.starts_with("thumbcache_") || !name.ends_with(".db") { return false }
+    for i in head..name.len() - tail {
+        let c = name.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+        if !ok { return false }
+    }
+    true
+}

@@ -1,0 +1,113 @@
+/// Opening handles that can only read, and asking them what they are.
+namespace platform
+
+priv const SHARE_ALL: u32 = 7
+priv const OPEN_EXISTING: u32 = 3
+// FILE_LIST_DIRECTORY, then FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+// | FILE_FLAG_OPEN_NO_RECALL.
+priv const LIST_ACCESS: u32 = 1
+priv const OPEN_FLAGS: u32 = 0x0230_0000
+// Device, offline, recall on open, pinned, unpinned and recall on data access.
+priv const ODD_BITS: u32 = 0x40 | 0x1000 | 0x4_0000 | 0x8_0000 | 0x10_0000 | 0x40_0000
+
+priv fn close_handle(h: i64) needs { Kernel32 } { let _ = Kernel32.close(h) }
+
+priv fn fault(code: u32) -> Fault {
+    if code == 2 || code == 3 { return .Missing }
+    .Refused(if code == 5 { .Denied } else if code == 32 { .Busy } else { .Io })
+}
+
+/// The only open by path in the walk: a volume root, which has nothing above it.
+priv fn open_volume(drive: str) -> i64 needs { Kernel32 } fails { Fault } {
+    let wide = std.sys.utf8_to_utf16_nul("\\\\?\\${drive}\\")
+    let h = Kernel32.create_file(wide.view_of(), LIST_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, OPEN_FLAGS, 0)
+    if h == -1 { fail fault(Kernel32.last_error()) }
+    h
+}
+
+/// Opens one component of `parent`, a link as itself.
+priv fn open_at(parent: i64, name: str, file: bool) -> i64 needs { Kernel32 } fails { Fault } {
+    let wide: Vec<u16> = std.utf16.utf8_to_utf16(name)
+    let h = Kernel32.open_at(parent, wide.view_of(), wide.len(), if file { 1 } else { 0 })
+    if h < 0 { fail fault((0 - h).to_u32()) }
+    h
+}
+
+/// `FileAttributeTagInfo`: all four attribute bytes.
+priv fn attributes(h: i64) -> u32 needs { Kernel32 } fails { Fault } {
+    let data: Vec<u64> = Vec.filled<u64>(1, 0)
+    if Kernel32.info(h, 9, mut data, 8) == 0 { fail fault(Kernel32.last_error()) }
+    le(data.view_of(), 0, 4).to_u32()
+}
+
+/// A directory that is no link and no placeholder.
+priv fn bare_directory_attributes(attrs: u32) -> bool {
+    attrs & 0x10 != 0 && attrs & (0x400 | ODD_BITS) == 0
+}
+
+/// Where the handle really is, without the `\\?\` prefix.
+priv fn real_path(h: i64) -> str needs { Kernel32 } fails { Fault } {
+    let buf: Vec<u16> = Vec.filled<u16>(32_768, 0)
+    let n = Kernel32.final_path(h, mut buf, 32_768, 0).to_u64()
+    if n >= buf.len() { fail Fault.Refused(.Io) }
+    drive_form(buf.view_of()[0..n])?
+}
+
+/// `\\?\X:\...` without its prefix. A network or volume path is not one we can compare.
+pub fn drive_form(units: [u16]) -> str fails { Fault } {
+    if units.len() < 7 { fail Fault.Refused(.Unsafe) }
+    let text = try { std.utf16.utf16_to_utf8_strict(units)? } catch {
+        std.Malformed { .. } => { fail Fault.Refused(.Unsafe) }
+    }
+    if !text.starts_with("\\\\?\\") || text.byte(5) != ':' || text.byte(6) != '\\' {
+        fail Fault.Refused(.Unsafe)
+    }
+    let letter = text.byte(4)
+    if !((letter >= 'A' && letter <= 'Z') || (letter >= 'a' && letter <= 'z')) {
+        fail Fault.Refused(.Unsafe)
+    }
+    text[4..].clone()
+}
+
+/// `FileStreamInfo` lists exactly one stream, `::$DATA`.
+priv fn only_data(h: i64) -> bool needs { Kernel32 } fails { Fault } {
+    let data: Vec<u64> = Vec.filled<u64>(8_192, 0)
+    if Kernel32.info(h, 7, mut data, 65_536) == 0 { fail fault(Kernel32.last_error()) }
+    // No next record, and a name of 7 UTF-16 units at byte 24.
+    if le(data.view_of(), 0, 4) != 0 || le(data.view_of(), 4, 4) != 14 { return false }
+    let name: Vec<u16> = [le(data.view_of(), 24 + 2 * i, 2).to_u16() for i in 0..7u64]
+    std.utf16.utf16_to_utf8_lossy(name.view_of()) == "::$$DATA"
+}
+
+/// A directory with no stream answers `ERROR_HANDLE_EOF` (38).
+priv fn no_streams(h: i64) -> bool needs { Kernel32 } fails { Fault } {
+    let data: Vec<u64> = Vec.filled<u64>(8_192, 0)
+    if Kernel32.info(h, 7, mut data, 65_536) != 0 { return false }
+    let code = Kernel32.last_error()
+    if code != 38 { fail fault(code) }
+    true
+}
+
+priv fn read_entries(h: i64) -> Vec<Entry> needs { Kernel32 } fails { Fault } {
+    let buf: Vec<u64> = Vec.filled<u64>(8_192, 0)
+    let out: Vec<Entry> = []
+    // FileIdExtdDirectoryRestartInfo, then FileIdExtdDirectoryInfo.
+    loop (class: u32 = 20) {
+        if Kernel32.info(h, class, mut buf, 65_536) == 0 {
+            let code = Kernel32.last_error()
+            // ERROR_NO_MORE_FILES
+            if code == 18 { break }
+            fail fault(code)
+        }
+        if !parse_entries(buf.view_of(), mut out) { fail Fault.Refused(.Io) }
+        continue(19)
+    }
+    out
+}
+
+/// FileIdInfo: the volume serial number and a 128-bit file ID.
+priv fn identity(h: i64) -> FileId needs { Kernel32 } fails { Fault } {
+    let data: Vec<u64> = Vec.filled<u64>(3, 0)
+    if Kernel32.info(h, 18, mut data, 24) == 0 { fail fault(Kernel32.last_error()) }
+    FileId { volume: data[0], low: data[1], high: data[2] }
+}

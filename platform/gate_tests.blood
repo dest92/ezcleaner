@@ -1,0 +1,120 @@
+/// Gate: the scan build can only look. It reads the sources of `core` and `platform` and
+/// fails on anything able to delete, move, write, truncate or change attributes. It is a
+/// tripwire against accidents, not a proof: it matches text and import names, so code can
+/// evade it on purpose. The cleanup feature has to change this file, under review.
+namespace platform
+
+/// Every C function that may be imported. All of them only read.
+priv fn allowed() -> Vec<str> {
+    ["CreateFileW", "CloseHandle", "GetFileInformationByHandleEx", "GetFinalPathNameByHandleW",
+        "GetVolumeInformationByHandleW", "GetDriveTypeW", "GetLastError", "GetCurrentProcess",
+        "OpenProcessToken", "GetUserProfileDirectoryW", "SHGetKnownFolderPath", "CoTaskMemFree",
+        "lstrcpynW", "CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW",
+        "RegGetValueW", "RegOpenKeyExW", "RegEnumKeyExW",
+        "RegEnumValueW", "RegCloseKey", "ez_open_at", "GetTickCount64", "GetTokenInformation"]
+}
+
+priv const BANNED: [str; 16] = ["Fs.write", "sys.write", "remove", "unlink", "rename",
+    "truncate", "Fs.open", "set_perm", "set_attr", "set_len", "make_dir", "symlink(",
+    "std.sys.Process", "std.os.", "DirFd", "std.ffi"]
+
+priv fn sources(pkg: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(pkg)? {
+        if !e.name.ends_with(".blood") || e.name.ends_with("_tests.blood") { continue }
+        if e.name == "package.blood" { continue }
+        out.push(std.sys.Fs.read_text("${pkg}/${e.name}")?)
+    }
+    out
+}
+
+/// The quoted names between `symbols: [` and the next `]`.
+priv fn symbols(manifest: str) -> Vec<str> fails { std.NotFound } {
+    let from = manifest.find("symbols: [")? + 10
+    let to = manifest.find_from("]", from)?
+    let out: Vec<str> = []
+    let body: str = manifest[from..to].clone()
+    for piece in body.split("\"") {
+        let name: str = piece.trim().clone()
+        if !name.is_empty() && name != "," { out.push(move name) }
+    }
+    out
+}
+
+test "gate: the imports are exactly the read-only allowlist" {
+    provide { std.sys.Host } {
+        let found = symbols(std.sys.Fs.read_text("platform/package.blood")?)?
+        let ok = allowed()
+        assert found.len() == ok.len()
+        for name in found { assert ok.contains(name) }
+    }
+}
+
+test "gate: no source can delete or change a file" {
+    provide { std.sys.Host } {
+        let checked: u64 = 0
+        for pkg in ["core", "platform"] {
+            for text in sources(pkg)? {
+                checked += 1
+                for bad in BANNED { assert !text.contains(bad) }
+            }
+        }
+        assert checked >= 8
+    }
+}
+
+test "gate: foreign functions are declared in one file and handles only list" {
+    provide { std.sys.Host } {
+        let declaring: u64 = 0
+        let opening: u64 = 0
+        let relative: u64 = 0
+        let files: u64 = 0
+        for pkg in ["core", "platform"] {
+            for text in sources(pkg)? {
+                files += 1
+                if text.contains("extern service") { declaring += 1 }
+                // Every call, not every file: each one is pinned to its flags below.
+                for _piece in text.split("Kernel32.create_file(") { opening += 1 }
+                for _piece in text.split("Kernel32.open_at(") { relative += 1 }
+            }
+        }
+        // A split gives one piece more than there are calls, for each of the sources.
+        assert declaring == 1 && opening == files + 2 && relative == files + 1
+        let handles = std.sys.Fs.read_text("platform/handles.blood")?.replace("\r\n", "\n")
+        for line in ["const LIST_ACCESS: u32 = 1\n", "const OPEN_EXISTING: u32 = 3\n",
+            "const OPEN_FLAGS: u32 = 0x0230_0000\n",
+            "create_file(wide.view_of(), LIST_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, OPEN_FLAGS, 0)"] {
+            assert handles.contains(line)
+        }
+        let sync = std.sys.Fs.read_text("platform/syncroots.blood")?.replace("\r\n", "\n")
+        assert sync.contains("const KEY_ACCESS: u32 = 0x2_0119\n")
+        assert sync.contains("open_key(LOCAL_MACHINE, wide.view_of(), 0, KEY_ACCESS, mut key)")
+        let ids = std.sys.Fs.read_text("platform/machine_win.blood")?.replace("\r\n", "\n")
+        for line in ["const ID_ACCESS: u32 = 0x80\n", "const ID_FLAGS: u32 = 0x0210_0000\n",
+            "create_file(wide.view_of(), ID_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, ID_FLAGS, 0)"] {
+            assert ids.contains(line)
+        }
+    }
+}
+
+test "gate: the one C file opens and only reads" {
+    provide { std.sys.Host } {
+        assert std.sys.Fs.list("platform/native")?.len() == 1
+        assert std.sys.Fs.read_text("platform/package.blood")?.contains("c_sources: [\"native/open.c\"]")
+        let c = std.sys.Fs.read_text("platform/native/open.c")?.replace("\r\n", "\n")
+        for line in ["ACCESS_MASK access = FILE_READ_ATTRIBUTES | SYNCHRONIZE;\n",
+            "access |= FILE_LIST_DIRECTORY;\n", "FILE_SHARE_DELETE, FILE_OPEN, options, NULL, 0);\n"] {
+            assert c.contains(line)
+        }
+        // One call that opens, and nothing that could create, write or remove.
+        let calls: u64 = 0
+        for _piece in c.split("NtCreateFile(") { calls += 1 }
+        assert calls == 2
+        for bad in ["GENERIC_", "MAXIMUM_ALLOWED", "FILE_WRITE", "FILE_APPEND", "WRITE_", "| DELETE",
+            "= DELETE", "FILE_CREATE", "FILE_OVERWRITE", "FILE_SUPERSEDE", "FILE_OPEN_IF",
+            "FILE_DELETE", "NtSet", "NtDelete", "NtWrite", "DeleteFile", "MoveFile", "SetFile",
+            "RemoveDirectory", "LoadLibrary", "GetProcAddress"] {
+            assert !c.contains(bad)
+        }
+    }
+}
