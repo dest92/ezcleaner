@@ -1,3 +1,91 @@
 namespace core
 
 test "product name is stable" { assert product() == "ezcleaner" }
+
+test "age uses the newest of three times and the week boundary" {
+    let now: u64 = 2_000_000
+    assert age(now, now - 604_799, 1, 1) is .Recent
+    assert age(now, now - 604_800, 1, 1) is .Week
+    assert age(now, now - 604_801, 1, 1) is .Week
+    assert age(now, 1, now - 10, 1) is .Recent
+    assert age(now, 1, 1, now - 10) is .Recent
+    assert age(now, now - 10, 1, 1) is .Recent
+}
+
+test "missing and future times are invalid" {
+    for bad in [0u64, 101] {
+        assert age(100, bad, 50, 50) is .Invalid
+        assert age(100, 50, bad, 50) is .Invalid
+        assert age(100, 50, 50, bad) is .Invalid
+    }
+    assert age(100, 100, 100, 100) is .Recent
+}
+
+test "eligibility by kind and age" {
+    assert eligible(.Temp, .Week) && !eligible(.Temp, .Recent)
+    assert eligible(.Cache, .Recent) && eligible(.Cache, .Week)
+    assert !eligible(.Temp, .Invalid) && !eligible(.Cache, .Invalid)
+    assert !eligible(.Temp, .Unused) && !eligible(.Cache, .Unused)
+    assert eligible(.Managed, .Unused) && !eligible(.Managed, .Week)
+    assert !eligible(.AdminTemp, .Recent) && eligible(.AdminFile, .Recent)
+}
+
+test "names: only one ordinary component" {
+    assert name_ok("a.txt") && name_ok("com") && name_ok("console.log") && name_ok("año ü")
+    for bad in ["", ".", "..", "a.", "a ", "a/b", "a\\b", "x:y", "a*", "a?", "a|b", "a\u{1}"] {
+        assert !name_ok(bad)
+    }
+    for dev in ["NUL", "nul.txt", "CON", "aux.tar.gz", "COM1", "lpt9.log", "nul .txt"] {
+        assert !name_ok(dev)
+    }
+}
+
+test "thumbnail grammar is exact" {
+    assert thumbnail_name("thumbcache_96.db") && thumbnail_name("thumbcache_idx.db")
+    for bad in ["thumbcache_.db", "Thumbcache_96.db", "thumbcache_96.DB", "thumbcache_96.db.bak",
+        "iconcache_96.db", "thumbcache_a-b.db", "xthumbcache_96.db"] {
+        assert !thumbnail_name(bad)
+    }
+}
+
+test "judge: links, odd entries and non-members never count" {
+    assert judge(.Temp, "a", .Link, .Week) is .Link
+    assert judge(.Temp, "a", .Odd, .Week) == .Skip(.Unsafe)
+    assert judge(.Temp, "a.", .File, .Week) == .Skip(.Unsafe)
+    assert judge(.Temp, "a", .ReadOnly, .Week) == .Skip(.Denied)
+    assert judge(.Thumbnails, "other.db", .ReadOnly, .Week) is .Ignore
+    assert judge(.Temp, "a", .File, .Recent) == .Skip(.Recent)
+    assert judge(.Temp, "a", .File, .Invalid) == .Skip(.Clock)
+    assert judge(.Shader, "a", .File, .Recent) is .Count
+    assert judge(.Thumbnails, "other.db", .File, .Week) is .Ignore
+    assert judge(.Thumbnails, "sub", .Dir, .Week) is .Ignore
+    assert judge(.Temp, "sub", .Dir, .Recent) is .Descend
+}
+
+test "only the developer cache is unchecked and only Temp needs a week" {
+    let on: u64 = 0
+    for c in CATEGORIES { if c.on_by_default() { on += 1 } }
+    assert on == 5 && !Category.Nuget.on_by_default()
+    for c in CATEGORIES { assert (c.kind() is .Temp) == (c is .Temp) }
+}
+
+test "owners, the slow cache and the estimate" {
+    for c in CATEGORIES {
+        assert c.slower_first_launch() == (c is .Shader)
+        assert c.estimate() == (c is .Temp)
+        for root in c.roots() {
+            let owned = c is .Browser || c is .App || c is .Nuget
+            assert root.owners.is_empty() == !owned
+        }
+    }
+}
+
+test "totals saturate and disqualify" {
+    let t = Total {}
+    t.count(std.u64.MAX)
+    t.count(5)
+    t.count_dir()
+    assert t.bytes == std.u64.MAX && t.files == 2 && t.dirs == 1
+    t.disqualify(.Recent)
+    assert t.files == 0 && t.dirs == 0 && t.bytes == 0 && t.skipped(.Recent) == 3
+}

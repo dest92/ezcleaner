@@ -1,0 +1,99 @@
+/// Scripted Windows for scan evals: one user, one old Temp tree, a fixed clock.
+namespace regressions.scan
+
+pub const LOCAL: str = "C:\\Users\\u\\AppData\\Local"
+pub const OLD_S: u64 = 1_900_000_000
+pub const NOW_S: u64 = 2_000_000_000
+
+pub struct Node {
+    pub dir: str
+    pub name: str
+    pub shape: core.Shape = .File
+    pub at: u64 = OLD_S
+}
+
+pub layer platform.Disk.Script(nodes: view Vec<Node>): platform.Disk {
+    fn open_root(root: str) -> platform.Dir fails { platform.Fault } {
+        platform.Dir { handle: 0, path: root.clone() }
+    }
+
+    fn open_dir(parent: platform.Dir, name: str) -> platform.Dir fails { platform.Fault } {
+        platform.Dir { handle: 0, path: "${parent.path}\\${name}" }
+    }
+
+    fn list(dir: platform.Dir) -> Vec<platform.Entry> fails { platform.Fault } {
+        let out: Vec<platform.Entry> = []
+        for n in nodes.view_of() {
+            if n.dir == dir.path {
+                out.push(platform.Entry {
+                    name: n.name.clone(), shape: n.shape, bytes: 1, created_s: n.at, modified_s: n.at,
+                    changed_s: n.at
+                })
+            }
+        }
+        out
+    }
+
+    fn plain(_dir: platform.Dir, name: str) fails { platform.Fault } {
+        if name.starts_with("linked") { fail platform.Fault.Refused(.Unsafe) }
+    }
+
+    fn close(_dir: platform.Dir) { () }
+}
+
+pub layer platform.Folders.Script: platform.Folders {
+    fn known(f: platform.Folder, _fallback: bool) -> str fails { platform.NoFolder } {
+        match f {
+            .Local => LOCAL.clone(),
+            .Roaming => "C:\\Users\\u\\AppData\\Roaming",
+            .Documents | .Desktop | .Pictures | .Music | .Videos | .Downloads | .OneDrive => "D:\\Mine",
+        }
+    }
+
+    fn profile() -> str fails { platform.NoFolder } { "C:\\Users\\u" }
+}
+
+/// `busy` runs and `listed` is pending.
+pub layer platform.Machine.Script(busy: str, listed: str): platform.Machine {
+    fn running() -> Vec<str> fails { platform.Unreadable } { [busy.clone()] }
+
+    fn pending() -> Vec<platform.Target> fails { platform.Unreadable } {
+        if listed.is_empty() { return [] }
+        [platform.pending_target(listed)]
+    }
+
+    fn sync_roots() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn ticks_ms() -> u64 { 0 }
+    fn elevated() -> bool fails { platform.Unreadable } { false }
+
+    fn lineage(_dir: str) -> Vec<platform.FileId> fails { platform.Fault } { fail platform.Fault.Missing }
+}
+
+pub layer std.sys.Clock.Script: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: (NOW_S * 1_000_000_000).to_i64() } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+/// Scans one category with `busy` running and `listed` pending.
+pub fn report(nodes: Vec<Node>, c: core.Category, busy: str, listed: str) -> platform.Report
+    fails { platform.NoFolder, platform.Blocked } {
+    provide { platform.Disk.Script(nodes), platform.Folders.Script, std.sys.Clock.Script,
+        platform.Machine.Script(busy, listed) } {
+        platform.scan(platform.roots()?, [c], { _p => true })?
+    }
+}
+
+pub fn temp_total(nodes: Vec<Node>) -> core.Total fails { platform.NoFolder, platform.Blocked } {
+    report(nodes, .Temp, "", "")?.found[0].total.clone()
+}
+
+/// Scans Temp with `watch`.
+pub fn watched(nodes: Vec<Node>, watch: platform.Progress -> bool) -> platform.Report
+    fails { platform.NoFolder, platform.Blocked } {
+    provide { platform.Disk.Script(nodes), platform.Folders.Script, std.sys.Clock.Script,
+        platform.Machine.Script("", "") } {
+        platform.scan(platform.roots()?, [.Temp], watch)?
+    }
+}

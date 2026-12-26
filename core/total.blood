@@ -1,0 +1,75 @@
+/// Sums. They saturate instead of trapping.
+namespace core
+
+/// Saturating sum.
+pub fn plus(a: u64, b: u64) -> u64 { if a > std.u64.MAX - b { std.u64.MAX } else { a + b } }
+
+priv const REASONS: u64 = 10
+
+priv fn slot(why: Reason) -> u64 {
+    match why {
+        .Unsafe => 0,
+        .Busy => 1,
+        .Recent => 2,
+        .Pending => 3,
+        .Active => 4,
+        .Changed => 5,
+        .Clock => 6,
+        .Personal => 7,
+        .Denied => 8,
+        .Io => 9,
+    }
+}
+
+/// What one category holds. `files`, `dirs` and `bytes` are eligible items only.
+@derive(Eq)
+pub struct Total {
+    pub files: u64 = 0
+    pub bytes: u64 = 0
+    /// Empty directories.
+    pub dirs: u64 = 0
+    pub links: u64 = 0
+    priv skips: [u64; 10] = [0; 10]
+}
+
+/// Nothing found yet.
+pub fn Total.new() -> Total { Total {} }
+
+/// Adds one eligible file.
+pub fn Total.count(mut t: Total, bytes: u64) {
+    t.files = plus(t.files, 1)
+    t.bytes = plus(t.bytes, bytes)
+}
+
+/// Adds one eligible empty directory.
+pub fn Total.count_dir(mut t: Total) { t.dirs = plus(t.dirs, 1) }
+
+/// Records items left alone, by reason.
+pub fn Total.skip(mut t: Total, why: Reason, items: u64 = 1) {
+    let i = slot(why)
+    t.skips[i] = plus(t.skips[i], items)
+}
+
+/// Items left alone for one reason.
+pub fn Total.skipped(t: Total, why: Reason) -> u64 { t.skips[slot(why)] }
+
+/// Merges a group into its category.
+pub fn Total.add(mut t: Total, other: Total) {
+    t.files = plus(t.files, other.files)
+    t.bytes = plus(t.bytes, other.bytes)
+    t.dirs = plus(t.dirs, other.dirs)
+    t.links = plus(t.links, other.links)
+    for i in 0..REASONS { t.skips[i] = plus(t.skips[i], other.skips[i]) }
+}
+
+/// A disqualified group: nothing stays eligible, and its files are counted under `why`.
+pub fn Total.disqualify(mut t: Total, why: Reason) {
+    let items = plus(t.files, t.dirs)
+    // A group with nothing counted or recorded, such as a new empty folder, is one item.
+    let seen = false
+    for i in 0..REASONS { if t.skips[i] > 0 { seen = true } }
+    t.skip(why, if items == 0 && !seen && t.links == 0 { 1u64 } else { items })
+    t.files = 0
+    t.dirs = 0
+    t.bytes = 0
+}

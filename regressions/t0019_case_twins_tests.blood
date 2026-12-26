@@ -1,0 +1,12 @@
+/// t0019: names that differ only in case cannot authorize a component (S04).
+namespace regressions.t0019
+
+test "t0019 case twins are skipped, their neighbours are not" {
+    let temp: str = "${regressions.scan.LOCAL}\\Temp"
+    let t = regressions.scan.temp_total([
+        regressions.scan.Node { dir: temp.clone(), name: "a" },
+        regressions.scan.Node { dir: temp.clone(), name: "A" },
+        regressions.scan.Node { dir: temp.clone(), name: "b" },
+    ])?
+    assert t.files == 1 && t.skipped(.Unsafe) == 2
+}

@@ -1,0 +1,43 @@
+/// The folder IDs, byte by byte against `KnownFolders.h`, and against this Windows.
+namespace platform
+
+priv fn expected(f: Folder) -> str {
+    match f {
+        .Local => "{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}",
+        .Roaming => "{3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}",
+        .Documents => "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
+        .Desktop => "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
+        .Pictures => "{33E28130-4E1E-4676-835A-98395C3BC3BB}",
+        .Music => "{4BD8D571-6D19-48D3-BE97-422220080E43}",
+        .Videos => "{18989B1D-99B5-455B-841C-AB7C74E4DDFC}",
+        .Downloads => "{374DE290-123F-4565-9164-39C4925E467B}",
+        .OneDrive => "{A52BBA46-E9E1-435F-B3D9-28DAA648C0F6}",
+    }
+}
+
+priv const EVERY: [Folder; 9] = [.Local, .Roaming, .Documents, .Desktop, .Pictures, .Music,
+    .Videos, .Downloads, .OneDrive]
+
+test "every folder ID is the one in the SDK header" {
+    for f in EVERY { assert guid_text(folder_id(f).view_of()) == expected(f) }
+}
+
+@target(os: "windows")
+test "every folder ID is registered with Windows, and a wrong one is not" {
+    provide { Advapi32 } {
+        for f in EVERY { assert registered(folder_id(f).view_of()) }
+        let wrong = folder_id(.OneDrive)
+        wrong[0] = 0x52
+        assert !registered(wrong.view_of())
+        // "Not found" means absent only for a folder Windows knows.
+        assert absent(-2147024894, folder_id(.OneDrive).view_of())
+        assert !absent(-2147024894, wrong.view_of()) && !absent(-2147024891, folder_id(.OneDrive).view_of())
+    }
+}
+
+test "a path cut short by the copy is refused" {
+    let exact: Vec<u16> = ['a', 0, 0]
+    let full: Vec<u16> = ['a', 'b', 0]
+    assert whole(exact.view_of())? == "a"
+    assert (try whole(full.view_of())).is_err()
+}

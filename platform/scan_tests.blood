@@ -1,0 +1,297 @@
+namespace platform
+
+priv fn put(mut tree: Map<str, Vec<Node>>, path: str, move nodes: Vec<Node>) {
+    tree.insert(path.clone(), move nodes)
+}
+
+/// Scans the scripted tree and returns the totals of one category.
+priv fn measure(tree: Map<str, Vec<Node>>, faults: Map<str, core.Reason>, c: core.Category) -> core.Total
+    fails { NoFolder, Blocked } {
+    provide { Disk.Fake(tree, faults), Machine.Quiet, Folders.Fake(L, "", "C:\\Users\\u\\Documents", ""), std.sys.Clock.At(NOW_S) } {
+        let at = roots()?
+        let report = scan(at, [c], { _p => true })?
+        assert !report.cancelled && report.found.len() == 1
+        report.found[0].total.clone()
+    }
+}
+
+test "temp counts old files and skips recent, future and odd ones" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [
+        file("old", OLD_S, 7), file("week", NOW_S - 604_800, 1), file("new", NOW_S - 604_799),
+        file("future", NOW_S + 1), file("zero", 0), file("bad.", OLD_S), odd("cloud", .Odd),
+        odd("junction", .Link), odd("symlink", .Link),
+    ])
+    let t = measure(tree, [], .Temp)?
+    assert t.files == 2 && t.bytes == 8 && t.links == 2 && t.dirs == 0
+    assert t.skipped(.Recent) == 1 && t.skipped(.Clock) == 2 && t.skipped(.Unsafe) == 2
+}
+
+test "a link or placeholder is never descended" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [odd("j", .Link), odd("c", .Odd)])
+    put(mut tree, "${L}\\Temp\\j", [file("victim")])
+    put(mut tree, "${L}\\Temp\\c", [file("victim")])
+    let t = measure(tree, [], .Temp)?
+    assert t.files == 0 && t.links == 1 && t.skipped(.Unsafe) == 1
+}
+
+test "one recent descendant disqualifies its whole first-level Temp folder only" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [dir("app"), dir("other"), file("loose")])
+    put(mut tree, "${L}\\Temp\\app", [file("code.dll"), dir("deep")])
+    put(mut tree, "${L}\\Temp\\app\\deep", [file("data", NOW_S - 5)])
+    put(mut tree, "${L}\\Temp\\other", [file("a", OLD_S, 3)])
+    let t = measure(tree, [], .Temp)?
+    assert t.files == 2 && t.bytes == 13
+    assert t.skipped(.Recent) == 2
+}
+
+test "a recent, denied, busy or vanished subfolder also disqualifies the group" {
+    for why in [core.Reason.Denied, .Busy] {
+        let tree: Map<str, Vec<Node>> = []
+        put(mut tree, "${L}\\Temp", [dir("g")])
+        put(mut tree, "${L}\\Temp\\g", [file("a"), dir("locked")])
+        let faults: Map<str, core.Reason> = []
+        faults.insert("${L}\\Temp\\g\\locked", why)
+        let t = measure(tree, faults, .Temp)?
+        assert t.files == 0 && t.bytes == 0 && t.skipped(why) == 2
+    }
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [dir("g")])
+    put(mut tree, "${L}\\Temp\\g", [file("a"), dir("gone")])
+    let t = measure(tree, [], .Temp)?
+    assert t.files == 0 && t.skipped(.Changed) == 2
+
+    put(mut tree, "${L}\\Temp\\g", [file("a"), dir("fresh", NOW_S)])
+    put(mut tree, "${L}\\Temp\\g\\fresh", [])
+    let u = measure(tree, [], .Temp)?
+    assert u.files == 0 && u.skipped(.Recent) == 1
+}
+
+test "caches take recent files but not future ones, and are not grouped" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\D3DSCache", [dir("s")])
+    put(mut tree, "${L}\\D3DSCache\\s", [file("a", NOW_S), file("b", NOW_S + 60)])
+    let t = measure(tree, [], .Shader)?
+    assert t.files == 1 && t.skipped(.Clock) == 1
+}
+
+test "thumbnails are direct children that match the grammar" {
+    let tree: Map<str, Vec<Node>> = []
+    let explorer: str = "${L}\\Microsoft\\Windows\\Explorer"
+    put(mut tree, explorer, [file("thumbcache_96.db"), file("ExplorerStartupLog.etl"), dir("sub")])
+    put(mut tree, "${explorer}\\sub", [file("thumbcache_32.db")])
+    let t = measure(tree, [], .Thumbnails)?
+    assert t.files == 1 && t.bytes == 10
+}
+
+test "a missing root is empty and a denied root is reported" {
+    let missing = measure([], [], .Nuget)?
+    assert missing.files == 0 && missing.skipped(.Denied) == 0
+    let faults: Map<str, core.Reason> = []
+    faults.insert("${L}\\NuGet\\v3-cache", .Denied)
+    let denied = measure([], faults, .Nuget)?
+    assert denied.skipped(.Denied) == 1
+}
+
+test "both browser roots are summed" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data", [file("a")])
+    put(mut tree, "${L}\\Microsoft\\Edge\\User Data\\Default\\Cache\\Cache_Data", [file("b")])
+    let t = measure(tree, [], .Browser)?
+    assert t.files == 2 && t.bytes == 20
+}
+
+test "cancelling stops before the next directory and drops the partial group" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [file("loose"), dir("g")])
+    put(mut tree, "${L}\\Temp\\g", [file("a"), dir("h")])
+    put(mut tree, "${L}\\Temp\\g\\h", [file("b")])
+    let faults: Map<str, core.Reason> = []
+    provide { Disk.Fake(tree, faults), Machine.Quiet, Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S) } {
+        let at = roots()?
+        let none = scan(at, [.Temp, .Shader], { _p => false })?
+        assert none.cancelled && none.found.len() == 1 && none.found[0].total.files == 0
+        let part = scan(at, [.Temp, .Shader], { p => p.files < 1 })?
+        assert part.cancelled && part.found.len() == 1
+        assert part.found[0].total.files == 1
+        let all = scan(at, [.Temp], { _p => true })?
+        assert !all.cancelled && all.found[0].total.files == 3
+    }
+}
+
+test "progress counts files per category" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [dir("g"), dir("later")])
+    put(mut tree, "${L}\\Temp\\g", [file("a"), dir("h")])
+    put(mut tree, "${L}\\Temp\\g\\h", [])
+    put(mut tree, "${L}\\Temp\\later", [])
+    let faults: Map<str, core.Reason> = []
+    let seen: u64 = 0
+    provide { Disk.Fake(tree, faults), Machine.Quiet, Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S) } {
+        let _ = scan(roots()?, [.Temp], { p =>
+            seen = p.bytes
+            p.category is .Temp
+        })?
+    }
+    assert seen == 10
+}
+
+/// One scan of the scripted tree with a scripted machine.
+priv fn look(tree: Map<str, Vec<Node>>, c: core.Category, procs: Vec<str>, listed: Vec<str>,
+    ids: Map<str, Vec<u64>>, broken: bool) -> Report fails { NoFolder, Blocked } {
+    let faults: Map<str, core.Reason> = []
+    let synced: Vec<str> = []
+    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S),
+        Machine.Fake(procs, listed, synced, ids, broken) } {
+        scan(roots()?, [c], { _p => true })?
+    }
+}
+
+priv fn browser_tree() -> Map<str, Vec<Node>> {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data", [file("a")])
+    put(mut tree, "${L}\\Microsoft\\Edge\\User Data\\Default\\Cache\\Cache_Data", [file("b")])
+    tree
+}
+
+test "only the running owner's cache is left, and unknown processes leave every owned one" {
+    let edge = look(browser_tree(), .Browser, ["msedge.exe"], [], [], false)?
+    assert edge.found[0].total.files == 1 && edge.skipped.len() == 1
+    assert edge.skipped[0].close == .Some(.Edge)
+}
+
+/// Only the process list is unreadable.
+layer Machine.Blind: Machine needs { Machine } {
+    fn running() -> Vec<str> fails { Unreadable } { fail Unreadable {} }
+    ..
+}
+
+test "an unreadable process list leaves every folder that has owners" {
+    let faults: Map<str, core.Reason> = []
+    let tree = browser_tree()
+    put(mut tree, "${L}\\D3DSCache", [file("s")])
+    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S),
+        Machine.Quiet, Machine.Blind } {
+        let r = scan(roots()?, [.Browser, .Shader], { _p => true })?
+        assert r.found[0].total.files == 0 && r.found[1].total.files == 1
+        assert r.skipped.len() == 2
+        assert r.skipped[0].reason is .Active && r.skipped[0].close == .None
+    }
+}
+
+test "a registered sync root excludes what it overlaps, and an unreadable list excludes all" {
+    let faults: Map<str, core.Reason> = []
+    let tree = browser_tree()
+    put(mut tree, "${L}\\D3DSCache", [file("s")])
+    let synced: Vec<str> = ["${L}\\Microsoft"]
+    let ids: Map<str, Vec<u64>> = []
+    let none: Vec<str> = []
+    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S),
+        Machine.Fake(none, none, synced, ids, false) } {
+        let r = scan(roots()?, [.Browser, .Shader], { _p => true })?
+        assert r.found[0].total.files == 0 && r.found[0].total.skipped(.Personal) == 2
+        assert r.found[1].total.files == 1
+    }
+    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S),
+        Machine.Quiet, Machine.Unsynced } {
+        let all = scan(roots()?, [.Shader], { _p => true })?
+        assert all.found[0].total.files == 0 && all.skipped[0].reason is .Personal
+    }
+}
+
+/// Only the sync root list is unreadable.
+layer Machine.Unsynced: Machine needs { Machine } {
+    fn sync_roots() -> Vec<str> fails { Unreadable } { fail Unreadable {} }
+    ..
+}
+
+test "an owner is only reported for a folder that exists" {
+    let r = look([], .Nuget, ["dotnet.exe"], [], [], false)?
+    assert r.skipped.is_empty() && r.found[0].total.skipped(.Active) == 0
+}
+
+/// Only the pending list is unreadable.
+layer Machine.Unlisted: Machine needs { Machine } {
+    fn pending() -> Vec<Target> fails { Unreadable } { fail Unreadable {} }
+    ..
+}
+
+test "an unreadable pending list leaves Temp out and says why" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [file("a")])
+    let faults: Map<str, core.Reason> = []
+    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S),
+        Machine.Quiet, Machine.Unlisted } {
+        let r = scan(roots()?, [.Temp], { _p => true })?
+        assert r.found[0].total.files == 0 && r.skipped.len() == 1 && r.skipped[0].reason is .Pending
+    }
+}
+
+test "a pending operation on the root or above it covers everything" {
+    let both: Vec<str> = ["\\??\\${L}\\Temp", "\\??\\C:\\Users"]
+    for listed in both.view_of() {
+        let tree: Map<str, Vec<Node>> = []
+        put(mut tree, "${L}\\Temp", [file("a"), dir("g")])
+        put(mut tree, "${L}\\Temp\\g", [file("b")])
+        let r = look(tree, .Temp, [], [listed.clone()], [], false)?
+        assert r.found[0].total.files == 0 && r.found[0].total.skipped(.Pending) == 2
+    }
+}
+
+test "a personal folder that is the root under another spelling excludes it, both ways" {
+    let temp: str = "${L}\\Temp"
+    // The personal fake is `D:\\Docs`; the root is 2, below volume root 1. Personal is in
+    // turn the root itself, a folder inside it and its parent.
+    let cases: Vec<Vec<u64>> = [[2, 1], [3, 2, 1], [1]]
+    for chain in cases.view_of() {
+        let ids: Map<str, Vec<u64>> = []
+        ids.insert("D:\\Docs", [n for n in chain.view_of()])
+        ids.insert(temp.clone(), [2, 1])
+        let tree: Map<str, Vec<Node>> = []
+        put(mut tree, temp, [file("a")])
+        let r = look(tree, .Temp, [], [], ids, false)?
+        assert r.found[0].total.files == 0 && r.skipped[0].reason is .Personal
+    }
+}
+
+test "skips carry their path, one per Temp group and one per cache entry" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [dir("g"), file("new", NOW_S)])
+    put(mut tree, "${L}\\Temp\\g", [file("a", NOW_S), file("b", NOW_S), file("c")])
+    put(mut tree, "${L}\\D3DSCache", [file("x", NOW_S + 1), odd("j", .Link)])
+    let temp = look(tree, .Temp, [], [], [], false)?
+    assert temp.skipped.len() == 2
+    assert temp.skipped[0].path == .Some("${L}\\Temp\\g") && temp.skipped[0].reason is .Recent
+    let shader = look(tree, .Shader, [], [], [], false)?
+    assert shader.skipped.len() == 2 && shader.skipped[1].path == .Some("${L}\\D3DSCache\\j")
+}
+
+test "a file that is not plain stays and protects its group" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [dir("g")])
+    put(mut tree, "${L}\\Temp\\g", [file("a"), file("linked")])
+    let faults: Map<str, core.Reason> = []
+    faults.insert("${L}\\Temp\\g\\linked", .Unsafe)
+    let t = measure(tree, faults, .Temp)?
+    assert t.files == 0 && t.skipped(.Unsafe) == 2
+}
+
+test "empty directories are items with the same age rule" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [dir("old"), dir("new", NOW_S)])
+    put(mut tree, "${L}\\Temp\\old", [])
+    put(mut tree, "${L}\\Temp\\new", [])
+    let t = measure(tree, [], .Temp)?
+    assert t.dirs == 1 && t.files == 0
+}
+
+test "a pending path covering a cache root leaves the whole folder" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\D3DSCache", [file("a")])
+    let r = look(tree, .Shader, [], ["\\??\\${L}\\D3DSCache\\x"], [], false)?
+    assert r.found[0].total.files == 0 && r.skipped[0].reason is .Pending
+    let other = look(tree, .Shader, [], ["garbage"], [], false)?
+    assert other.found[0].total.files == 0 && other.skipped[0].reason is .Pending
+}

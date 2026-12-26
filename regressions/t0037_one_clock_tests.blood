@@ -1,0 +1,92 @@
+/// t0037 (review 0014 B3): one sample gives every age, and the clock is checked against it
+/// when the scan ends.
+namespace regressions.t0037
+
+priv const START_MS: u64 = 2_000_000_000_000
+
+priv layer std.sys.Clock.Held(utc_ms: std.sync.Atomic<u64>): std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: (utc_ms.load(.Relaxed) * 1_000_000).to_i64() }
+    }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+/// Ticks stand at what the test stores.
+priv layer platform.Machine.Ticks(ms: std.sync.Atomic<u64>): platform.Machine needs { platform.Machine } {
+    fn ticks_ms() -> u64 { ms.load(.Relaxed) }
+    ..
+}
+
+/// The first `slow` samples take 101 ms each, later ones none.
+priv layer platform.Machine.Slow(calls: std.sync.Atomic<u64>, slow: u64): platform.Machine
+    needs { platform.Machine } {
+    fn ticks_ms() -> u64 {
+        let n = calls.fetch_add(1, .Relaxed)
+        101 * (if n < 2 * slow { n } else { 2 * slow })
+    }
+    ..
+}
+
+/// Scans while the two clocks move to `utc_ms` and `ticks` from the start values.
+priv fn moved(utc_ms: u64, ticks: u64) -> bool fails { platform.NoFolder } {
+    let utc: std.sync.Atomic<u64> = std.sync.Atomic.new(START_MS)
+    let ms: std.sync.Atomic<u64> = std.sync.Atomic.new(5_000)
+    moving(utc, ms, utc_ms, ticks)?
+}
+
+/// Apart from `moved`: a layer may only borrow what is already a view parameter.
+priv fn moving(utc: std.sync.Atomic<u64>, ms: std.sync.Atomic<u64>, utc_ms: u64, ticks: u64) -> bool
+    fails { platform.NoFolder } {
+    let none: Vec<regressions.scan.Node> = []
+    provide { platform.Disk.Script(none), platform.Folders.Script, platform.Machine.Script("", ""),
+        platform.Machine.Ticks(ms), std.sys.Clock.Held(utc) } {
+        try {
+            let _ = platform.scan(platform.roots()?, [.Temp], { _p =>
+                utc.store(utc_ms, .Relaxed)
+                ms.store(ticks, .Relaxed)
+                true
+            })?
+            false
+        } catch {
+            platform.Blocked.Elevated => false,
+            platform.Blocked.Clock => true,
+            platform.NoFolder { missing } => fail platform.NoFolder { missing },
+        }
+    }
+}
+
+test "t0037 the two clocks may differ by a second and never go back" {
+    assert !moved(START_MS, 5_000)?
+    assert !moved(START_MS + 1_000, 5_000)? && moved(START_MS + 1_001, 5_000)?
+    assert !moved(START_MS, 6_000)? && moved(START_MS, 6_001)?
+    assert moved(START_MS - 1, 5_000)? && moved(START_MS, 4_999)?
+}
+
+priv fn sampled(slow: u64) -> bool fails { platform.NoFolder } {
+    let utc: std.sync.Atomic<u64> = std.sync.Atomic.new(START_MS)
+    let calls: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    sampling(utc, calls, slow)?
+}
+
+priv fn sampling(utc: std.sync.Atomic<u64>, calls: std.sync.Atomic<u64>, slow: u64) -> bool
+    fails { platform.NoFolder } {
+    let none: Vec<regressions.scan.Node> = []
+    provide { platform.Disk.Script(none), platform.Folders.Script, platform.Machine.Script("", ""),
+        platform.Machine.Slow(calls, slow), std.sys.Clock.Held(utc) } {
+        try {
+            let _ = platform.scan(platform.roots()?, [.Temp], { _p => true })?
+            true
+        } catch {
+            platform.Blocked.Elevated => false,
+            platform.Blocked.Clock => false,
+            platform.NoFolder { missing } => fail platform.NoFolder { missing },
+        }
+    }
+}
+
+test "t0037 a slow sample is repeated and the third failure stops" {
+    assert sampled(0)? && sampled(2)?
+    assert !sampled(3)?
+}

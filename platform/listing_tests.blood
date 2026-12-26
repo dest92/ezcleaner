@@ -1,0 +1,63 @@
+namespace platform
+
+priv fn record(name: str, attrs: u8, next: u8, name_bytes: u8) -> Vec<u8> {
+    let data: Vec<u8> = Vec.filled<u8>(88, 0)
+    data[0] = next
+    data[56] = attrs
+    data[60] = name_bytes
+    for i in 0..name.len() {
+        data.push(name.byte(i))
+        data.push(0)
+    }
+    data
+}
+
+priv fn words(data: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled<u64>((data.len() + 7) / 8, 0)
+    for i in 0..data.len() { out[i / 8] |= data[i].to_u64() << (8 * (i % 8)) }
+    out
+}
+
+test "one record parses" {
+    let out: Vec<Entry> = []
+    assert parse_entries(words(record("ab", 0x10, 0, 4).view_of()).view_of(), mut out)
+    assert out.len() == 1 && out[0].name == "ab" && out[0].shape is .Dir
+}
+
+test "malformed records are refused without trapping" {
+    let out: Vec<Entry> = []
+    assert !parse_entries(words(record("ab", 0, 0, 200).view_of()).view_of(), mut out)
+    assert !parse_entries(words(record("ab", 0, 0, 3).view_of()).view_of(), mut out)
+    assert !parse_entries(words(record("ab", 0, 8, 4).view_of()).view_of(), mut out)
+    assert !parse_entries(words(record("ab", 0, 200, 4).view_of()).view_of(), mut out)
+    assert !parse_entries(words(Vec.filled<u8>(10, 0).view_of()).view_of(), mut out)
+}
+
+test "attributes and tags decide the shape" {
+    assert shape_of(0x20, 0) is .File && shape_of(0x10, 0) is .Dir
+    assert shape_of(0x11, 0) is .ReadOnly && shape_of(0x21, 0) is .ReadOnly
+    assert shape_of(0x410, 0xA000_0003) is .Link && shape_of(0x400, 0xA000_000C) is .Link
+    assert shape_of(0x400, 0x9000_001A) is .Odd
+    for flag in [0x40u32, 0x1000, 0x4_0000, 0x8_0000, 0x10_0000, 0x40_0000] { assert shape_of(flag, 0) is .Odd }
+}
+
+test "file times convert and missing ones stay missing" {
+    assert unix_s(0) == 0 && unix_s(116_444_736_000_000_000) == 0
+    assert unix_s(116_444_736_010_000_000) == 1
+    // Rounded up: an item never looks older than it is.
+    assert unix_s(116_444_736_010_000_001) == 2
+    assert unix_s(std.u64.MAX) == 0
+}
+
+test "the three times are read from their own offsets" {
+    let data = record("a", 0, 0, 2)
+    // Creation at 8, write at 24, change at 32: one, two and three seconds after 1970.
+    let filetimes: [(u64, u64); 3] = [(8, 116_444_736_010_000_000), (24, 116_444_736_020_000_000),
+        (32, 116_444_736_030_000_000)]
+    for pair in filetimes {
+        for i in 0..8u64 { data[pair.0 + i] = ((pair.1 >> (8 * i)) & 0xFF).to_u8() }
+    }
+    let out: Vec<Entry> = []
+    assert parse_entries(words(data.view_of()).view_of(), mut out)
+    assert out[0].created_s == 1 && out[0].modified_s == 2 && out[0].changed_s == 3
+}

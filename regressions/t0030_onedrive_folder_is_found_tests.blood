@@ -1,0 +1,12 @@
+/// t0030 (review 0016 F1): a mistyped folder GUID made OneDrive look absent, so nothing
+/// was protected. Windows resolves every registered folder, set up or not.
+namespace regressions.t0030
+
+@target(os: "windows")
+test "t0030 Windows resolves the OneDrive folder" {
+    provide { platform.Kernel32, platform.Advapi32, platform.Shell32, platform.Userenv,
+        platform.Folders.Win } {
+        let at = platform.Folders.known(.OneDrive, false)?
+        assert !at.is_empty()
+    }
+}

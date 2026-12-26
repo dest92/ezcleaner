@@ -1,0 +1,66 @@
+/// t0031 (review 0016 F2): every read goes through a handle opened from its parent, so a
+/// path that changes underneath leads nowhere else. Real NTFS inside a TempDir.
+namespace regressions.t0031
+
+priv fn sh(line: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = std.sys.Process.run(std.sys.Command.win_shell("cmd.exe", line))?
+}
+
+@target(os: "windows")
+test "t0031 a folder swapped for a junction is not followed" {
+    provide { std.sys.Host, platform.Kernel32, platform.Volumes.Win, platform.Disk.Win } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let g = t.join("g")?
+        let outside = t.join("outside")?
+        std.sys.Fs.make_dir_all(g)?
+        std.sys.Fs.make_dir_all(outside)?
+        std.sys.write_text("${g}\\mine", "1")?
+        std.sys.write_text("${outside}\\mine", "1")?
+        sh("mklink /H \"${outside}\\twice\" \"${outside}\\mine\"")?
+        let dir = platform.Disk.open_root(g)?
+        defer platform.Disk.close(dir)
+        sh("ren \"${g}\" moved")?
+        sh("mklink /J \"${g}\" \"${outside}\"")?
+        // By path this would read the other file, which has two names and is refused.
+        platform.Disk.plain(dir, "mine")?
+        // And what was renamed no longer lists as the folder that was asked for.
+        assert (try platform.Disk.list(dir)).is_err()
+        assert (try platform.Disk.open_root(g)).is_err()
+    }
+}
+
+@target(os: "windows")
+test "t0031 pinned and unpinned items are left, and so is what is below them" {
+    provide { std.sys.Host, platform.Kernel32, platform.Volumes.Win, platform.Disk.Win } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let top = t.join("top")?
+        std.sys.Fs.make_dir_all("${top}\\pinned\\below")?
+        std.sys.write_text("${top}\\kept", "1")?
+        std.sys.write_text("${top}\\freed", "1")?
+        sh("attrib +P \"${top}\\pinned\"")?
+        sh("attrib +P \"${top}\\kept\"")?
+        sh("attrib +U \"${top}\\freed\"")?
+        let dir = platform.Disk.open_root(top)?
+        defer platform.Disk.close(dir)
+        for e in platform.Disk.list(dir)? { assert e.shape is .Odd }
+        assert (try platform.Disk.plain(dir, "kept")).is_err()
+        assert (try platform.Disk.plain(dir, "freed")).is_err()
+        assert (try platform.Disk.open_dir(dir, "pinned")).is_err()
+        assert (try platform.Disk.open_root("${top}\\pinned\\below")).is_err()
+    }
+}
+
+@target(os: "windows")
+test "t0031 a root takes the listed spelling, component by component" {
+    provide { std.sys.Host, platform.Kernel32, platform.Volumes.Win, platform.Disk.Win } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let made = t.join("Mixed\\Case")?
+        std.sys.Fs.make_dir_all(made)?
+        let dir = platform.Disk.open_root("${t.path()}\\MIXED\\case")?
+        defer platform.Disk.close(dir)
+        assert dir.path.ends_with("\\Mixed\\Case")
+    }
+}

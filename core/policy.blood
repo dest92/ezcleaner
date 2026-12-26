@@ -1,0 +1,32 @@
+/// The decision core: the interface of docs/architecture.md, which the Lean model checks.
+/// v1 cleans only `Temp` and `Cache`; the other kinds are part of the modelled interface.
+namespace core
+
+/// What a rule covers, which fixes how old an item must be.
+@derive(Copy, Eq, Show) pub enum Kind { Temp, Cache, AdminTemp, AdminFile, Managed }
+
+/// `Unused` is only for Windows-managed items. `Invalid` is never eligible.
+@derive(Copy, Eq, Show) pub enum Age { Invalid, Recent, Week, Unused }
+
+/// Every fact one cleanup mutation depends on. Platform establishes them, never callers.
+@derive(Copy) pub struct Facts {
+    kind: Kind, age: Age, advanced: bool, elevated: bool,
+    checked: bool, unchanged: bool, confirmed: bool, isolated: bool
+}
+
+/// True when an item of this kind is old enough. A scan uses this.
+pub fn eligible(k: Kind, age: Age) -> bool {
+    match k {
+        .Temp | .AdminTemp => age is .Week,
+        .Cache | .AdminFile => age is .Week || age is .Recent,
+        .Managed => age is .Unused,
+    }
+}
+
+/// True when one mutation may happen. Nothing in this build mutates.
+pub fn allow(f: Facts) -> bool {
+    let admin = !(f.kind is .Temp || f.kind is .Cache)
+    eligible(f.kind, f.age) && f.checked && f.unchanged && f.confirmed
+        && f.advanced == admin && f.elevated == admin
+        && (!admin || f.kind is .Managed || f.isolated)
+}

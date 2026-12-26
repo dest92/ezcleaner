@@ -1,0 +1,26 @@
+/// t0033 (review 0016 F4): what Windows hands back is checked before it is sliced, and
+/// the buffers it fills have the layout it expects.
+namespace regressions.t0033
+
+priv fn form(text: str) -> bool {
+    (try platform.drive_form(std.utf16.utf8_to_utf16(text).view_of())).is_ok()
+}
+
+test "t0033 only a drive path is accepted as a final path" {
+    assert form("\\\\?\\C:\\") && form("\\\\?\\c:\\a")
+    for bad in ["", "C:\\", "\\\\?\\", "\\\\?\\C:", "\\\\?\\UNC\\host\\share",
+        "\\\\?\\Volume{0}\\", "\\\\host\\share\\x", "\\\\?\\1:\\a",
+        "\\\\.\\C:\\a"] {
+        assert !form(bad)
+    }
+}
+
+test "t0033 records are read into aligned words and DWORDs are four bytes" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("platform/win.blood")?.replace("\r\n", "\n")
+        assert text.contains("fn info(handle: i64, class: u32, @ptr mut out: [u64], bytes: u32)")
+        for wrong in ["mut units: Cell", "mut size: Cell", "mut kind: Cell"] {
+            assert !text.contains(wrong)
+        }
+    }
+}
