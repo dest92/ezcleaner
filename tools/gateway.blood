@@ -1,0 +1,294 @@
+/// Allowlist-backed deletion, std-layer, manifest-link, native-symbol, and C-call gateway.
+/// Process capabilities are enforced by the Blood compiler via the manifest gate in `gates.blood`.
+namespace tools
+
+@derive(Copy) struct TokSpan { start: u64, end: u64 }
+
+fn is_danger_fs_method(owner: str, meth: str) -> bool {
+    if owner == "Fs" {
+        return meth == "remove" || meth == "remove_os" || meth == "remove_tree" ||
+            meth == "rename" || meth == "rename_os" || meth == "truncate" ||
+            meth == "exchange" || meth == "write" || meth == "write_os" ||
+            meth == "write_all" || meth == "write_at" || meth == "write_atomic" ||
+            meth == "write_atomic_os" || meth == "write_durable" || meth == "write_durable_os" ||
+            meth == "copy_file" || meth == "copy_file_with" || meth == "create_dir" ||
+            meth == "create_dir_os" || meth == "create_dir_mode" || meth == "create_dir_mode_os" ||
+            meth == "make_dir_all" || meth == "symlink" || meth == "link_os" ||
+            meth == "set_times" || meth == "set_times_nofollow" || meth == "set_times_fd"
+    }
+    if owner == "OpenHow" { return meth != "Read" && meth != "ReadNonBlock" && meth != "ReadNonBlockNoFollow" }
+    if owner == "sys" { return meth == "write_text" || meth == "write_at_non_append_fd" }
+    if owner == "fs_ops" { return meth == "write_atomic" }
+    if owner == "TempFile" { return meth == "remove" || meth == "write_all" }
+    if owner == "Libc" { return meth == "unlink" || meth == "unlink_cstr" || meth == "rename" || meth == "rename_cstr" }
+    false
+}
+
+fn is_bare_danger_win32(name: str) -> bool {
+    let prefixes = [
+        "DeleteFile", "RemoveDirectory", "MoveFile", "ReplaceFile", "CopyFile",
+        "SHFileOperation", "SHEmptyRecycleBin", "SHDeleteKey", "SHDeleteValue",
+        "RegSet", "RegDelete", "RegCreate", "RegRestore", "RegReplace", "RegSave", "RegRename",
+        "ShellExecute", "CreateProcess", "NtCreateProcess", "_exec", "_spawn",
+    ]
+    for p in prefixes { if name.starts_with(p) { return true } }
+    in_list(name, [
+        "SetFileInformationByHandle", "SetEndOfFile", "IFileOperation", "NtDeleteFile",
+        "ZwDeleteFile", "NtSetInformationFile", "WinExec", "NtCreateUserProcess",
+        "WriteFile", "WriteFileEx", "WriteFileGather", "CreateFileA",
+        "_wsystem", "_popen", "_wpopen", "_unlink", "_wunlink", "_wremove", "_rmdir", "_wrmdir", "_wrename",
+    ])
+}
+
+fn in_tok_spans(idx: u64, spans: [TokSpan]) -> bool {
+    for sp in spans { if idx >= sp.start && idx <= sp.end { return true } }
+    false
+}
+
+fn memfs_provide_spans(toks: [Token]) -> Vec<TokSpan> {
+    let out = Vec.new<TokSpan>()
+    for i in 0..toks.len() {
+        if toks[i].kind != .Ident || toks[i].text != "provide" || i + 1 >= toks.len() || toks[i + 1].kind != .LBrace { continue }
+        let l_end = match_tok_pair(toks, i + 1, .LBrace, .RBrace)
+        if l_end + 1 >= toks.len() || toks[l_end + 1].kind != .LBrace { continue }
+        let has_memfs = false
+        let has_host = false
+        for k in (i + 2)..l_end {
+            if toks[k].text == "MemFs" { has_memfs = true }
+            if toks[k].text == "Host" || toks[k].text == "FsSys" { has_host = true }
+        }
+        if has_memfs && !has_host { out.push(TokSpan { start: l_end + 1, end: match_tok_pair(toks, l_end + 1, .LBrace, .RBrace) }) }
+    }
+    out
+}
+
+fn candidate_tok_spans(toks: [Token]) -> Vec<TokSpan> {
+    let out = Vec.new<TokSpan>()
+    for i in 0..toks.len() {
+        if toks[i].text != "fn" || i + 1 >= toks.len() || toks[i + 1].text != "remove_candidate" { continue }
+        let k = i + 2
+        while k < toks.len() && toks[k].kind != .LParen { k = k + 1 }
+        if k >= toks.len() { break }
+        k = match_tok_pair(toks, k, .LParen, .RParen) + 1
+        while k < toks.len() && toks[k].kind != .LBrace { k = k + 1 }
+        while k < toks.len() && k > 0 && (toks[k - 1].text == "needs" || toks[k - 1].text == "fails" || toks[k - 1].text == "from") {
+            k = match_tok_pair(toks, k, .LBrace, .RBrace) + 1
+            while k < toks.len() && toks[k].kind != .LBrace { k = k + 1 }
+        }
+        if k >= toks.len() { break }
+        let b_end = match_tok_pair(toks, k, .LBrace, .RBrace)
+        let guarded = for t in k..b_end {
+            if toks[t].kind == .Str && (toks[t].text.contains(".worktrees/_candidate") || toks[t].text.contains(".worktrees\\_candidate")) { break true }
+        } else { false }
+        if guarded { out.push(TokSpan { start: k, end: b_end }) }
+    }
+    out
+}
+
+fn check_ffi_manifest(rel: str, text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let pkg = dir_name(rel.replace("\\", "/"))
+    let toks = tokenize(text)
+    let link_fields = ["c_sources", "c_flags", "libs", "ld_flags"]
+    for i in 0..toks.len() {
+        if toks[i].kind != .Ident || i + 2 >= toks.len() || toks[i + 1].kind != .Colon || toks[i + 2].kind != .LBrack { continue }
+        let field = toks[i].text
+        let is_sym = field == "symbols"
+        if !is_sym && !in_list(field, link_fields) { continue }
+        let b_end = match_tok_pair(toks, i + 2, .LBrack, .RBrack)
+        for k in (i + 3)..b_end {
+            if toks[k].kind != .Str { continue }
+            let val = toks[k].text
+            let ok = if is_sym {
+                (pkg == "app" && val == "ez_*") || symbol_allowed_in_pkg(pkg, val)
+            } else {
+                in_list(val, pkg_link_allowed(pkg, field).view_of())
+            }
+            if !ok { out.push("${rel}:${line_of(text, toks[k].offset)}: manifest ${field} entry '${val}' not in reviewed table.") }
+        }
+    }
+    out
+}
+
+fn local_c_defs(toks: [Token]) -> Vec<str> {
+    let out = Vec.new<str>()
+    let depth: u64 = 0
+    for i in 0..toks.len() {
+        if toks[i].kind == .LBrace { depth = depth + 1; continue }
+        if toks[i].kind == .RBrace { if depth > 0 { depth = depth - 1 }; continue }
+        if depth == 0 && toks[i].kind == .Ident && i + 1 < toks.len() && toks[i + 1].kind == .LParen {
+            let rp = match_tok_pair(toks, i + 1, .LParen, .RParen)
+            if rp + 1 < toks.len() && toks[rp + 1].kind == .LBrace { out.push(toks[i].text.clone()) }
+        }
+    }
+    out
+}
+
+fn check_c_file(rel: str, text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let p = rel.replace("\\", "/")
+    let toks = tokenize(text)
+    for tok in toks.view_of() {
+        if tok.kind == .Ident && (tok.text == "GetProcAddress" || tok.text.starts_with("LoadLibrary")) {
+            out.push("${rel}:${line_of(text, tok.offset)}: dynamic loader '${tok.text}' forbidden everywhere.")
+        }
+    }
+    let .Some(allowed) = allowed_c_calls(p) else {
+        out.push("${rel}: unlisted C/H source file.")
+        return out
+    }
+    let defs = local_c_defs(toks.view_of())
+    let kws = c_keywords()
+    for i in 0..toks.len() {
+        let tok = toks[i]
+        if tok.kind != .Ident || i + 1 >= toks.len() || toks[i + 1].kind != .LParen { continue }
+        if in_list(tok.text, kws.view_of()) || in_list(tok.text, defs.view_of()) { continue }
+        if !in_list(tok.text, allowed.view_of()) {
+            out.push("${rel}:${line_of(text, tok.offset)}: C call '${tok.text}' not in reviewed allowlist for ${p}.")
+        }
+    }
+    out
+}
+
+fn is_literal_real_path(s: str) -> bool {
+    if s.is_empty() { return false }
+    let b0 = byte_at(s, 0)
+    if s.len() >= 3 && is_alpha(b0) && byte_at(s, 1) == 58 && (byte_at(s, 2) == 92 || byte_at(s, 2) == 47) { return true }
+    if b0 == 47 || b0 == 92 || b0 == 126 || b0 == 37 || s.starts_with("..") { return true }
+    b0 == 36 && (s.len() < 2 || byte_at(s, 1) != 123)
+}
+
+fn top_pkg(p: str) -> str {
+    let slash = std.text.find(p, "/") catch { std.NotFound { .. } => return "" }
+    sub(p, 0, slash)
+}
+
+fn literal_path_in_call(toks: [Token], meth_idx: u64, meth: str) -> Option<(str, u64)> {
+    if meth_idx + 1 >= toks.len() || toks[meth_idx + 1].kind != .LParen { return .None }
+    let two_paths = in_list(meth, ["copy_file", "copy_file_with", "rename", "rename_os", "exchange", "symlink", "link_os"])
+    let rp = match_tok_pair(toks, meth_idx + 1, .LParen, .RParen)
+    let depth: u64 = 0
+    let arg_idx: u64 = 0
+    let at_start = true
+    for k in (meth_idx + 2)..rp {
+        let tk = toks[k].kind
+        if at_start {
+            at_start = false
+            if tk == .Str && (arg_idx == 0 || (two_paths && arg_idx == 1)) && is_literal_real_path(toks[k].text) {
+                return .Some((toks[k].text.clone(), toks[k].offset))
+            }
+        }
+        if tk == .LParen || tk == .LBrack || tk == .LBrace { depth = depth + 1 }
+        else if tk == .RParen || tk == .RBrack || tk == .RBrace { if depth > 0 { depth = depth - 1 } }
+        else if depth == 0 && tk == .Comma { arg_idx = arg_idx + 1; at_start = true }
+    }
+    .None
+}
+
+fn check_std_allowlist(row: str, pkg: str, rel: str, text: str, toks: [Token], mut out: Vec<str>) {
+    let bare_bad = ["Libc", "FsSys", "ProcSys", "SystemProcess", "SystemEnv", "SystemNet"]
+    for i in 0..toks.len() {
+        let tok = toks[i]
+        if tok.kind != .Ident { continue }
+        if in_list(tok.text, bare_bad) {
+            out.push("${rel}:${line_of(text, tok.offset)}: std service '${tok.text}' forbidden here.")
+            continue
+        }
+        if tok.text != "std" { continue }
+        if i + 2 >= toks.len() || toks[i + 1].kind != .Dot || (toks[i + 2].kind != .Ident && !(toks[i + 2].kind == .Other && toks[i + 2].text == "r")) {
+            out.push("${rel}:${line_of(text, tok.offset)}: bare 'std' reference forbidden here.")
+            continue
+        }
+        let ns_idx = i + 2
+        let ns = toks[ns_idx].text
+        if ns == "r" && i + 4 < toks.len() && toks[i + 3].kind == .Other && toks[i + 4].kind == .Ident {
+            ns_idx = i + 4
+            ns = toks[ns_idx].text
+        }
+        let item = if ns_idx + 2 < toks.len() && toks[ns_idx + 1].kind == .Dot && toks[ns_idx + 2].kind == .Ident { toks[ns_idx + 2].text } else { "" }
+        if !is_allowed_std_ref(row, pkg, ns, item) {
+            let shown = if item.is_empty() { "std.${ns}" } else { "std.${ns}.${item}" }
+            out.push("${rel}:${line_of(text, tok.offset)}: '${shown}' not allowed; extend the '${row}' row in tools/allowlist.blood.")
+        }
+    }
+}
+
+fn extern_service_spans(toks: [Token]) -> Vec<TokSpan> {
+    let out = Vec.new<TokSpan>()
+    for i in 0..toks.len() {
+        if toks[i].kind != .Ident || toks[i].text != "extern" { continue }
+        if i + 1 >= toks.len() || toks[i + 1].text != "service" { continue }
+        let k = i + 2
+        while k < toks.len() && toks[k].kind != .LBrace { k = k + 1 }
+        if k < toks.len() { out.push(TokSpan { start: k, end: match_tok_pair(toks, k, .LBrace, .RBrace) }) }
+    }
+    out
+}
+
+fn check_gateway_with_notes(rel: str, text: str) -> (Vec<str>, Vec<str>) {
+    let out = Vec.new<str>()
+    let notes = Vec.new<str>()
+    let p = rel.replace("\\", "/")
+    if p.ends_with(".c") || p.ends_with(".h") { return (check_c_file(rel, text), notes) }
+    if base_name(p) == "package.blood" { return (check_ffi_manifest(rel, text), notes) }
+    if !p.ends_with(".blood") { return (out, notes) }
+    let toks = tokenize(text)
+    let pkg = top_pkg(p)
+    let is_test = p.ends_with("_tests.blood")
+    let is_crash = pkg == "crash" && !is_test
+    let is_prod = (pkg == "core" || pkg == "platform" || pkg == "app") && !is_test
+    let std_row = if pkg == "crash" { "crash" }
+        else if pkg == "regressions" { "regressions" }
+        else if is_test { "test" }
+        else if is_prod { "prod" }
+        else { "" }
+    if !std_row.is_empty() { check_std_allowlist(std_row, pkg, rel, text, toks.view_of(), mut out) }
+    let memfs_spans = memfs_provide_spans(toks.view_of())
+    let extern_spans = extern_service_spans(toks.view_of())
+    let cand_spans = if p == "tools/integrate.blood" { candidate_tok_spans(toks.view_of()) } else { Vec.new<TokSpan>() }
+    let seen_ext = Vec.new<str>()
+    for i in 0..toks.len() {
+        let tok = toks[i]
+        if tok.kind == .Ident {
+            let owners = symbol_allowed_files(tok.text)
+            let owned_here = !owners.is_empty() && in_list(p, owners.view_of())
+            if !owned_here && (!owners.is_empty() || is_bare_danger_win32(tok.text)) {
+                out.push("${rel}:${line_of(text, tok.offset)}: symbol '${tok.text}' forbidden here.")
+            }
+        }
+        let is_single_eq = tok.kind == .Eq && (i == 0 || toks[i - 1].kind != .Eq) && i + 1 < toks.len() && toks[i + 1].kind == .Str && in_tok_spans(i, extern_spans.view_of())
+        if is_single_eq {
+            let sym = toks[i + 1].text
+            let owners = symbol_allowed_files(sym)
+            if in_list(p, owners.view_of()) {
+                if in_list(sym, seen_ext.view_of()) {
+                    out.push("${rel}:${line_of(text, toks[i + 1].offset)}: duplicate extern symbol '${sym}' in ${p}.")
+                } else { seen_ext.push(sym.clone()) }
+            } else if !owners.is_empty() || is_bare_danger_win32(sym) || is_prod {
+                out.push("${rel}:${line_of(text, toks[i + 1].offset)}: extern symbol '${sym}' forbidden here.")
+            }
+        }
+        if tok.kind == .Ident && i + 2 < toks.len() && toks[i + 1].kind == .Dot && toks[i + 2].kind == .Ident {
+            let owner = tok.text
+            let meth = toks[i + 2].text
+            let w_owners = wrapper_allowed_files(owner, meth)
+            if !w_owners.is_empty() && !in_list(p, w_owners.view_of()) {
+                out.push("${rel}:${line_of(text, tok.offset)}: '${owner}.${meth}' forbidden here.")
+            }
+            if is_danger_fs_method(owner, meth) && p != "platform/platform.blood" {
+                if in_tok_spans(i, memfs_spans.view_of()) { continue }
+                if meth == "remove_tree" && in_tok_spans(i, cand_spans.view_of()) { continue }
+                if is_test || (is_crash && owner == "sys" && meth == "write_text") {
+                    if literal_path_in_call(toks.view_of(), i + 2, meth) is .Some((lit, off)) {
+                        out.push("${rel}:${line_of(text, off)}: '${owner}.${meth}' targets literal path '${lit}' outside TempDir.")
+                    } else {
+                        notes.push("${rel}:${line_of(text, tok.offset)}: note: '${owner}.${meth}' in test file (verify TempDir scope).")
+                    }
+                } else {
+                    out.push("${rel}:${line_of(text, tok.offset)}: '${owner}.${meth}' allowed only in platform/platform.blood.")
+                }
+            }
+        }
+    }
+    (out, notes)
+}

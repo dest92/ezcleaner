@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.23"
+  BLOOD_SHA256: "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"
+
+jobs:
+  check:
+    name: Check (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+
+      - name: Install Blood (pinned and verified)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          $url = "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/$archive"
+          $zip = Join-Path $env:RUNNER_TEMP $archive
+          $dest = Join-Path $env:RUNNER_TEMP "blood-$env:BLOOD_VERSION"
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:BLOOD_SHA256.ToLowerInvariant()) {
+            throw "SHA-256 mismatch for ${archive}: expected $env:BLOOD_SHA256, got $actual"
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+          $bloodExe = Get-ChildItem -LiteralPath $dest -Filter 'blood.exe' -Recurse | Select-Object -First 1
+          if (-not $bloodExe) {
+            throw "blood.exe not found in extracted $archive"
+          }
+          $binDir = $bloodExe.Directory.FullName
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Ensure LLVM/Clang and lld-link are available
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $llvmDir = 'C:\Program Files\LLVM\bin'
+          if ((Test-Path "$llvmDir\clang.exe") -and (Test-Path "$llvmDir\lld-link.exe")) {
+            $llvmDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          if (-not (Get-Command clang -CommandType Application -ErrorAction SilentlyContinue) -or -not (Get-Command lld-link -CommandType Application -ErrorAction SilentlyContinue)) {
+            if (-not (Test-Path "$llvmDir\clang.exe") -or -not (Test-Path "$llvmDir\lld-link.exe")) {
+              throw 'LLVM (clang and lld-link) not found on runner.'
+            }
+          }
+
+      - name: Verify toolchain
+        shell: pwsh
+        run: |
+          blood --version
+          clang --version
+          lld-link --version
+          just --version
+
+      - name: Fetch locked Blood packages
+        shell: pwsh
+        run: blood pkg fetch --frozen
+
+      - name: Run repository gates
+        shell: pwsh
+        run: just check-all
+
+      - name: Build app.main
+        shell: pwsh
+        run: blood build app.main

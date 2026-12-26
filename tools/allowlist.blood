@@ -1,0 +1,135 @@
+/// Reviewed allowlists: native symbol owners, product std refs, manifest link entries, and C calls.
+namespace tools
+
+/// Exact owning product file(s) for every allowed native/Win32 symbol.
+/// This replaces `allow_win_ro` and the `allow_fs` symbol boolean.
+fn symbol_allowed_files(sym: str) -> Vec<str> {
+    match sym {
+        "CreateFileW" => ["platform/win.blood", "platform/store.blood"],
+        "SetFileInformationByHandle" | "ez_hold_at" => ["platform/delete.blood"],
+        "CreateDirectoryW" | "ReadFile" | "WriteFile" | "FlushFileBuffers" |
+        "GetSecurityInfo" | "EqualSid" | "LocalFree" => ["platform/store.blood"],
+        "ez_open_at" | "GetTickCount64" | "GetTokenInformation" | "CloseHandle" |
+        "GetFileInformationByHandleEx" | "GetFinalPathNameByHandleW" |
+        "GetVolumeInformationByHandleW" | "GetDriveTypeW" | "GetLastError" |
+        "GetCurrentProcess" | "OpenProcessToken" | "GetUserProfileDirectoryW" |
+        "SHGetKnownFolderPath" | "CoTaskMemFree" | "lstrcpynW" |
+        "CreateToolhelp32Snapshot" | "Process32FirstW" | "Process32NextW" |
+        "RegGetValueW" | "RegOpenKeyExW" | "RegEnumKeyExW" | "RegEnumValueW" |
+        "RegCloseKey" => ["platform/win.blood"],
+        "ez_mask" | "ez_font" | "ez_render_in_software" | "ez_wait_for_input" |
+        "ez_wait_for_frame" | "ez_wait_plain" | "ez_release" | "ez_deny_timer" |
+        "ez_holds_timer" | "ez_repeat_pointer" | "ez_dress_window" |
+        "ez_animations_enabled" => ["app/main.blood"],
+        _ => [],
+    }
+}
+
+fn symbol_allowed_in_pkg(pkg: str, sym: str) -> bool {
+    let prefix = "${pkg}/"
+    for f in symbol_allowed_files(sym) {
+        if f.starts_with(prefix) { return true }
+    }
+    false
+}
+
+/// Exact files allowed to call wrapped native-service methods (`Service.method`).
+fn wrapper_allowed_files(svc: str, meth: str) -> Vec<str> {
+    if svc == "DeleteApi" {
+        return match meth {
+            "dispose" => ["platform/delete.blood"],
+            "hold_at" => ["platform/hold.blood"],
+            _ => [],
+        }
+    }
+    if svc == "Kernel32" && meth == "create_file" {
+        return ["platform/handles.blood", "platform/machine_win.blood", "regressions/run_fakes_tests.blood"]
+    }
+    if svc == "JournalApi" {
+        return match meth {
+            "make_dir" => ["platform/store.blood", "platform/delete.blood"],
+            "open" => ["platform/store.blood", "platform/store_tests.blood"],
+            "read" | "write" | "flush" | "owner" | "same_sid" | "free" => ["platform/store.blood"],
+            _ => [],
+        }
+    }
+    []
+}
+
+/// Pure `std` namespaces and types allowed as a whole in every package.
+fn is_pure_std_ns(ns: str) -> bool {
+    in_list(ns, [
+        "num", "text", "utf16", "mem", "time", "path", "hash", "compress",
+        "f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+        "Map", "Set", "Vec", "Option", "Result", "sync", "tasks",
+        "Malformed", "NotFound", "Overflow", "Tape",
+    ])
+}
+
+/// Effectful `std` names allowed by row ("prod", "test", "regressions", "crash").
+/// `std.os` and `std.net` have no entries here by default.
+fn is_allowed_std_ref(row: str, pkg: str, ns: str, item: str) -> bool {
+    if is_pure_std_ns(ns) { return true }
+    if ns == "sys" {
+        return match row {
+            "prod" => pkg == "platform" && in_list(item, ["Clock", "Fs", "IoError", "Random", "utf8_to_utf16_nul"]),
+            "test" => in_list(item, ["Clock", "Command", "Env", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Output", "Process", "Stdio", "argv_command", "run_batch", "utf8_to_utf16_nul", "write_text"]),
+            "regressions" => in_list(item, ["Clock", "Command", "Exit", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Process", "Random", "command", "utf8_to_utf16_nul", "write_text"]),
+            "crash" => in_list(item, ["Fs", "Host", "IoError", "Process", "write_text"]),
+            _ => false,
+        }
+    }
+    if ns == "perf" { return row == "test" && item == "heap_allocs" }
+    if ns == "test" { return (row == "test" && (item == "Asserts" || item == "TempDir")) || (row == "regressions" && item == "TempDir") }
+    false
+}
+
+/// Exact `windows: Link` entries allowed per package manifest.
+fn pkg_link_allowed(pkg: str, field: str) -> Vec<str> {
+    if pkg == "platform" {
+        return match field {
+            "c_sources" => ["native/open.c", "native/clean.c"],
+            "libs" => ["kernel32", "advapi32", "userenv", "shell32", "ole32", "ntdll"],
+            _ => [],
+        }
+    }
+    if pkg == "app" {
+        return match field {
+            "c_sources" => ["native.c"],
+            "c_flags" => ["-std=c23"],
+            "libs" => ["dwmapi", "uxtheme", "user32"],
+            "ld_flags" => ["-Wl,/SUBSYSTEM:WINDOWS"],
+            _ => [],
+        }
+    }
+    []
+}
+
+/// Exact external calls allowed per C source file (file's own defs and C keywords excluded).
+/// `.None` means the C/H file itself is unlisted and refused.
+fn allowed_c_calls(rel: str) -> Option<Vec<str>> {
+    match rel {
+        "platform/native/open.c" | "platform/native/clean.c" => .Some([
+            "InitializeObjectAttributes", "NtCreateFile", "RtlNtStatusToDosError",
+        ]),
+        "app/native.c" => .Some([
+            "CloseHandle", "CreateIconFromResourceEx", "CreateWaitableTimerExW",
+            "DestroyIcon", "DwmSetWindowAttribute", "EnumThreadWindows",
+            "GetCurrentProcess", "GetCurrentThreadId", "GetCursorPos",
+            "GetFileAttributesW", "GetHandleInformation", "GetModuleFileNameW", "GetProcessAffinityMask",
+            "GetWindowLongPtrW", "GetWindowThreadProcessId", "MAKELPARAM",
+            "memcpy", "MsgWaitForMultipleObjectsEx", "PostMessageW", "RGB",
+            "ScreenToClient", "SendMessageW", "SetEnvironmentVariableW",
+            "SetProcessAffinityMask", "SetWaitableTimer", "SetWindowThemeAttribute",
+            "SystemParametersInfoW", "wcscat", "WideCharToMultiByte", "WindowFromPoint",
+        ]),
+        _ => .None,
+    }
+}
+
+fn c_keywords() -> Vec<str> {
+    [
+        "if", "for", "while", "switch", "return", "sizeof", "typeof",
+        "alignof", "_Alignof", "_Static_assert", "defined", "else", "do", "case", "default",
+    ]
+}
