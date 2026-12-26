@@ -48,6 +48,34 @@ test "t0073 an answer holds only for the values it was given for" {
     }
 }
 
+/// Review 0039 F1.
+test "t0073 an answer is judged before the values, also when they are ours or the earlier ones" {
+    for t in core.every_tweak() {
+        for ours in [true, false] {
+            for keep in [false, true] {
+                let p = changed(t, 0, foreign(t))
+                defer away(move p)
+                let old = values(p, t)
+                // Another program puts a value there that would be no conflict by itself.
+                let back_to = if ours { on(t) } else { earlier(t)[0].clone() }
+                set(p, t, 0, back_to[0].clone())
+                let n = writes(p)
+                let now = values(p, t)
+                assert back(p, t, .Some(platform.Answer { keep, seen: old })) is .Conflict { now: told } && told == now
+                assert writes(p) == n && values(p, t) == now && state(p, t) == .On
+                // Asked again with what is there, the user still decides.
+                if keep {
+                    assert back(p, t, .Some(platform.Answer { keep, seen: now.clone() })) is .Kept
+                    assert writes(p) == n && values(p, t) == now && !(state(p, t) is .On)
+                } else {
+                    assert back(p, t, .Some(platform.Answer { keep, seen: now.clone() })) is .Restored
+                    assert values(p, t) == earlier(t)[0]
+                }
+            }
+        }
+    }
+}
+
 test "t0073 a value of an unknown type can be kept but not replaced" {
     for t in core.every_tweak() {
         let odd: Option<core.Value> = .Some(core.Value { kind: 3, data: [7] })

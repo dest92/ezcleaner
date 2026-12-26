@@ -215,18 +215,17 @@ pub fn undo(t: core.Tweak, answer: Option<Answer>) -> Undone needs { Store, Regi
     mine(r, me)?
     if r.state == .Closed { fail Why.Already }
     let now = live(t)?
-    if !ours_or_earlier(r, now) {
-        match answer {
-            .None => return .Conflict(now),
-            .Some(a) => {
-                if a.seen != now { return .Conflict(now) }
-                if a.keep {
-                    advance(mut r, .Closed)?
-                    return .Kept
-                }
-                // We never overwrite what we could not put there.
-                if !known(t, now) { fail Why.Unexpected }
+    // The answer comes first: it is about what the user saw, whatever the value is now.
+    match answer {
+        .None => { if !ours_or_earlier(r, now) { return .Conflict(now) } }
+        .Some(a) => {
+            if a.seen != now { return .Conflict(now) }
+            if a.keep {
+                advance(mut r, .Closed)?
+                return .Kept
             }
+            // We never overwrite what we could not put there.
+            if !known(t, now) { fail Why.Unexpected }
         }
     }
     advance(mut r, .Open)?
