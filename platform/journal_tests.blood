@@ -65,3 +65,19 @@ test "journal: damage anywhere in the batch after the newest record is a gap" {
         assert read(data) == .Some((0, ahead <= BATCH))
     }
 }
+
+test "journal: every code is written and read as the same step, and no other code is" {
+    let steps = [Step.Start, Step.Intent, Step.Requested, Step.Skipped, Step.Unknown, Step.Unattempted, Step.Reset]
+    for i in 0..steps.len() {
+        let raw = encode(entry_of(5, steps[i]))
+        assert word(raw.view_of(), 8) == i + 1
+        assert decode(raw.view_of(), 5) == .Some(entry_of(5, steps[i]))
+    }
+    for code in [0u8, 8, 255] {
+        let raw = encode(entry_of(5, .Intent))
+        raw[8] = code
+        let sum = std.hash.xxh64(raw.view_of()[0..RECORD - 8], 0)
+        for i in 0..8u64 { raw[RECORD - 8 + i] = (sum >> (8 * i) & 0xFF).to_u8() }
+        assert decode(raw.view_of(), 5) is .None
+    }
+}

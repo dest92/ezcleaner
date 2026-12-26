@@ -1,0 +1,32 @@
+/// t0053 (contract S12): the code of every outcome on disk, with the run it belongs to.
+namespace regressions.t0053
+
+test "t0053 every outcome has its own code, row, file and run on disk" {
+    provide { platform.Store.Memory(regressions.journal.disk(regressions.journal.Disk {})) } {
+        assert regressions.journal.run(1, 1).len() == 1
+        let j = platform.journal()?
+        // Records 0 to 2 are an earlier run, so this one has a number that is not zero.
+        j.begin()?
+        let rows: Vec<platform.Mark> = [regressions.journal.mark(i) for i in 0..4u64]
+        j.intend(rows.view_of())?
+        assert platform.journal()?.unknown == 4
+        j.settle([platform.Outcome.Requested, platform.Outcome.Skipped(.Busy), platform.Outcome.Unknown,
+            platform.Outcome.Unattempted])?
+        let raw = platform.Store.load()?
+        // Start, four intents, four results: step, row and the low half of the file ID.
+        let codes = [1u64, 2, 2, 2, 2, 3, 4, 5, 6]
+        for i in 0..9u64 {
+            let at = 128 * (3 + i)
+            assert word(raw, at + 8) == codes[i] && word(raw, at + 16) == 3 + i && word(raw, at + 24) == 3
+            if i > 0 { assert word(raw, at + 32) == (i - 1) % 4 && word(raw, at + 56) == (i - 1) % 4 + 100 }
+        }
+        let end = platform.journal()?
+        assert end.unknown == 0 && !end.gap
+    }
+}
+
+pub fn word(raw: Vec<u8>, at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8u64 { v |= raw[at + i].to_u64() << (8 * i) }
+    v
+}
