@@ -1,0 +1,21 @@
+namespace core
+
+@derive(Copy, Eq) pub enum Kind { Temp, Cache, AdminTemp, AdminFile, Managed }
+@derive(Copy, Eq) pub enum Age { Invalid, Recent, Week, Unused }
+@derive(Copy) pub struct Facts {
+    kind: Kind, age: Age, advanced: bool, elevated: bool,
+    checked: bool, unchanged: bool, confirmed: bool, isolated: bool
+}
+pub fn eligible(k: Kind, age: Age) -> bool {
+    match k {
+        .Temp | .AdminTemp => age is .Week,
+        .Cache | .AdminFile => age is .Week || age is .Recent,
+        .Managed => age is .Unused,
+    }
+}
+pub fn allow(f: Facts) -> bool {
+    let admin = !(f.kind is .Temp || f.kind is .Cache)
+    eligible(f.kind, f.age) && f.checked && f.unchanged && f.confirmed
+        && f.advanced == admin && f.elevated == admin
+        && (!admin || f.kind is .Managed || f.isolated)
+}

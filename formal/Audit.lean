@@ -12,3 +12,12 @@ import Examples
 #print axioms identity_mutant
 #print axioms link_mutant
 #print axioms confirmation_mutant
+#print axioms age_sound
+#print axioms chain_sound
+#print axioms attempt_safe
+#print axioms original_object
+#print axioms frame
+#print axioms round_trip
+#print axioms week_cutoff
+#print axioms missing_skip
+#print axioms unconfirmed_history
