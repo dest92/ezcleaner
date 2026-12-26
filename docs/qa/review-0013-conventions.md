@@ -63,7 +63,7 @@ Contract evidence:
 
 ## Environment
 
-Windows 11 x64; Blood 0.0.23; review date 2026-12-26. Scratch work under `C:/Users/matug/AppData/Local/Temp/ezc-conv-review/`; real worktree and repository untouched except this report.
+Windows 11 x64; Blood 0.0.23; review date 2026-12-26. Scratch work under `C:/Users/<user>/AppData/Local/Temp/ezc-conv-review/`; real worktree and repository untouched except this report.
 
 ## Evidence still pending
 
