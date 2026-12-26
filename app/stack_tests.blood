@@ -1,0 +1,101 @@
+/// The layers that `main` provides, on real files inside a TempDir.
+namespace app
+
+/// Ten seconds ahead: a file just written would seem to come from the future.
+priv layer std.sys.Clock.Later: std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sys.Clock.wall().ns + 10_000_000_000 } }
+    ..
+}
+
+/// `LocalAppData` inside a TempDir, and everything personal nowhere.
+priv layer platform.Folders.Temp(home: str): platform.Folders needs { platform.Folders } {
+    fn known(f: platform.Folder, _fallback: bool) -> str fails { platform.NoFolder } {
+        match f {
+            .Local => "${home}\\AppData\\Local"
+            .Roaming => "${home}\\AppData\\Roaming"
+            .Documents | .Desktop | .Pictures | .Music | .Videos | .Downloads | .OneDrive => "Z:\\Mine"
+        }
+    }
+    fn profile() -> str fails { platform.NoFolder } { home.clone() }
+}
+
+test "the app's own stack, on real files in a TempDir, finds them, deletes nothing and says so" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path().replace("/", "\\")
+        let shaders = "${home}\\AppData\\Local\\D3DSCache"
+        std.sys.Fs.make_dir_all(shaders)?
+        std.sys.Fs.make_dir_all("${home}\\AppData\\Roaming")?
+        for name in ["a", "b"] { std.sys.write_text("${shaders}\\${name}", "12345")? }
+        provide { Native, std.tasks.PoolTasks, platform.Windows, platform.Folders.Temp(home), std.sys.Clock.Later } {
+            let wire = app.Wire.new()
+            scope {
+                let worker = fork { serve(wire) }
+                let a = app.App.new()
+                let _ = wait_for(mut a, wire)
+                assert a.state.screen is .Clean
+                assert a.state.found[app.place_of(.Shader)] == app.Sum { files: 2, bytes: 10 }
+                a.send(.AskClean, OPENED)
+                let _ = wait_for(mut a, wire)
+                assert a.state.screen is .Confirm
+                a.send(.Wake, OPENED + 5_000 * MS)
+                a.send(.Clean, OPENED + 5_000 * MS)
+                let _ = wait_for(mut a, wire)
+                assert a.state.screen is .Done && a.report.tally.requested == app.Sum {} && a.report.tally.skipped == 2
+                for ix in 0..2u64 { assert a.report.fate(ix) == app.Fate.Skipped(.Denied) }
+                // A second copy cannot open the journal, and says that.
+                let other = app.Wire.new()
+                let second = fork { serve(other) }
+                let b = app.App.new()
+                let _ = wait_for(mut b, other)
+                assert b.state.screen == app.Screen.Halt(.Running)
+                wire.hang_up()
+                worker.join_ok()
+                // Once the first one is closed, trying again works.
+                b.send(.Rescan, OPENED)
+                let _ = wait_for(mut b, other)
+                assert b.state.screen is .Clean && b.state.found[app.place_of(.Shader)].files == 2
+                other.hang_up()
+                second.join_ok()
+                other.release()
+            }
+            wire.release()
+        }
+        for name in ["a", "b"] { assert std.sys.Fs.read_text("${shaders}\\${name}")? == "12345" }
+    }
+}
+
+priv layer platform.Machine.Boss: platform.Machine needs { platform.Machine } {
+    fn elevated() -> bool fails { platform.Unreadable } { true }
+    ..
+}
+
+test "opened as administrator it explains why it stops, and leaves no journal behind" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path().replace("/", "\\")
+        std.sys.Fs.make_dir_all("${home}\\AppData\\Local")?
+        provide { Native, std.tasks.PoolTasks, platform.Windows, platform.Folders.Temp(home), platform.Machine.Boss } {
+            let wire = app.Wire.new()
+            scope {
+                let worker = fork { serve(wire) }
+                let a = app.App.new()
+                let _ = wait_for(mut a, wire)
+                assert a.state.screen == app.Screen.Halt(.Elevated)
+                wire.hang_up()
+                worker.join_ok()
+            }
+            wire.release()
+        }
+        assert std.sys.Fs.list("${home}\\AppData\\Local")?.is_empty()
+    }
+}
+
+test "the notice of a build that cannot delete goes with the fence it provides" {
+    provide { std.sys.SystemFs } {
+        let main = std.sys.Fs.read_text("app/main.blood")?
+        assert LOCKED == main.contains("platform.Fence.Shut, platform.Engine.Win") && !main.contains("platform.Native")
+    }
+}

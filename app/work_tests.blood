@@ -40,7 +40,8 @@ test "the first scan leads to the first screen with what it found" {
     provide { Still } {
         let d = waiting(.Scan { asks: false })
         hear(mut d, .Scanned(sample_scan(ALL, .Some(d.proofs.ticket))))
-        assert d.app.state.screen is .Clean && !d.app.state.is_busy && d.app.orders.is_empty()
+        assert d.app.state.screen is .Clean && !d.app.state.is_busy && d.app.report.preview.ticket is .None
+        assert d.app.orders.len() == 1 && d.app.orders[0] is .Void
         assert shows(d, ["3,4 GB", "1,6 GB", "920 MB"])
     }
 }

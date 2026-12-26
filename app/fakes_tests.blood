@@ -52,11 +52,9 @@ priv layer platform.Machine.One: platform.Machine {
     fn elevated() -> bool fails { platform.Unreadable } { false }
 }
 
-priv layer std.sys.Clock.One: std.sys.Clock {
-    fn now() -> u64 { 0 }
+priv layer std.sys.Clock.One: std.sys.Clock needs { std.sys.Clock } {
     fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 2_000_000_000_000_000_000 } }
-    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
-    fn sleep(_d: std.time.Duration) { () }
+    ..
 }
 
 /// Its journal is sound the first time it is asked and damaged after that.
@@ -103,7 +101,7 @@ priv fn leave(w: std.sync.Shared<std.sync.Mutex<World>>) { std.sync.Shared.with_
 /// One directory or row. Answers how many there are.
 priv fn reach(w: std.sync.Shared<std.sync.Mutex<World>>) -> u64 needs { std.tasks.Tasks } {
     let (steps, ms) = std.sync.Shared.with_mutex(w, { mut s => (s.steps, s.step_ms) })
-    if ms > 0 { try { std.tasks.sleep(std.time.nanos(ms * 1_000_000))? } catch { std.tasks.Cancelled { .. } => {} } }
+    if ms > 0 { try { std.tasks.sleep(std.time.nanos(ms * 1_000_000))? } catch { std.tasks.Cancelled { .. } => { assert false } } }
     steps
 }
 

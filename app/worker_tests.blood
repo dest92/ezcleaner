@@ -6,7 +6,7 @@ priv fn world(move w: World) -> std.sync.Shared<std.sync.Mutex<World>> { std.syn
 priv fn seen(w: std.sync.Shared<std.sync.Mutex<World>>) -> World { std.sync.Shared.with_mutex(w, { mut s => World { calls: s.calls.clone(), ..s } }) }
 
 /// The worker of the app with `platform.Cleaner.Script` in place of the engine.
-priv fn scripted(wire: app.Wire, move w: std.sync.Shared<std.sync.Mutex<World>>, p: Proofs) needs { std.tasks.Tasks, std.sys.Clock, std.sys.Random } {
+priv fn scripted(wire: app.Wire, move w: std.sync.Shared<std.sync.Mutex<World>>, p: Proofs) needs { std.tasks.Tasks } {
     let .Some(first) = wire.next() else { drop_world(move w); return }
     provide { platform.Cleaner.Script(move w, p) } { app.work(wire, first) }
 }
@@ -62,7 +62,7 @@ test "a slow scan runs off the window's thread, then the confirmed clean, one ca
         }
         wire.release()
         let s = seen(w)
-        assert s.calls.len() == 3 && s.calls[0] == "scan 6" && s.calls[1] == "scan 5" && s.calls[2] == "clean"
+        assert std.text.join(s.calls, ", ") == "scan 6, cancel, scan 5, clean"
         assert s.most == 1 && s.now == 0
         drop_world(move w)
     }
@@ -92,7 +92,8 @@ test "a scan can be cancelled at each directory and goes no further" {
             let s = seen(w)
             // 18 directories in a whole scan: the second one, after a part of the first.
             assert s.reached >= 18 + at && s.reached < 18 + 18
-            assert s.calls.len() == 3 && s.calls[1] == "cancel" && s.most == 1
+            // Closing may come before the last cancel.
+            assert std.text.join(s.calls, ", ").starts_with("scan 6, cancel, scan 6") && s.most == 1
             drop_world(move w)
         }
     }
@@ -218,83 +219,11 @@ test "the engine's stops reach the screen, and a damaged journal can be emptied"
         }
         let (screens, calls) = led(World { fails: .Some(.Journal) }, [.Mend, .Empty])
         assert screens[0] == app.Screen.Halt(.Journal) && screens[1] is .Reset && screens[2] is .Clean
-        assert calls.len() == 4 && calls[0] == "scan 6" && calls[1] == "damaged" && calls[2] == "reset" && calls[3] == "scan 6"
+        assert std.text.join(calls, ", ").starts_with("scan 6, damaged, reset, scan 6")
         // It turns out sound, or cannot be mended: neither is offered for ever.
         let (sound, _) = led(World { fails: .Some(.Journal), unmendable: .Some(.Ticket) }, [.Mend])
         assert sound[1] == app.Screen.Halt(.Journal)
         let (stuck, _) = led(World { fails: .Some(.Journal), unmendable: .Some(.Journal) }, [.Mend])
         assert stuck[1] == app.Screen.Halt(.Store)
-    }
-}
-
-/// Ten seconds ahead: a file just written would seem to come from the future.
-priv layer std.sys.Clock.Later: std.sys.Clock needs { std.sys.Clock } {
-    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sys.Clock.wall().ns + 10_000_000_000 } }
-    ..
-}
-
-/// `LocalAppData` inside a TempDir, and everything personal nowhere.
-priv layer platform.Folders.Temp(home: str): platform.Folders needs { platform.Folders } {
-    fn known(f: platform.Folder, _fallback: bool) -> str fails { platform.NoFolder } {
-        match f {
-            .Local => "${home}\\AppData\\Local"
-            .Roaming => "${home}\\AppData\\Roaming"
-            .Documents | .Desktop | .Pictures | .Music | .Videos | .Downloads | .OneDrive => "Z:\\Mine"
-        }
-    }
-    fn profile() -> str fails { platform.NoFolder } { home.clone() }
-}
-
-test "the app's own stack, on real files in a TempDir, finds them, deletes nothing and says so" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live } {
-        let t = std.r#test.TempDir.with_prefix("ezc")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let home = t.path().replace("/", "\\")
-        let shaders = "${home}\\AppData\\Local\\D3DSCache"
-        std.sys.Fs.make_dir_all(shaders)?
-        std.sys.Fs.make_dir_all("${home}\\AppData\\Roaming")?
-        for name in ["a", "b"] { std.sys.write_text("${shaders}\\${name}", "12345")? }
-        provide { Native, std.tasks.PoolTasks, platform.Windows, platform.Folders.Temp(home), std.sys.Clock.Later } {
-            let wire = app.Wire.new()
-            scope {
-                let worker = fork { serve(wire) }
-                let a = app.App.new()
-                let _ = wait_for(mut a, wire)
-                assert a.state.screen is .Clean
-                assert a.state.found[app.place_of(.Shader)] == app.Sum { files: 2, bytes: 10 }
-                a.send(.AskClean, OPENED)
-                let _ = wait_for(mut a, wire)
-                assert a.state.screen is .Confirm
-                a.send(.Wake, OPENED + 5_000 * MS)
-                a.send(.Clean, OPENED + 5_000 * MS)
-                let _ = wait_for(mut a, wire)
-                assert a.state.screen is .Done && a.report.tally.requested == app.Sum {} && a.report.tally.skipped == 2
-                for ix in 0..2u64 { assert a.report.fate(ix) == app.Fate.Skipped(.Denied) }
-                // A second copy cannot open the journal, and says that.
-                let other = app.Wire.new()
-                let second = fork { serve(other) }
-                let b = app.App.new()
-                let _ = wait_for(mut b, other)
-                assert b.state.screen == app.Screen.Halt(.Running)
-                wire.hang_up()
-                worker.join_ok()
-                // Once the first one is closed, trying again works.
-                b.send(.Rescan, OPENED)
-                let _ = wait_for(mut b, other)
-                assert b.state.screen is .Clean && b.state.found[app.place_of(.Shader)].files == 2
-                other.hang_up()
-                second.join_ok()
-                other.release()
-            }
-            wire.release()
-        }
-        for name in ["a", "b"] { assert std.sys.Fs.read_text("${shaders}\\${name}")? == "12345" }
-    }
-}
-
-test "the notice of a build that cannot delete goes with the fence it provides" {
-    provide { std.sys.SystemFs } {
-        let main = std.sys.Fs.read_text("app/main.blood")?
-        assert LOCKED == main.contains("platform.Fence.Shut, platform.Engine.Win") && !main.contains("platform.Native")
     }
 }

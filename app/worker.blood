@@ -25,7 +25,7 @@ pub enum News {
 }
 
 /// What the work has seen so far.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Pace {
     /// By place in `CATEGORIES`.
     pub sums: [app.Sum; 6] = [app.Sum {}; 6]
@@ -76,7 +76,7 @@ pub fn Wire.hear(l: app.Wire) -> Option<app.News> {
     }
 }
 
-pub fn Wire.now(l: app.Wire) -> app.Pace { l.pace.with { mut p => p } }
+pub fn Wire.now(l: app.Wire) -> app.Pace { l.pace.with { mut p => p.clone() } }
 
 /// The window is gone: the work under way ends after its current step and no other starts.
 pub fn Wire.hang_up(l: app.Wire) {

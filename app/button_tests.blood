@@ -50,7 +50,7 @@ test "enter and then enter, or holding it, stops at the confirmation" {
         assert d.app.state.screen is .Confirm
         at(mut w, mut d, 4_000)
         tab_to(mut w, mut d, 2)
-        let held = d.app.state
+        let held = d.app.state.clone()
         app.update(mut held, .Strike { at_ns: d.now_ns, repeat: true }, d.now_ns)
         assert held.screen is .Confirm
         press(mut w, mut d, .Enter)

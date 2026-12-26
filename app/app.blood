@@ -37,7 +37,7 @@ pub fn App.new() -> app.App {
 
 /// Applies `msg` and starts what it shows.
 pub fn App.send(mut a: app.App, msg: app.Msg, now_ns: u64) {
-    let before = a.state
+    let before = a.state.clone()
     app.update(mut a.state, msg, now_ns)
     if !before.is_busy && a.state.is_busy { a.order(before.screen) }
     if before.screen is .Confirm && a.state.screen is .Clean { a.void() }
@@ -88,7 +88,7 @@ priv fn App.void(mut a: app.App) {
 
 /// Takes the answer of the worker.
 pub fn App.hear(mut a: app.App, move news: app.News, now_ns: u64) {
-    let before = a.state
+    let before = a.state.clone()
     let was_ended = before.is_ending
     a.state.is_busy = false
     a.state.is_ending = false
@@ -128,7 +128,13 @@ priv fn App.take_preview(mut a: app.App, move preview: platform.Preview, was_end
         a.state.screen = if asks { .Clean } else { .Halt(.Cancelled) }
         return
     }
-    if asks { a.report.renew(move preview, a.state.picked) } else { a.report = app.Report.new(move preview) }
+    if asks {
+        a.report.renew(move preview, a.state.picked)
+    } else {
+        // Its ticket covers categories that are not ticked. Voiding it also frees its rows.
+        a.report = app.Report.new(move preview)
+        a.void()
+    }
     a.state.found = a.report.found
     a.state.screen = if !asks || a.state.total().files == 0 { .Clean } else if a.report.preview.ticket is .None { .Halt(.Ticket) } else { .Confirm }
 }

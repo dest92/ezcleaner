@@ -123,7 +123,6 @@ pub enum Msg {
     Read(i64)
 }
 
-@derive(Copy)
 pub struct State {
     pub screen: app.Screen = .Scan { asks: false }
     pub picked: [bool; 6] = [false; 6]
