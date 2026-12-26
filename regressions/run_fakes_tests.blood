@@ -2,8 +2,14 @@
 /// says about folders, processes, restarts and time comes from the test.
 namespace regressions.run
 
-/// Every Windows call the run makes.
-pub bundle Native = { platform.Kernel32, platform.Userenv, platform.Advapi32, platform.JournalApi, platform.DeleteApi }
+/// Every Windows call the run makes, and the test's own way to keep a file open.
+pub bundle Native = { platform.Native, Reader }
+
+priv extern service Reader {
+    fn open(@ptr path: [u16], access: u32, share: u32, security: u64, disposition: u32, flags: u32,
+        template: u64) -> i64 = "CreateFileW";
+    fn close(handle: i64) -> i32 = "CloseHandle";
+}
 
 pub struct World {
     /// Files made now are eight days old for the engine.
@@ -203,7 +209,7 @@ pub fn put(path: str, text: str = "1") needs { std.sys.Fs } fails { std.sys.IoEr
 pub fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
 
 /// A profile inside a new yard of `t`.
-pub fn yard(t: str) -> platform.Yard needs { std.sys.Fs, platform.Kernel32, platform.JournalApi }
+pub fn yard(t: str) -> platform.Yard needs { std.sys.Fs, platform.Native }
     fails { platform.Fault, std.sys.IoError } {
     let y = platform.yard(t)?
     for d in ["Local\\Temp", "Local\\D3DSCache", "Roaming"] { std.sys.Fs.make_dir_all("${y.path}\\AppData\\${d}")? }
@@ -213,31 +219,27 @@ pub fn yard(t: str) -> platform.Yard needs { std.sys.Fs, platform.Kernel32, plat
 /// Scans, confirms and cleans, with the plot in between.
 pub fn clean(y: platform.Yard, w: std.sync.Shared<std.sync.Mutex<World>>,
     d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>, categories: [core.Category]) -> Ran
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Plot, platform.Kernel32, platform.Userenv, platform.Advapi32,
-        platform.JournalApi, platform.DeleteApi } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Plot, platform.Native } {
     provide { platform.Store.Memory(d.share()), platform.Fence.Around(y) } { run(y.path, w, categories) }
 }
 
 /// The same with the lock the app has.
 pub fn locked(home: str, w: std.sync.Shared<std.sync.Mutex<World>>,
     d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>, categories: [core.Category]) -> Ran
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Plot, platform.Kernel32, platform.Userenv, platform.Advapi32,
-        platform.JournalApi, platform.DeleteApi } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Plot, platform.Native } {
     provide { platform.Store.Memory(d.share()), platform.Fence.Shut } { run(home, w, categories) }
 }
 
 /// `home` is not in the yard that the fence knows.
 pub fn elsewhere(home: str, y: platform.Yard, w: std.sync.Shared<std.sync.Mutex<World>>,
     d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>, categories: [core.Category]) -> Ran
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Plot, platform.Kernel32, platform.Userenv, platform.Advapi32,
-        platform.JournalApi, platform.DeleteApi } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Plot, platform.Native } {
     provide { platform.Store.Memory(d.share()), platform.Fence.Around(y) } { run(home, w, categories) }
 }
 
 /// The real session and run over whatever journal and fence there are, among canaries.
 pub fn run(home: str, w: std.sync.Shared<std.sync.Mutex<World>>, categories: [core.Category]) -> Ran
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Plot, platform.Kernel32, platform.Userenv, platform.Advapi32,
-        platform.JournalApi, platform.DeleteApi, platform.Store, platform.Fence } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Plot, platform.Native, platform.Store, platform.Fence } {
     provide { platform.Volumes.Win, platform.Disk.Win, platform.Machine.Win, platform.Machine.Told(w.share()),
         std.sys.Clock.Ahead(w.share()), platform.Folders.Home(home, w.share()), platform.Fence.Count(w.share()),
         platform.Engine.Win, platform.Cleaner.Live } {
@@ -268,15 +270,15 @@ priv fn session(w: std.sync.Shared<std.sync.Mutex<World>>, categories: [core.Cat
 }
 
 /// Opens a file for reading and shares `share` with others.
-pub fn hold(path: str, share: u32) -> i64 needs { platform.Kernel32 } fails { std.NotFound } {
+pub fn hold(path: str, share: u32) -> i64 needs { Reader } fails { std.NotFound } {
     let wide = std.sys.utf8_to_utf16_nul(path)
     // GENERIC_READ, OPEN_EXISTING
-    let h = platform.Kernel32.create_file(wide.view_of(), 0x8000_0000, share, 0, 3, 0, 0)
+    let h = Reader.open(wide.view_of(), 0x8000_0000, share, 0, 3, 0, 0)
     if h == -1 { fail std.NotFound {} }
     h
 }
 
-pub fn let_go(held: Vec<i64>) needs { platform.Kernel32 } { for h in held { let _ = platform.Kernel32.close(h) } }
+pub fn let_go(held: Vec<i64>) needs { Reader } { for h in held { let _ = Reader.close(h) } }
 
 /// A folder of its own for each case.
 pub fn made(t: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {

@@ -26,8 +26,9 @@ priv const RECORD: u64 = 128
 priv const SLOTS: u64 = 8_192
 // "EZJ" and the format version, little endian.
 priv const MAGIC: u64 = 0x014A_5A45
-// No run ever gets here, so a record above it is damage, and adding to one below cannot overflow.
-priv const LAST_SEQ: u64 = std.u64.MAX / 2
+// The highest number a record may have, and a multiple of SLOTS, so a reset never passes it. A
+// run starts at most half way there and could not write the other half in its life.
+priv const LAST_SEQ: u64 = 1 << 62
 
 /// `Start` opens a new journal in the same space. What is before it is history. `Reset` too,
 /// and tells that what was there is lost.
@@ -106,12 +107,16 @@ pub fn journal() -> Journal needs { Store } fails { Lost } {
     let data = Store.load()?
     // The first reservation did not finish, and no run starts before it does.
     if data.len() < JOURNAL_BYTES && blank(data.view_of()) {
-        let zeros: Vec<u8> = Vec.filled<u8>(JOURNAL_BYTES, 0)
-        Store.put(0, zeros.view_of())?
-        Store.flush()?
+        wipe()?
         return Journal { unknown: 0, gap: false, next: 0 }
     }
     judge(data.view_of())?
+}
+
+priv fn wipe() needs { Store } fails { Lost } {
+    let zeros: Vec<u8> = Vec.filled<u8>(JOURNAL_BYTES, 0)
+    Store.put(0, zeros.view_of())?
+    Store.flush()?
 }
 
 priv fn records(data: [u8]) -> Vec<Option<Record>> {
@@ -152,8 +157,8 @@ priv fn ahead_torn(data: [u8], slots: [Option<Record>], last: u64) -> bool {
 }
 
 /// Walks from the newest record to the start of its run. Damage within the last batch is a
-/// torn write, and so is the end of a full ring when the next write was cut (`ahead`), because
-/// it goes over the oldest records. Anywhere else the journal is lost.
+/// torn write. So is the oldest record of a full ring when the next write stopped in the middle
+/// of it (`ahead`). Anywhere else the journal is lost.
 priv fn look_back(slots: [Option<Record>], last: u64, ahead: bool) -> Journal fails { Lost } {
     let gap = ahead
     let done: Set<u64> = Set.new<u64>()
@@ -163,7 +168,7 @@ priv fn look_back(slots: [Option<Record>], last: u64, ahead: bool) -> Journal fa
         if d > last { break }
         let good = match slots[(last - d) % SLOTS] { .Some(r) => r.seq == last - d, .None => false }
         if !good {
-            if ahead && d >= SLOTS - BATCH { started = true; break }
+            if ahead && d == SLOTS - 1 { started = true; break }
             if d >= BATCH { fail Lost {} }
             gap = true
             continue
@@ -191,7 +196,8 @@ pub fn reset_journal() needs { Store } fails { Lost } {
     if sound || data.len() > JOURNAL_BYTES { fail Lost {} }
     let above: u64 = 0
     for r in records(data.view_of()) {
-        if r is .Some(x) { if x.seq <= LAST_SEQ && x.seq >= above { above = (x.seq / SLOTS + 1) * SLOTS } }
+        // One at the limit itself is in slot 0, which the reset record replaces.
+        if r is .Some(x) { if x.seq < LAST_SEQ && x.seq >= above { above = (x.seq / SLOTS + 1) * SLOTS } }
     }
     // One sector, so all or nothing, and newer than every run. Only once it is on disk is the
     // rest cleared or added: old records never outlive the reset, wherever the power goes.
@@ -206,6 +212,12 @@ pub fn reset_journal() needs { Store } fails { Lost } {
 /// Starts a new journal for one run. What an earlier one left open was reported by now.
 pub fn Journal.begin(mut j: Journal) needs { Store } fails { Lost } {
     if j.phase is .Dead || !j.batch.is_empty() { fail Lost {} }
+    if j.next > LAST_SEQ / 2 {
+        // Numbers start again in an empty ring.
+        j.phase = .Dead
+        wipe()?
+        j.next = 0
+    }
     j.run = j.next
     let mark = Mark { row: 0, id: NOBODY }
     j.append([Record { seq: j.next, run: j.run, step: .Start, mark }])?

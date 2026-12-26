@@ -31,13 +31,13 @@ priv fn die(at: u64, count: std.sync.Shared<std.sync.Mutex<u64>>) needs { std.sy
 /// `crash <local> <step>`: two batches of two rows, touched only.
 /// `crash clean <folder> <step>`: a real clean in a new yard of that folder.
 pub fn main() fails { platform.Stop, platform.Lost, platform.Fault, std.sys.IoError, std.Malformed, std.Overflow } {
-    provide { std.sys.Host, platform.Kernel32, platform.Userenv, platform.JournalApi } {
+    provide { std.sys.Host, platform.Native } {
         let args = std.os.args()
         if args[0] == "clean" {
             let step = std.num.parse_u64(args[2])?
             let y = platform.yard(args[1])?
             fill(y, args[1])?
-            provide { platform.Advapi32, platform.DeleteApi, platform.Store.Win("${y.path}\\AppData\\Local") } {
+            provide { platform.Store.Win("${y.path}\\AppData\\Local") } {
                 clean(y, args[1], step)?
             }
             return

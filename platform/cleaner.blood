@@ -100,7 +100,10 @@ pub layer Cleaner.Live: Cleaner
         claim(desk)?
         defer yield_desk(desk)
         clear(desk)
-        let whole = try { let _ = Engine.past()?; true } catch { why => why != Stop.Journal }
+        let whole = try { let _ = Engine.past()?; true } catch {
+            Stop.Journal => false,
+            why => fail why,
+        }
         if whole { fail Stop.Ticket }
         match draw() {
             .Some(t) => {
@@ -122,11 +125,17 @@ pub layer Cleaner.Live: Cleaner
     }
 }
 
+/// The folders, asked for only when not elevated.
+priv fn folders() -> Roots needs { Folders, Machine } fails { Blocked, NoFolder } {
+    refuse_elevated()?
+    roots()?
+}
+
 /// The scan with its failures as the session names them. Without the personal folders
 /// nothing can be judged, so every category is skipped.
 priv fn survey(categories: [core.Category], watch: Progress -> bool) -> Report
     needs { Disk, Folders, Machine, std.sys.Clock } fails { Stop } {
-    try { scan(roots()?, categories, watch)? } catch {
+    try { scan(folders()?, categories, watch)? } catch {
         NoFolder { .. } => {
             let at = try { sample()? } catch { _ => fail Stop.Clock }
             let skipped: Vec<Skip> = [Skip { category: c, reason: .Personal } for c in categories]
@@ -142,8 +151,10 @@ priv fn forget(move desk: std.sync.Shared<std.sync.Mutex<Desk>>) { std.sync.Shar
 priv fn claim(desk: std.sync.Shared<std.sync.Mutex<Desk>>) fails { Stop } {
     let free = std.sync.Shared.with_mutex(desk, { mut d =>
         let free = !d.busy
-        if free { d.cancelled = false }
-        d.busy = true
+        if free {
+            d.busy = true
+            d.cancelled = false
+        }
         free
     })
     if !free { fail Stop.Running }

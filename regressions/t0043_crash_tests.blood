@@ -32,7 +32,7 @@ test "t0043 a killed run is reported and never replayed" {
             assert (end.status == std.sys.Exit.Code { code: 0 }) == (step == 12)
             let (rows, open) = expected[step]
             assert touched(local)? == rows
-            provide { platform.Kernel32, platform.Userenv, platform.JournalApi } {
+            provide { platform.Native } {
                 provide { platform.Store.Win(local) } {
                     let j = platform.journal()?
                     assert j.unknown == open && !j.gap

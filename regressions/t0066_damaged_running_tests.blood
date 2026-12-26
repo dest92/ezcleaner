@@ -1,0 +1,15 @@
+/// t0066 (contract Run, review 0031): the question about a damaged journal says why it cannot be asked.
+namespace regressions.t0066
+
+test "t0066 a journal held by another instance is running, not a bad ticket" {
+    let w = regressions.cleaner.world(regressions.cleaner.World { held: true })
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let why = try { let _ = platform.Cleaner.damaged()?; platform.Stop.Clock } catch { stop => stop }
+        assert why == .Running
+        std.sync.Shared.with_mutex(w, { mut s => s.held = false })
+        why = try { let _ = platform.Cleaner.damaged()?; platform.Stop.Clock } catch { stop => stop }
+        assert why == .Ticket
+    }
+}

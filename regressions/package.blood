@@ -1,6 +1,7 @@
 Package {
     name: "regressions"
-    ffi: Ffi { symbols: [] }
+    // Only to hold a file open for reading, as another program would.
+    ffi: Ffi { symbols: ["CreateFileW", "CloseHandle"], windows: Link { libs: ["kernel32"] } }
     // The run's fixture is a function, and only its package's own list lets it provide layers.
     caps: [.Fs, .Clock, .Random, .Process]
     // .Process: the NTFS evals make junctions and attributes with cmd.exe, inside a TempDir.

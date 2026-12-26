@@ -3,7 +3,7 @@ namespace regressions.t0058
 
 @target(os: "windows")
 test "t0058 the journal's folder is not created through a junction" {
-    provide { std.sys.Host, platform.Kernel32, platform.Userenv, platform.JournalApi } {
+    provide { std.sys.Host, platform.Native } {
         let t = std.r#test.TempDir.with_prefix("ezc")?
         defer std.r#test.TempDir.close_quiet(move t)
         let root = std.sys.Fs.resolve(t.path())?.replace("/", "\\").replace("\\\\?\\", "")
@@ -16,6 +16,11 @@ test "t0058 the journal's folder is not created through a junction" {
         }
         assert std.sys.Fs.list("${root}\\real\\Local")?.is_empty()
         assert !regressions.run.there("${root}\\missing")
+        // Its own folder is a junction that leads nowhere yet.
+        std.sys.Fs.make_dir_all("${root}\\other")?
+        regressions.run.sh("mklink /J \"${root}\\other\\ezcleaner\" \"${root}\\nowhere\"")?
+        let why = try { provide { platform.Store.Win("${root}\\other") } { platform.Stop.Ticket } } catch { stop => stop }
+        assert why == platform.Stop.Journal && !regressions.run.there("${root}\\nowhere")
         // The same folder by its own path is accepted.
         provide { platform.Store.Win("${root}\\real\\Local") } { let _ = platform.journal()? }
         assert std.sys.Fs.list("${root}\\real\\Local")?.len() == 1

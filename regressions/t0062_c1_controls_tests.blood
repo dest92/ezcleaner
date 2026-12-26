@@ -1,0 +1,17 @@
+/// t0062 (contract Scan 5, review 0031 F1): a C1 control character is a control character.
+namespace regressions.t0062
+
+test "t0062 every C1 control is refused, and its neighbors are not" {
+    for code in 0x80..0xA0u16 {
+        let bare: Vec<u16> = [code]
+        let inside: Vec<u16> = [0x61, code, 0x61]
+        assert !core.name_ok(std.utf16.utf16_to_utf8_strict(bare.view_of())?)
+        assert !core.name_ok(std.utf16.utf16_to_utf8_strict(inside.view_of())?)
+    }
+    for good in ["\u{a0}a", "a\u{a1}", "é", "\u{c0}", "\u{480}", "\u{2082}", "\u{105}"] { assert core.name_ok(good) }
+}
+
+test "t0062 a pending restart with one could be anywhere" {
+    assert platform.pending_target("\\??\\C:\\Users\\u\\a\u{85}\\b") is .Doubtful
+    assert platform.pending_target("\\??\\C:\\Users\\u\\a\\b") is .Literal
+}

@@ -8,6 +8,7 @@ Package {
             "CreateFileW",
             "ez_open_at",
             "ez_hold_at",
+            "ez_journal_at",
             "SetFileInformationByHandle",
             "GetTickCount64",
             "GetTokenInformation",
@@ -40,7 +41,7 @@ Package {
             "LocalFree",
         ]
         windows: Link {
-            c_sources: ["native/open.c", "native/clean.c"]
+            c_sources: ["native/open.c", "native/clean.c", "native/journal.c"]
             libs: ["kernel32", "advapi32", "userenv", "shell32", "ole32", "ntdll"]
         }
     }

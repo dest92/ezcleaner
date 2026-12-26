@@ -1,0 +1,26 @@
+/// t0068 (contract Scan, review 0031): the folder walked is the one that was listed.
+namespace regressions.t0068
+
+@target(os: "windows")
+test "t0068 a folder replaced after its listing is not opened" {
+    provide { std.sys.Host, platform.Native, platform.Volumes.Win, platform.Disk.Win } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let top = regressions.run.made(t.path(), "top")?
+        std.sys.Fs.make_dir_all("${top}\\a")?
+        let dir = platform.Disk.open_root(top)?
+        defer platform.Disk.close(dir)
+        let e = platform.Disk.list(dir)?
+        let id = platform.FileId { volume: 0, high: e[0].id_high, low: e[0].id_low }
+        platform.Disk.close(platform.Disk.open_dir(dir, "a", id)?)
+        assert (try platform.Disk.open_dir(dir, "a", platform.FileId { volume: 0, high: id.high + 1, low: id.low })).is_err()
+        std.sys.Fs.rename("${top}\\a", "${top}\\b")?
+        std.sys.Fs.make_dir_all("${top}\\a")?
+        let why = try {
+            platform.Disk.close(platform.Disk.open_dir(dir, "a", id)?)
+            core.Reason.Io
+        } catch { platform.Fault.Missing => core.Reason.Io, platform.Fault.Refused { why } => why }
+        assert why == .Changed
+        platform.Disk.close(platform.Disk.open_dir(dir, "b", id)?)
+    }
+}

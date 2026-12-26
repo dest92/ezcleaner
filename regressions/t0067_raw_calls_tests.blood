@@ -1,0 +1,21 @@
+/// t0067 (contract Fence, review 0031 F6): no other package can name a call into Windows, so none can
+/// go around the lock. The compiler refuses it as long as every declaration is private.
+namespace regressions.t0067
+
+test "t0067 every import is private to its package" {
+    provide { std.sys.Host } {
+        let found: u64 = 0
+        for pkg in ["core", "platform"] {
+            for e in std.sys.Fs.list(pkg)? {
+                if !e.name.ends_with(".blood") { continue }
+                let text = std.sys.Fs.read_text("${pkg}/${e.name}")?
+                for line in text.split("\n") {
+                    if !line.contains("extern service") || line.contains("\"") || line.starts_with("///") { continue }
+                    found += 1
+                    assert line.starts_with("priv ")
+                }
+            }
+        }
+        assert found == 6
+    }
+}

@@ -11,7 +11,7 @@ pub struct Past { pub unknown: u64, pub gap: bool }
 
 /// The run, seen from the session.
 pub service Engine {
-    /// Fails only before the first deletion. `go` is asked before each row.
+    /// Each one refuses an elevated app first. Fails only before the first deletion. `go` is asked before each row.
     fn run(c: Confirmed, go: () -> bool) -> Done fails { Stop };
     fn past() -> Past fails { Stop };
     /// Empties a damaged journal. See `reset_journal`.
@@ -24,11 +24,15 @@ priv struct Run { journal: Journal, out: Vec<Outcome>, row: u64 = 0, stop: Optio
 pub layer Engine.Win: Engine
     needs { Store, Disk, Folders, Machine, Kernel32, DeleteApi, Fence, std.sys.Clock } {
     fn past() -> Past fails { Stop } {
+        not_elevated()?
         let j = open_journal()?
         Past { unknown: j.unknown, gap: j.gap }
     }
 
-    fn reset() fails { Stop } { try { reset_journal()? } catch { Lost { .. } => fail Stop.Journal } }
+    fn reset() fails { Stop } {
+        not_elevated()?
+        try { reset_journal()? } catch { Lost { .. } => fail Stop.Journal }
+    }
 
     fn run(c: Confirmed, go: () -> bool) -> Done fails { Stop } {
         not_elevated()?

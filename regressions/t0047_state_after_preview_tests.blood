@@ -3,8 +3,7 @@ namespace regressions.t0047
 
 /// Files `Cache\0` to `Cache\n` of Chrome, one change, and what the run made of them.
 priv fn chrome(t: str, name: str, files: u64, what: str, target: str, at: u64) -> regressions.run.Ran
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, platform.Kernel32, platform.Userenv,
-        platform.Advapi32, platform.JournalApi, platform.DeleteApi }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, platform.Native }
     fails { platform.Fault, std.sys.IoError } {
     let y = regressions.run.yard(regressions.run.made(t, name)?)?
     let dir = "${y.path}\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data"

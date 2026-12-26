@@ -7,10 +7,9 @@ namespace platform
 pub struct Offset { priv internal: u64 = 0, priv done: u64 = 0, pub at: u64 = 0, priv event: u64 = 0 }
 
 /// Creating, writing and checking the journal.
-pub shareable extern service JournalApi {
-    fn make_dir(@ptr path: [u16], security: u64) -> i32 = "CreateDirectoryW";
-    fn open(@ptr path: [u16], access: u32, share: u32, security: u64,
-        disposition: u32, flags: u32, template: u64) -> i64 = "CreateFileW";
+priv shareable extern service JournalApi {
+    // In native/journal.c: the folder in LocalAppData, or the file in that folder.
+    fn open_in(parent: i64, folder: i32) -> i64 = "ez_journal_at";
     fn read(handle: i64, @ptr mut out: [u8], count: u32, mut done: Dword, mut at: Offset) -> i32 = "ReadFile";
     fn write(handle: i64, @ptr data: [u8], count: u32, mut done: Dword, mut at: Offset) -> i32 = "WriteFile";
     fn flush(handle: i64) -> i32 = "FlushFileBuffers";
@@ -19,12 +18,6 @@ pub shareable extern service JournalApi {
     fn same_sid(a: u64, b: u64) -> i32 = "EqualSid";
     fn free(memory: u64) -> u64 = "LocalFree";
 }
-
-// GENERIC_READ | GENERIC_WRITE, no sharing, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT.
-priv const JOURNAL_ACCESS: u32 = 0xC000_0000
-priv const JOURNAL_SHARE: u32 = 0
-priv const JOURNAL_OPEN: u32 = 4
-priv const JOURNAL_FLAGS: u32 = 0x0020_0000
 
 /// Holds the journal below `local`, a verified LocalAppData, until the layer closes. Fails
 /// with `Running` when another process holds it.
@@ -67,53 +60,42 @@ priv fn standard(h: i64, at: u64) -> u64 needs { Kernel32 } fails { Lost } {
 }
 
 priv fn hold(local: str) -> i64 needs { Kernel32, Userenv, JournalApi } fails { Stop } {
-    let parent = pin_local(local)?
-    defer close_handle(parent)
+    hold_with(local, { _at => () })?
+}
+
+/// Opens the journal through its folder and that one through `local`, each held until the file
+/// is verified. Both can still be turned into links while they are empty, and then the next
+/// open fails: nothing is ever created on the far side. `gap` is told before each of the two
+/// opens, so that a test can change something there.
+priv fn hold_with(local: str, gap: str -> ()) -> i64 needs { Kernel32, Userenv, JournalApi } fails { Stop } {
     let dir = "${local}\\ezcleaner"
-    let wide_dir = std.sys.utf8_to_utf16_nul("\\\\?\\${dir}")
-    // ERROR_ALREADY_EXISTS
-    if JournalApi.make_dir(wide_dir.view_of(), 0) == 0 && Kernel32.last_error() != 183 { fail Stop.Journal }
-    // Before the file is opened, because opening it may create it on the far side of a link.
-    let plain = try { direct(dir)? } catch { Fault.Missing => false, Fault.Refused { .. } => false }
-    if !plain { fail Stop.Journal }
-    let path = "${dir}\\journal"
-    let wide = std.sys.utf8_to_utf16_nul("\\\\?\\${path}")
-    let h = JournalApi.open(wide.view_of(), JOURNAL_ACCESS, JOURNAL_SHARE, 0, JOURNAL_OPEN, JOURNAL_FLAGS, 0)
-    if h == -1 {
-        // ERROR_SHARING_VIOLATION
-        if Kernel32.last_error() == 32 { fail Stop.Running }
-        fail Stop.Journal
-    }
+    let wide = std.sys.utf8_to_utf16_nul("\\\\?\\${local}")
+    // Sharing read and write, not delete.
+    let parent = Kernel32.create_file(wide.view_of(), LIST_ACCESS, 3, 0, OPEN_EXISTING, OPEN_FLAGS, 0)
+    if parent == -1 { fail Stop.Journal }
+    defer close_handle(parent)
+    if !direct(parent, local) { fail Stop.Journal }
+    gap("folder")
+    let folder = JournalApi.open_in(parent, 1)
+    if folder < 0 { fail Stop.Journal }
+    defer close_handle(folder)
+    if !direct(folder, dir) { fail Stop.Journal }
+    gap("file")
+    let h = JournalApi.open_in(folder, 0)
+    // ERROR_SHARING_VIOLATION
+    if h < 0 { fail if h == -32 { Stop.Running } else { Stop.Journal } }
     errdefer close_handle(h)
-    let fit = try { ours(h, path)? } catch { Fault.Missing => false, Fault.Refused { .. } => false }
+    let fit = try { ours(h, "${dir}\\journal")? } catch { Fault.Missing => false, Fault.Refused { .. } => false }
     if !fit { fail Stop.Journal }
     h
 }
 
-/// Holds `local` when it is an ordinary folder at exactly that path. It cannot move away
-/// until the handle is closed, so what is created below stays on this side of any link.
-priv fn pin_local(local: str) -> i64 needs { Kernel32 } fails { Stop } {
-    let wide = std.sys.utf8_to_utf16_nul("\\\\?\\${local}")
-    // Sharing read and write, not delete.
-    let h = Kernel32.create_file(wide.view_of(), LIST_ACCESS, 3, 0, OPEN_EXISTING, OPEN_FLAGS, 0)
-    if h == -1 { fail Stop.Journal }
-    errdefer close_handle(h)
-    let plain = try { bare_directory_attributes(attributes(h)?) && real_path(h)? == local } catch {
+/// True when `h` is an ordinary folder at exactly `path`, reached without links.
+priv fn direct(h: i64, path: str) -> bool needs { Kernel32 } {
+    try { bare_directory_attributes(attributes(h)?) && real_path(h)? == path } catch {
         Fault.Missing => false,
         Fault.Refused { .. } => false,
     }
-    if !plain { fail Stop.Journal }
-    h
-}
-
-/// True when `dir` is an ordinary folder at exactly that path, reached without links.
-priv fn direct(dir: str) -> bool needs { Kernel32 } fails { Fault } {
-    let cut = dir.rfind("\\") ?? 0
-    let up = open_followed(dir[0..cut].clone())?
-    defer close_handle(up)
-    let h = open_at(up, dir[cut + 1..].clone(), false)?
-    defer close_handle(h)
-    bare_directory_attributes(attributes(h)?) && real_path(h)? == dir
 }
 
 /// True for an ordinary file of this user at exactly `path`: one link, one stream, and

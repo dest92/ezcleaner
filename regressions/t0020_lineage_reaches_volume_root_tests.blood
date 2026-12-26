@@ -4,7 +4,7 @@ namespace regressions.t0020
 
 @target(os: "windows")
 test "t0020 lineage includes the volume root" {
-    provide { platform.Kernel32, platform.Advapi32, platform.Machine.Win } {
+    provide { platform.Native, platform.Machine.Win } {
         let chain = platform.Machine.lineage("C:\\Windows")?
         let root = platform.Machine.lineage("C:\\")?
         assert chain.len() == 2 && root.len() == 1

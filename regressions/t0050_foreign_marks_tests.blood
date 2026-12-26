@@ -58,7 +58,7 @@ priv layer regressions.run.Plot.Mark(what: str, local: str): regressions.run.Plo
 
 /// One mark, early or late. `gone` are the only files that may go.
 priv fn check(t: str, what: str, late: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random,
-    platform.Kernel32, platform.Userenv, platform.Advapi32, platform.JournalApi, platform.DeleteApi }
+    platform.Native }
     fails { platform.Fault, std.sys.IoError, std.sys.Nonzero } {
     let y = regressions.run.yard(regressions.run.made(t, "${what}${late}")?)?
     let local = "${y.path}\\AppData\\Local"

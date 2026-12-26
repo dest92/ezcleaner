@@ -13,8 +13,9 @@ pub struct Dir { pub handle: i64, pub path: str }
 pub service Disk {
     /// Opens an allowlisted root on a local NTFS volume.
     fn open_root(root: str) -> Dir fails { Fault };
-    /// Opens the directory `name` that a listing of `parent` gave.
-    fn open_dir(parent: Dir, name: str) -> Dir fails { Fault };
+    /// Opens the directory `name` that a listing of `parent` gave, if it is still `id`. The
+    /// volume is not compared: it is the parent's.
+    fn open_dir(parent: Dir, name: str, id: FileId) -> Dir fails { Fault };
     /// Entries of `dir`.
     fn list(dir: Dir) -> Vec<Entry> fails { Fault };
     /// Fails unless the file `name` in `dir` has one hard link, no stream besides its data
@@ -43,12 +44,14 @@ pub layer Disk.Win: Disk needs { Kernel32, Volumes } {
         at
     }
 
-    fn open_dir(parent: Dir, name: str) -> Dir fails { Fault } {
+    fn open_dir(parent: Dir, name: str, id: FileId) -> Dir fails { Fault } {
         let h = open_at(parent.handle, name, false)?
         errdefer close_handle(h)
         let attrs = attributes(h)?
         // Read-only or not an ordinary directory any more: it was one when listed.
         if !bare_directory_attributes(attrs) || attrs & 0x1 != 0 { fail Fault.Refused(.Unsafe) }
+        let now = identity(h)?
+        if now.low != id.low || now.high != id.high { fail Fault.Refused(.Changed) }
         Dir { handle: h, path: "${parent.path}\\${name}" }
     }
 
