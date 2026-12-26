@@ -77,6 +77,9 @@ pub service Cleaner {
 - `cancel` voids the ticket, and a scan in progress gives none. During a run, `go` answers false: that takes effect after the current row, and the rest are `Unattempted`.
 - `damaged` gives the one-use `Reset` for a damaged journal. It fails with `Ticket` for a sound one, and with the reason when the journal could not be judged. A `Reset` cannot clean.
 - `app` turns enums into text, sends the ticket only on confirmation and cancels on dismissal.
+- `app` calls `Cleaner` from one worker thread, in `app/worker.blood`. The window gives it one order at a time and looks at its progress only while it works. Closing the window ends the work after its current step.
+- A ticket covers every row of its scan. So the first scan reads all categories and its ticket is voided at once; asking to clean scans exactly the ticked ones, and the confirmation shows the rows of that ticket.
+- `LOCKED` in `app/main.blood` makes the window say that this build deletes nothing. It changes together with the `Fence` that `main` provides; a test compares both.
 
 | `Reason` | Used for |
 | --- | --- |
