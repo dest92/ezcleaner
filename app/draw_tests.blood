@@ -1,0 +1,157 @@
+/// Keyboard, pointer and layout checks on the real screens, without a window.
+namespace app
+
+priv const OPENED: u64 = 9_000 * MS
+priv const MAIN_X: f32 = 200.0
+priv const MAIN_Y: f32 = 625.0
+
+/// The app with an injected clock and every animation instant.
+priv struct Desk {
+    app: app.App
+    now_ns: u64 = OPENED
+}
+
+priv fn paint(d: app.Desk, mut v: ui.View<app.Msg>) { app.draw(d.app, mut v) }
+
+priv fn handle(mut d: app.Desk, move msg: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    receive(mut d.app, move msg, d.now_ns, mut cmds)
+    move cmds
+}
+
+/// `screen` long after it opened, so its delete button is active.
+priv fn showing(screen: app.Screen) -> app.Desk {
+    let state = app.State { screen, guard: core.Guard.open(0), ..app.State.sample() }
+    app.update(mut state, .Wake, OPENED)
+    let report = app.Report.new(app.sample_preview())
+    if screen is .Done || screen is .Detail { report.done = .Some(app.sample_done()) }
+    report.arrange(state.picked)
+    report.fit_paths(46)
+    let motion = app.Motion.resting(state)
+    motion.enabled = false
+    app.Desk { app: app.App { state, motion, report } }
+}
+
+priv fn step(mut w: ui.Scene<app.Msg>, d: app.Desk) {
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(d, mut shell, ui.OutlineText {}, paint)
+}
+
+priv fn opened(d: app.Desk) -> ui.Scene<app.Msg> {
+    let w = ui.Scene.open<app.Msg>(1024, WINDOW_W, WINDOW_H)
+    step(mut w, d)
+    w
+}
+
+/// Delivers `ev` at the time of `d`, then paints the frame that follows.
+priv fn send(mut w: ui.Scene<app.Msg>, mut d: app.Desk, ev: ui.Input) {
+    w.now_ns = d.now_ns
+    w.input_with(mut d, ev, paint, handle)
+    step(mut w, d)
+}
+
+priv fn press(mut w: ui.Scene<app.Msg>, mut d: app.Desk, key: ui.KeyIn) { send(mut w, mut d, .Key { key }) }
+
+priv fn click(mut w: ui.Scene<app.Msg>, mut d: app.Desk, x: f32, y: f32) {
+    send(mut w, mut d, .Down { x, y })
+    send(mut w, mut d, .Up { x, y })
+}
+
+/// Moves the clock to `ms` after `OPENED`, as the run loop does.
+priv fn at(mut w: ui.Scene<app.Msg>, mut d: app.Desk, ms: u64) {
+    d.now_ns = OPENED + ms * MS
+    d.app.send(.Wake, d.now_ns)
+    step(mut w, d)
+}
+
+priv fn tab_stops(screen: app.Screen) -> u64 {
+    let d = showing(screen)
+    let w = opened(d)
+    let seen: Vec<ui.Id> = []
+    for _ in 0..40u64 {
+        press(mut w, mut d, .Tab)
+        let id = w.focused()
+        if id == ui.NO_KEY { continue }
+        assert w.focus_visible()
+        assert w.slab.shown.focus_anchor != ui.NO_NODE
+        if !seen.contains(id) { seen.push(id) }
+    }
+    seen.len()
+}
+
+priv fn tab_to(mut w: ui.Scene<app.Msg>, mut d: app.Desk, stop: u64) {
+    for _ in 0..stop { press(mut w, mut d, .Tab) }
+}
+
+test "tab reaches every control of every screen" {
+    assert tab_stops(.Clean) == TAB_COUNT + CATEGORY_COUNT + 2
+    assert tab_stops(.Confirm) == 2
+    assert tab_stops(.Done) == 2
+    assert tab_stops(.Files) == 2 && tab_stops(.Detail) == 2
+    assert tab_stops(.Tune) == TAB_COUNT + TWEAK_COUNT + 1
+    assert tab_stops(.Advanced) == TAB_COUNT + EXTRAS.len()
+}
+
+test "v1 shows no advanced tab" {
+    assert !SHOW_ADVANCED && TAB_COUNT == 2
+    let d = showing(.Clean)
+    let w = opened(d)
+    for x in 280..540u64 {
+        if x % 20 != 0 { continue }
+        let e = showing(.Clean)
+        click(mut w, mut e, x.to_f32(), 24.0)
+        assert !(e.app.state.screen is .Advanced)
+        step(mut w, d)
+    }
+}
+
+test "the programs that start with windows are a list without controls" {
+    let d = showing(.Tune)
+    let w = opened(d)
+    for y in [120.0f32, 160.0f32, 200.0f32, 240.0f32] {
+        send(mut w, mut d, .Move { x: 505.0, y })
+        assert w.eph.hover == ui.NO_KEY
+        click(mut w, mut d, 505.0, y)
+    }
+    assert d.app.state.flipped == app.State.sample().flipped
+}
+
+test "the disabled delete button is not a tab stop until the box is ticked" {
+    assert tab_stops(.Warn { extra: 0, agreed: false }) == 2
+    assert tab_stops(.Warn { extra: 0, agreed: true }) == 3
+}
+
+test "space ticks the box and enter then deletes" {
+    let d = showing(.Warn { extra: 0, agreed: false })
+    let w = opened(d)
+    tab_to(mut w, mut d, 1)
+    press(mut w, mut d, .Space)
+    assert d.app.state.screen == app.Screen.Warn { extra: 0, agreed: true }
+    tab_to(mut w, mut d, 1)
+    press(mut w, mut d, .Enter)
+    assert d.app.state.screen is .Advanced
+}
+
+/// Relative luminance of `rgb`, as WCAG measures it.
+test "text breaks at the last space that fits" {
+    assert app.wrap_at("uno dos tres", 12) == ("uno dos tres", "")
+    assert app.wrap_at("uno dos tres", 11) == ("uno dos", "tres")
+    assert app.wrap_at("¿BORRAR WINDOWS ANTERIOR?", 22) == ("¿BORRAR WINDOWS", "ANTERIOR?")
+}
+
+test "the whole category row is the target" {
+    for x in [34.0f32, 220.0f32, 350.0f32, 525.0f32] {
+        let d = showing(.Clean)
+        let w = opened(d)
+        click(mut w, mut d, x, 390.0)
+        assert d.app.state.picked[3]
+    }
+}
+
+test "the tab stroke starts and ends on its tabs" {
+    assert app.stroke_place(0.0) == (0.0, app.spaced_width("limpiar", 13.0))
+    let (x, w) = app.stroke_place(2.0)
+    assert w == app.spaced_width("avanzado", 13.0)
+    let before = app.spaced_width("limpiar", 13.0) + app.spaced_width("optimizar", 13.0) + 44.0
+    assert std.f32.abs(x - before) < 0.01
+}

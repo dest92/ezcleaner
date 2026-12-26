@@ -1,0 +1,165 @@
+/// What lies behind the pages and what is stretched over them: the paper, the splats and the ink.
+namespace app
+
+/// Linear opacities that look like the design's 30% and 34% (see DIMMED in look.blood).
+priv const SPLAT_SOFT: f32 = 0.087
+priv const SPLAT_WARN: f32 = 0.110
+
+/// The part of the splat mask that is not empty: the rest would be drawn for nothing.
+pub const SPLAT_X: u64 = 148
+pub const SPLAT_W: u64 = 472
+pub const SPLAT_H: u64 = 360
+/// Center of the whole splat, as fractions of that part.
+priv const SPLAT_CENTER_X: f32 = 0.343
+priv const SPLAT_CENTER_Y: f32 = 0.639
+/// Size of the splat as pkg/ui draws it.
+priv const SPLAT: ui.Size = ui.Size { w: 472.0, h: 360.0 }
+
+/// The page image, one pixel per point, and how far into the next copy a joint reaches.
+pub const PAGE_W: u64 = 560
+pub const PAGE_H: u64 = 700
+pub const JOINT: u64 = 64
+/// The design hides this much of the page under its window buttons.
+priv const PAGE_CUT: f32 = 24.0
+
+/// The `w` by `h` part of a mask `mask_w` wide that starts `x` from its left, at its top. Nothing
+/// of an empty mask.
+pub fn cut_mask(mask: [u8], mask_w: u64, x: u64, w: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(w * h)
+    if mask.is_empty() { return out }
+    for y in 0..h {
+        for i in 0..w { out.push(mask[y * mask_w + x + i]) }
+    }
+    out
+}
+
+/// The mask that joins a page to its copy on the right, `JOINT` wide.
+pub fn joint_right(page: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(JOINT * PAGE_H)
+    for y in 0..PAGE_H {
+        for x in 0..JOINT { out.push(across(page, x, y)) }
+    }
+    out
+}
+
+/// The mask that joins a page and its right joint to their copy below, `JOINT` tall.
+pub fn joint_below(page: [u8]) -> Vec<u8> {
+    let whole = PAGE_W + JOINT
+    let out: Vec<u8> = Vec.with_capacity(whole * JOINT)
+    for y in 0..JOINT {
+        for x in 0..whole {
+            let grain = grain_at(x, y)
+            let from = (x + whole + grain % SPREAD - SPREAD / 2) % whole
+            out.push(wide(page, from, if is_before(grain, y) { PAGE_H - 1 - y } else { JOINT - 1 - y }))
+        }
+    }
+    out
+}
+
+/// How far a point is moved along the edge. It turns the mirrored scratches into dust.
+priv const SPREAD: u64 = 25
+
+/// Point `x` of a joint, in row `y`: one of the two edges, mirrored. The further from an edge, the
+/// fewer points come from it, so there is no line where they meet.
+priv fn across(page: [u8], x: u64, y: u64) -> u8 {
+    let grain = grain_at(x, y)
+    let row = std.num.min(PAGE_H - 1, (y + grain % SPREAD).saturating_sub(SPREAD / 2)) * PAGE_W
+    page[row + if is_before(grain, x) { PAGE_W - 1 - x } else { JOINT - 1 - x }]
+}
+
+priv fn is_before(grain: u64, step: u64) -> bool { (grain >> 32) % (JOINT + 1) > step }
+
+/// The same random number every time for each point.
+priv fn grain_at(x: u64, y: u64) -> u64 {
+    let n = (x * 1_000_003 + y + 1).wrapping_mul(0x9E3779B97F4A7C15)
+    (n ^ (n >> 29)).wrapping_mul(0xBF58476D1CE4E5B9) >> 8
+}
+
+priv fn wide(page: [u8], x: u64, y: u64) -> u8 { if x < PAGE_W { page[y * PAGE_W + x] } else { across(page, x - PAGE_W, y) } }
+
+/// Whether the window shows more than one copy of the page.
+pub fn needs_joints(fit: app.Fit) -> bool { fit.w > PAGE_W.to_f32() || fit.h > PAGE_H.to_f32() - PAGE_CUT }
+
+/// The page from the top left corner, repeated over the window. Copies outside it cost nothing,
+/// and two more each way keep it covered while its border is dragged.
+pub fn paper(mut v: ui.View<app.Msg>, fit: app.Fit, tex: app.Textures) {
+    // The joints load with the first window that needs them; until then the copies touch.
+    let joint = if tex.page_right.is_none() { 0.0 } else { JOINT.to_f32() }
+    let w = PAGE_W.to_f32() + joint
+    let h = PAGE_H.to_f32() + joint
+    let cols = (fit.w / w).to_u64() + 3
+    let rows = (fit.h / h).to_u64() + 3
+    // Padding cannot be negative, so what starts above the window is pushed up from below.
+    v.col("paper", ui.Box { h: .Fixed { pt: rows.to_f32() * h - PAGE_CUT }, justify: .End }) { mut v =>
+        v.decorative()
+        for y in 0..rows {
+            v.row_ix(y, ui.Box { h: .Fixed { pt: h } }) { mut v =>
+                for x in 0..cols {
+                    v.col_ix(x, app.fixed(w, h)) { mut v =>
+                        v.row("top", app.fixed(w, PAGE_H.to_f32())) { mut v =>
+                            v.image("page", ui.Size { w: PAGE_W.to_f32(), h: PAGE_H.to_f32() }, tex.page)
+                            if joint > 0.0 { v.image("right", ui.Size { w: joint, h: PAGE_H.to_f32() }, tex.page_right) }
+                        }
+                        if joint > 0.0 { v.image("below", ui.Size { w, h: joint }, tex.page_below) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The splat keeps its place in the corner it is anchored to: the top right one or the bottom one.
+pub fn splatter(mut v: ui.View<app.Msg>, screen: app.Screen, tex: app.Textures) {
+    // How much of it is inside the window, from its left and from the bottom of its box.
+    let (shown_w, shown_h, from_top, opacity): (f32, f32, bool, f32) = match screen {
+        .Clean => (307.0, 311.0, true, SPLAT_SOFT)
+        .Confirm | .Done => (322.0, 325.0, false, SPLAT_SOFT)
+        .Warn { .. } => (322.0, 410.0, false, SPLAT_WARN)
+        .Files | .Detail | .Tune | .Advanced => return
+    }
+    let style = v.style(ui.Style { opacity })
+    let justify: ui.Justify = if from_top { .Start } else { .End }
+    v.col("splat", ui.Box { h: .Fill, justify }) { mut v =>
+        v.decorative()
+        v.row("side", ui.Box { h: .Fixed { pt: shown_h }, justify: .End }) { mut v =>
+            v.col("box", ui.Box { justify: if from_top { .End } else { .Start }, ..app.fixed(shown_w, shown_h) }) { mut v =>
+                v.image_styled("ink", SPLAT, tex.splat, style)
+            }
+        }
+    }
+}
+
+/// Marks a released main button leaves around itself while they fade.
+pub fn burst(mut v: ui.View<app.Msg>, a: app.App) {
+    let gone = a.motion.value(BURST)
+    if gone >= 1.0 { return }
+    let scale = 0.85 + 0.15 * gone
+    let left = a.fit.left()
+    mark(mut v, "burst-right", left + 312.4 + a.fit.grown(), a.fit.h - 24.0, 0.3, a.tex.splat, 1.0 - gone, scale)
+    mark(mut v, "burst-left", left + 29.6, a.fit.h - 24.0, 0.2, a.tex.splat, 0.8 * (1.0 - gone), scale)
+}
+
+/// The splat at `part` of its size, with its bottom left corner at `x`, `bottom`.
+priv fn mark(mut v: ui.View<app.Msg>, key: str, x: f32, bottom: f32, part: f32, image: ui.ImageId, opacity: f32, scale: f32) {
+    let style = v.style(ui.Style { opacity, scale, anchor_x: SPLAT_CENTER_X, anchor_y: SPLAT_CENTER_Y })
+    v.col(key, ui.Box { h: .Fixed { pt: bottom }, justify: .End, pad: ui.Insets { left: x } }) { mut v =>
+        v.decorative()
+        v.image_styled("ink", ui.Size { w: SPLAT.w * part, h: SPLAT.h * part }, image, style)
+    }
+}
+
+/// `image`, drawn `natural_w` wide in the design, made `size.w` wide by stretching only what lies
+/// between `from` and `to`, so its torn ends keep their shape. Both have to be whole pixels.
+pub fn stretched(mut v: ui.View<app.Msg>, size: ui.Size, natural_w: f32, from: f32, to: f32, image: ui.ImageId, style: ui.StyleId) {
+    if std.f32.abs(size.w - natural_w) < 0.5 { return v.image_styled("ink", size, image, style) }
+    let clip = v.style(ui.Style { clip_children: true })
+    let natural = ui.Size { w: natural_w, h: size.h }
+    let grow = (to - from) / (natural_w - (size.w - to) - from)
+    v.row("left", ui.Box { style: clip, ..app.fixed(from, size.h) }) { mut v => v.image_styled("ink", natural, image, style) }
+    v.row("middle", ui.Box { style: clip, ..app.fixed(to - from, size.h) }) { mut v =>
+        v.row("reach", ui.Box { justify: .End, ..app.fixed((natural_w - from) * grow, size.h) }) { mut v =>
+            v.image_styled("ink", ui.Size { w: natural_w * grow, h: size.h }, image, style)
+        }
+    }
+    v.row("right", ui.Box { style: clip, justify: .End, ..app.fixed(size.w - to, size.h) }) { mut v => v.image_styled("ink", natural, image, style) }
+}

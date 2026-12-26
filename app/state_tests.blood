@@ -1,0 +1,118 @@
+namespace app
+
+priv const EVERY_SCREEN: [app.Screen; 9] = [
+    .Clean, .Confirm, .Done, .Files, .Detail, .Tune, .Advanced,
+    .Warn { extra: 0, agreed: false }, .Warn { extra: 0, agreed: true },
+]
+
+/// Long after any screen opened.
+priv const LATER: u64 = 60_000_000_000
+
+priv const EVERY_MSG: [app.Msg; 14] = [
+    .Open(.Clean), .Open(.Tune), .Open(.Advanced), .Pick(0), .AskClean, .Clean, .Back,
+    .Flip(0), .UndoAll, .AskExtra(0), .Agree, .DeleteExtra, .ShowFiles, .ShowDetail,
+]
+
+priv fn after(screen: app.Screen, msg: app.Msg) -> app.Screen {
+    let s = app.State.sample()
+    s.screen = screen
+    s.guard = core.Guard.open(0)
+    app.update(mut s, .Wake, LATER)
+    app.update(mut s, msg, LATER)
+    s.screen
+}
+
+priv fn expected(from: app.Screen, msg: app.Msg) -> app.Screen {
+    let has_tabs = from is .Clean || from is .Tune || from is .Advanced
+    match msg {
+        .Open(.Clean) => if has_tabs { .Clean } else { from }
+        .Open(.Tune) => if has_tabs { .Tune } else { from }
+        .Open(.Advanced) => if has_tabs { .Advanced } else { from }
+        .AskClean => if from is .Clean { .Confirm } else { from }
+        .Clean => if from is .Confirm { .Done } else { from }
+        .Back => if from is .Confirm || from is .Done || from is .Files { .Clean } else if from is .Detail { .Done } else if from is .Warn { .. } { .Advanced } else { from }
+        .AskExtra(ix) => if from is .Advanced { .Warn { extra: ix, agreed: false } } else { from }
+        .Agree => if from is .Warn { extra, agreed } { .Warn { extra, agreed: !agreed } } else { from }
+        .DeleteExtra => if from is .Warn { agreed: true, .. } { .Advanced } else { from }
+        .ShowFiles => if from is .Clean { .Files } else { from }
+        .ShowDetail => if from is .Done { .Detail } else { from }
+        .Pick(_) | .Flip(_) | .UndoAll | .Step(_) | .Scroll { .. } | .Point(_) | .Choose(_) | .Read(_) | .Press { .. } | .Release { .. } | .Strike { .. } | .Wake => from
+    }
+}
+
+test "every message on every screen leads where the design says" {
+    for screen in EVERY_SCREEN {
+        for msg in EVERY_MSG {
+            assert after(screen, msg) == expected(screen, msg)
+        }
+    }
+}
+
+test "only the confirmation leads to the result" {
+    let ways: u64 = 0
+    for screen in EVERY_SCREEN {
+        for msg in EVERY_MSG {
+            // Coming back from the detail of a result is not a new result.
+            if !(screen is .Done) && !(screen is .Detail) && after(screen, msg) is .Done { ways += 1 }
+        }
+    }
+    assert ways == 1
+    assert after(.Confirm, .Clean) is .Done
+}
+
+test "the warning deletes nothing until its box is ticked and forgets the tick" {
+    let s = app.State { screen: .Advanced, ..app.State.sample() }
+    app.update(mut s, .AskExtra(2), LATER)
+    app.update(mut s, .DeleteExtra, LATER)
+    assert s.screen == app.Screen.Warn { extra: 2, agreed: false }
+    app.update(mut s, .Agree, LATER)
+    app.update(mut s, .Back, LATER)
+    app.update(mut s, .AskExtra(2), LATER)
+    assert s.screen == app.Screen.Warn { extra: 2, agreed: false }
+}
+
+test "nothing selected cannot be confirmed" {
+    let s = app.State.sample()
+    for i in 0..CATEGORY_COUNT {
+        if s.picked[i] { app.update(mut s, .Pick(i), LATER) }
+    }
+    assert s.total_mb() == 0
+    app.update(mut s, .AskClean, LATER)
+    assert s.screen is .Clean
+}
+
+test "picking and flipping change only their own item" {
+    let s = app.State.sample()
+    assert s.total_mb() == 3400
+    app.update(mut s, .Pick(3), LATER)
+    assert s.total_mb() == 3880
+    app.update(mut s, .Open(.Tune), LATER)
+    assert s.change_count() == 2
+    assert !s.tweak_on(1)
+    app.update(mut s, .Flip(1), LATER)
+    assert s.tweak_on(1) && s.change_count() == 3
+    app.update(mut s, .UndoAll, LATER)
+    assert s.change_count() == 0 && s.total_mb() == 3880
+}
+
+test "an index past the end changes nothing" {
+    let s = app.State.sample()
+    app.update(mut s, .Pick(CATEGORY_COUNT), LATER)
+    assert s.total_mb() == 3400
+    app.update(mut s, .Open(.Tune), LATER)
+    app.update(mut s, .Flip(TWEAK_COUNT), LATER)
+    assert s.change_count() == 2
+    app.update(mut s, .Open(.Advanced), LATER)
+    app.update(mut s, .AskExtra(EXTRAS.len()), LATER)
+    assert s.screen is .Advanced
+}
+
+test "sizes and change counts read as in the design" {
+    assert app.size_text(0) == "0 bytes"
+    assert app.size_text(999) == "999 MB"
+    assert app.size_text(1640) == "1,6 GB"
+    assert app.size_text(18200) == "18,2 GB"
+    assert app.changes_text(0) == "sin cambios."
+    assert app.changes_text(1) == "1 cambio."
+    assert app.changes_text(3) == "3 cambios."
+}

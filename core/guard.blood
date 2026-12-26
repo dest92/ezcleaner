@@ -1,0 +1,62 @@
+/// Keeps a double click or a held key from confirming a deletion. A screen that deletes opens
+/// its guard, and only a fresh and deliberate press gets through. The caller injects the clock.
+namespace core
+
+/// How long after its screen opens a delete button stays inactive.
+pub const GUARD_NS: u64 = 500_000_000
+/// Presses closer than this belong to one sequence, as in a double click.
+pub const SEQUENCE_NS: u64 = 500_000_000
+
+@derive(Copy, Eq, Show)
+pub struct Guard {
+    priv is_open: bool = false
+    priv opened_ns: u64 = 0
+    priv pressed_ns: u64 = 0
+    priv ready: bool = false
+    priv armed: bool = false
+}
+
+/// Lets nothing through and never becomes active.
+pub fn Guard.shut() -> core.Guard { core.Guard {} }
+
+/// Guards a screen that opens now. The press that opened it counts as the first of its sequence.
+pub fn Guard.open(now_ns: u64) -> core.Guard { core.Guard { is_open: true, opened_ns: now_ns, pressed_ns: now_ns } }
+
+/// Whether the button may look and be active.
+pub fn Guard.is_ready(g: core.Guard) -> bool { g.ready }
+
+/// Whether a press that may delete is being held.
+pub fn Guard.is_armed(g: core.Guard) -> bool { g.armed }
+
+/// How long until `wake` makes the button active, or none if nothing is pending.
+pub fn Guard.wait_ns(g: core.Guard, now_ns: u64) -> Option<u64> {
+    if !g.is_open || g.ready { return .None }
+    let due_ns = g.opened_ns + GUARD_NS
+    .Some(if due_ns > now_ns { due_ns - now_ns } else { 0 })
+}
+
+/// Makes the button active once its time has come.
+pub fn Guard.wake(mut g: core.Guard, now_ns: u64) {
+    if g.wait_ns(now_ns) == .Some(0) { g.ready = true }
+}
+
+/// The button went down at `at_ns`. Every press counts for the sequence, also a refused one.
+pub fn Guard.press(mut g: core.Guard, at_ns: u64) {
+    let is_first = at_ns >= g.pressed_ns + SEQUENCE_NS
+    let is_late = at_ns >= g.opened_ns + GUARD_NS
+    g.pressed_ns = at_ns
+    g.armed = g.ready && is_first && is_late
+}
+
+/// The button went up. Returns whether to delete: only `inside` it, after a press that counted.
+pub fn Guard.release(mut g: core.Guard, inside: bool) -> bool {
+    let is_accepted = g.armed && inside
+    g.armed = false
+    is_accepted
+}
+
+/// A key pressed the button. Returns whether to delete. An automatic repeat never does.
+pub fn Guard.strike(mut g: core.Guard, at_ns: u64, repeat: bool) -> bool {
+    g.press(at_ns)
+    g.release(!repeat)
+}

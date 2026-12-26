@@ -1,0 +1,112 @@
+/// What the lists say: order, sums, results, reasons and long paths.
+namespace app
+
+priv const REASON_COUNT: u64 = 10
+
+priv fn sample(picked: [bool; 6]) -> app.Report {
+    let r = app.Report.new(app.sample_preview())
+    r.arrange(picked)
+    r
+}
+
+priv const ALL: [bool; 6] = [true; 6]
+
+test "the sample rows add up to the sizes of the first screen" {
+    let r = sample(ALL)
+    for i in 0..CATEGORY_COUNT { assert r.sums[i].bytes / 1_000_000 == CATEGORIES[i].mb }
+}
+
+test "every row and skip of the picked categories is listed once, under its category" {
+    let r = sample(ALL)
+    let rows: u64 = 0
+    let skips: u64 = 0
+    let place: u64 = 0
+    for line in r.lines {
+        match line {
+            .Head(at) => { place = at }
+            .Row(ix) => {
+                assert r.preview.rows[ix].category == CATEGORIES[place].category
+                rows += 1
+            }
+            .SkipHead => { assert rows == r.preview.rows.len() }
+            .Skip(_) => { skips += 1 }
+        }
+    }
+    assert rows == r.preview.rows.len() && skips == r.preview.skipped.len() && r.skips == skips
+    let none = sample([false; 6])
+    assert none.lines.is_empty()
+    let only_nuget = sample([false, false, false, true, false, false])
+    assert only_nuget.lines.len() == 3 && only_nuget.skips == 0
+}
+
+test "only requested rows add bytes and nothing is rounded up" {
+    let r = app.Report.new(app.sample_preview())
+    r.done = .Some(app.sample_done())
+    r.arrange(app.State.sample().picked)
+    assert r.tally.requested.bytes == 3_400_000_000 && r.tally.requested.files == 17
+    assert r.tally.skipped == 14 && r.tally.unknown == 1 && r.tally.unattempted == 2
+    assert r.summary == "17 pedidos, 3,4 GB. 14 omitidos. 1 desconocido. 2 sin intentar."
+    assert r.tally.why == "11 en uso. 3 cambiaron desde el análisis."
+    assert app.bytes_text(3_399_999_999) == "3,3 GB"
+    assert app.bytes_text(999_999) == "999 KB" && app.bytes_text(60) == "60 bytes"
+}
+
+test "a row without a result is unknown and claims nothing" {
+    let r = app.Report.new(app.sample_preview())
+    r.done = .Some(app.Done { outcomes: [], stopped: .Some(.Clock) })
+    r.arrange(ALL)
+    assert r.tally.requested == app.Sum {} && r.tally.unknown == r.preview.rows.len()
+    assert r.item(.Row(0)).right == "desconocido"
+    assert r.summary.contains("0 pedidos, 0 bytes.") && r.summary.contains("cambió la hora")
+}
+
+test "each result has its own word and a skipped row says why" {
+    let r = app.Report.new(app.sample_preview())
+    assert r.item(.Row(0)).right == "45 MB"
+    r.done = .Some(app.sample_done())
+    assert r.item(.Row(0)).right == "pedido"
+    assert r.item(.Row(7)).right == "omitido" && r.item(.Row(7)).below == "48 KB. lo está usando otro programa."
+    assert r.item(.Row(33)).right == "desconocido" && r.item(.Row(34)).right == "no intentado"
+}
+
+test "every reason reads differently and an open program is named" {
+    let all: [core.Reason; 10] = [.Unsafe, .Busy, .Recent, .Pending, .Active, .Changed, .Clock, .Personal, .Denied, .Io]
+    let seen: Vec<str> = []
+    for reason in all {
+        let text = app.reason_text(reason, .None)
+        assert !text.is_empty() && !seen.contains(text)
+        // It fits in its line of the list, so it is never cut.
+        assert std.text.char_count(text) <= 46
+        seen.push(text)
+    }
+    assert seen.len() == REASON_COUNT
+    for owner in [core.Owner.Chrome, core.Owner.Edge, core.Owner.Discord, core.Owner.Nuget, core.Owner.Dotnet, core.Owner.MsBuild, core.Owner.VisualStudio] {
+        assert app.reason_text(.Active, .Some(owner)).starts_with(owner_name(owner))
+    }
+}
+
+test "a skip without a path names its category" {
+    let skipped: Vec<app.Skip> = []
+    skipped.push(app.Skip { category: .Temp, path: .None, reason: .Pending, close: .None })
+    let r = app.Report.new(app.Preview { ticket: .None, rows: [], skipped, unknown: 2 })
+    r.arrange(ALL)
+    assert r.lines.len() == 2 && r.path_at(1) == "temporales: todo" && r.path_at(9) == ""
+    assert r.summary == "0 archivos, 0 bytes. 1 se omite. 2 archivos de otra limpieza sin confirmar."
+}
+
+test "no reason claims what platform could not find out" {
+    // Pending also stands for an unreadable list, Active for unknown processes, Personal for a
+    // synchronized folder, Denied for a read-only file and Io for any other error.
+    assert app.reason_text(.Pending, .None).starts_with("puede ") && app.kept_text(3, .Pending).contains("pueden ")
+    assert app.reason_text(.Active, .None).contains("puede estar") && app.kept_text(3, .Active).contains("quizás")
+    for text in [app.reason_text(.Personal, .None), app.kept_text(3, .Personal)] { assert text.contains("sincronizada") && text.contains("puede") }
+    for text in [app.reason_text(.Denied, .None), app.kept_text(3, .Denied)] { assert text.contains("permiso") && text.contains("solo lectura") }
+    for text in [app.reason_text(.Io, .None), app.kept_text(3, .Io)] { assert text.contains("leer") && text.contains("borrar") }
+}
+
+test "the note names a program only while its category is picked" {
+    let r = app.Report.new(app.sample_preview())
+    assert r.note(ALL) == "edge está abierto. se omite hasta que lo cierres."
+    // Edge is a skip of the browsers, the first category.
+    assert r.note([false, true, true, true, true, true]) == ""
+}
