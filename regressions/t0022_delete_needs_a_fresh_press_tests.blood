@@ -1,0 +1,76 @@
+/// t0022: the delete button of the confirmation took the place of the button that opened it, so
+/// a double click deleted without anyone reading the confirmation.
+namespace regressions.t0022
+
+priv const MS: u64 = 1_000_000
+priv const OPENED: u64 = 9_000 * MS
+
+/// Clicks at each time, in ms after the screen opened. Returns how many of them delete.
+priv fn deletions(clicks_ms: [u64]) -> u64 {
+    let g = core.Guard.open(OPENED)
+    let count: u64 = 0
+    for ms in clicks_ms {
+        g.wake(OPENED + ms * MS)
+        g.press(OPENED + ms * MS)
+        if g.release(true) { count += 1 }
+    }
+    count
+}
+
+test "t0022 a double or triple click never deletes" {
+    assert deletions([120]) == 0
+    assert deletions([499]) == 0
+    assert deletions([200, 400]) == 0
+    // The third click lands after the wait, but it is not the first of its sequence.
+    assert deletions([250, 510]) == 0
+    assert deletions([400, 800, 1200]) == 0
+}
+
+test "t0022 a fresh click after the wait deletes once" {
+    assert deletions([500]) == 1
+    assert deletions([100, 700]) == 1
+}
+
+test "t0022 a press from before the wait is over does not count when released later" {
+    let g = core.Guard.open(OPENED)
+    g.press(OPENED + 450 * MS)
+    g.wake(OPENED + 600 * MS)
+    assert !g.release(true)
+}
+
+test "t0022 a late event keeps the time it was pressed at" {
+    let g = core.Guard.open(OPENED)
+    g.wake(OPENED + 600 * MS)
+    g.press(OPENED + 300 * MS)
+    assert !g.release(true)
+}
+
+test "t0022 a held enter never deletes, a second enter only when fresh" {
+    let g = core.Guard.open(OPENED)
+    for step in 1..60u64 {
+        g.wake(OPENED + step * 33 * MS)
+        assert !g.strike(OPENED + step * 33 * MS, true)
+    }
+    assert !g.strike(OPENED + 2_000 * MS, false)
+    assert g.strike(OPENED + 2_600 * MS, false)
+}
+
+test "t0022 nothing gets through a guard that was not opened or a release outside" {
+    let closed = core.Guard.shut()
+    closed.wake(OPENED)
+    assert !closed.strike(OPENED, false) && closed.wait_ns(OPENED) is .None
+    let g = core.Guard.open(OPENED)
+    g.wake(OPENED + 600 * MS)
+    g.press(OPENED + 600 * MS)
+    assert !g.release(false) && !g.release(true)
+}
+
+test "t0022 a press from before the wait is over is refused even as the first of its sequence" {
+    let g = core.Guard.open(OPENED)
+    // An older press moves the start of the sequence back, so only the wait can refuse the next.
+    g.press(OPENED - 1_000 * MS)
+    let _ = g.release(true)
+    g.wake(OPENED + 600 * MS)
+    g.press(OPENED + 200 * MS)
+    assert !g.release(true)
+}

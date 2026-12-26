@@ -1,0 +1,54 @@
+/// SAMPLE DATA. Every name, size and switch here is invented for the design: nothing in this
+/// file was read from the machine. Replace it when `platform` reports real values.
+namespace app
+
+@derive(Copy)
+pub struct Choice {
+    pub category: core.Category
+    pub mb: u64
+    pub selected: bool
+}
+
+pub struct Extra {
+    pub name: str
+    pub mb: u64
+    pub loss: str
+}
+
+pub struct Tweak {
+    pub name: str
+    pub enabled: bool
+    /// Already flipped when the app opens, so the footer has changes to show.
+    pub flipped: bool
+}
+
+pub const CATEGORY_COUNT: u64 = 6
+pub const TWEAK_COUNT: u64 = 4
+
+/// In the order of the first screen and of every list.
+pub const CATEGORIES: [app.Choice; 6] = [
+    app.Choice { category: .Browser, mb: 1640, selected: true },
+    app.Choice { category: .Temp, mb: 920, selected: true },
+    app.Choice { category: .Shader, mb: 610, selected: true },
+    app.Choice { category: .Nuget, mb: 480, selected: false },
+    app.Choice { category: .App, mb: 170, selected: true },
+    app.Choice { category: .Thumbnails, mb: 60, selected: true },
+]
+
+pub const EXTRAS: [app.Extra; 5] = [
+    app.Extra { name: "windows anterior", mb: 18200, loss: "no vas a poder volver a esa versión." },
+    app.Extra { name: "restos de actualizaciones", mb: 2900, loss: "quizás no puedas desinstalar las ya instaladas." },
+    app.Extra { name: "papelera", mb: 740, loss: "esos archivos no se recuperan." },
+    app.Extra { name: "volcados de memoria", mb: 510, loss: "se pierden datos para diagnosticar errores." },
+    app.Extra { name: "prefetch", mb: 30, loss: "las apps pueden abrir más lento unos días." },
+]
+
+/// Programs that start with Windows. Only a list: this version does not change them.
+pub const STARTUP: [str; 4] = ["discord", "spotify", "steam", "teams"]
+
+pub const TWEAKS: [app.Tweak; 4] = [
+    app.Tweak { name: "mostrar extensiones de archivo", enabled: false, flipped: true },
+    app.Tweak { name: "mostrar archivos ocultos", enabled: false, flipped: false },
+    app.Tweak { name: "modo oscuro", enabled: false, flipped: true },
+    app.Tweak { name: "aceleración del mouse", enabled: true, flipped: false },
+]

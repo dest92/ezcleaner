@@ -1,0 +1,215 @@
+/// Pure checks for docs/features.json (via std.json.Pull) and relative Markdown links.
+namespace tools
+
+struct FeatEntry { id: str, state: str, has_evidence: bool, deps: Vec<str> }
+
+fn parse_states(mut p: std.json.Pull, mut states: Set<str>, mut out: Vec<str>) fails { std.json.Bad } {
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(kind) {
+        if kind is .Str {
+            let s = p.read_str()?
+            if s.is_empty() { out.push("docs/features.json: empty state name.") }
+            else { states.insert(s) }
+        } else {
+            out.push("docs/features.json: 'states' entries must be strings.")
+            p.skip_value()?
+        }
+    }
+}
+
+fn parse_evidence(mut p: std.json.Pull) -> bool fails { std.json.Bad } {
+    let ek = p.peek_kind()?
+    if ek is .Str { return !std.text.trim(p.read_str()?).is_empty() }
+    if ek is .Array {
+        p.enter_array()?
+        let count: u64 = 0
+        while p.next_elem_kind()? is .Some(_) {
+            count = count + 1
+            p.skip_value()?
+        }
+        return count > 0
+    }
+    p.skip_value()?
+    false
+}
+
+fn parse_depends_on(mut p: std.json.Pull, mut out: Vec<str>) -> Vec<str> fails { std.json.Bad } {
+    let fdeps = Vec.new<str>()
+    if !(p.peek_kind()? is .Array) {
+        out.push("docs/features.json: 'depends_on' must be a list.")
+        p.skip_value()?
+        return fdeps
+    }
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(dk) {
+        if dk is .Str { fdeps.push(p.read_str()?) }
+        else {
+            out.push("docs/features.json: 'depends_on' entry must be a string.")
+            p.skip_value()?
+        }
+    }
+    fdeps
+}
+
+fn parse_feature_obj(mut p: std.json.Pull, mut out: Vec<str>) -> FeatEntry fails { std.json.Bad } {
+    let fid = ""
+    let fstate = ""
+    let fev = false
+    let fdeps = Vec.new<str>()
+    p.enter_object()?
+    while p.next_field_key()? is .Some(fkraw) {
+        if std.json.key_eq(fkraw, "id") {
+            if p.peek_kind()? is .Str { fid = p.read_str()? } else { p.skip_value()? }
+        } else if std.json.key_eq(fkraw, "state") {
+            if p.peek_kind()? is .Str { fstate = p.read_str()? } else { p.skip_value()? }
+        } else if std.json.key_eq(fkraw, "evidence") {
+            fev = parse_evidence(mut p)?
+        } else if std.json.key_eq(fkraw, "depends_on") {
+            fdeps = parse_depends_on(mut p, mut out)?
+        } else { p.skip_value()? }
+    }
+    FeatEntry { id: fid, state: fstate, has_evidence: fev, deps: fdeps }
+}
+
+fn validate_features(states: Set<str>, feats: [FeatEntry], ids: Set<str>, mut out: Vec<str>) {
+    for f in feats {
+        if !states.contains(f.state) { out.push("docs/features.json: '${f.id}' has invalid state '${f.state}'.") }
+        if f.state == "passing" && !f.has_evidence { out.push("docs/features.json: '${f.id}' is passing without 'evidence'.") }
+        for d in f.deps {
+            if !ids.contains(d) { out.push("docs/features.json: '${f.id}' depends on unknown feature '${d}'.") }
+        }
+    }
+}
+
+fn check_features(text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let bytes = std.bytes.of_str(text)
+    let p = std.json.Pull.new(bytes.view_of())
+    let states = Set.new<str>()
+    let ids = Set.new<str>()
+    let feats = Vec.new<FeatEntry>()
+    let has_states = false
+    let has_features = false
+
+    let parse_err = try {
+        p.enter_object()?
+        while p.next_field_key()? is .Some(kraw) {
+            if std.json.key_eq(kraw, "states") {
+                has_states = true
+                parse_states(mut p, mut states, mut out)?
+            } else if std.json.key_eq(kraw, "features") {
+                has_features = true
+                p.enter_array()?
+                while p.next_elem_kind()? is .Some(fk) {
+                    if !(fk is .Object) {
+                        out.push("docs/features.json: feature entry must be an object.")
+                        p.skip_value()?
+                        continue
+                    }
+                    let entry = parse_feature_obj(mut p, mut out)?
+                    if std.text.trim(entry.id).is_empty() {
+                        out.push("docs/features.json: feature missing non-empty string 'id'.")
+                    } else if ids.contains(entry.id) {
+                        out.push("docs/features.json: duplicate feature id '${entry.id}'.")
+                    } else { ids.insert(entry.id.clone()) }
+                    feats.push(entry)
+                }
+            } else { p.skip_value()? }
+        }
+        Option<str>.None
+    } catch { e => Option.Some(e.format()) }
+    if parse_err is .Some(msg) {
+        out.push("docs/features.json: invalid JSON (${msg}).")
+        return out
+    }
+    if !has_states || states.len() == 0 { out.push("docs/features.json: 'states' must be a non-empty list of strings.") }
+    if !has_features { out.push("docs/features.json: 'features' must be a list."); return out }
+    validate_features(states, feats.view_of(), ids, mut out)
+    out
+}
+
+fn strip_inline_code(line: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(line.len())
+    let in_code = false
+    for i in 0..line.len() {
+        let ch = byte_at(line, i)
+        if ch == 96 { in_code = !in_code }
+        else if !in_code { b.push_byte(ch) }
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+fn strip_md_code(text: str) -> str {
+    let b = std.text.Builder.new()
+    let fence = ""
+    for line in text.lines() {
+        let trimmed = std.text.trim_start(line)
+        if fence.is_empty() {
+            if trimmed.starts_with("```") { fence = "```" }
+            else if trimmed.starts_with("~~~") { fence = "~~~" }
+            else { b.push_line(strip_inline_code(line)) }
+        } else if trimmed.starts_with(fence) { fence = "" }
+    }
+    b.finish()
+}
+
+fn has_uri_scheme(target: str) -> bool {
+    let colon = std.text.find(target, ":") catch { std.NotFound { .. } => return false }
+    if colon == 0 || !is_alpha(byte_at(target, 0)) { return false }
+    for i in 1..colon {
+        let ch = byte_at(target, i)
+        if !(is_alnum(ch) || ch == 43 || ch == 46 || ch == 45) { return false }
+    }
+    true
+}
+
+fn normalize_rel(base_dir: str, rel_target: str) -> str {
+    let joined = if base_dir.is_empty() { rel_target } else { "${base_dir}/${rel_target}" }
+    let parts = Vec.new<str>()
+    for raw in std.text.split(joined.replace("\\", "/"), "/") {
+        if raw.is_empty() || raw == "." { continue }
+        if raw == ".." {
+            if !parts.is_empty() { parts = parts.slice(0, parts.len() - 1) }
+        } else { parts.push(raw.clone()) }
+    }
+    std.text.join(parts, "/")
+}
+
+fn target_exists(resolved: str, existing: [str]) -> bool {
+    let dir_prefix = "${resolved}/"
+    for p in existing {
+        let norm = p.replace("\\", "/")
+        if norm == resolved || norm.starts_with(dir_prefix) { return true }
+    }
+    false
+}
+
+fn check_links_in(rel: str, text: str, existing: [str]) -> Vec<str> {
+    let out = Vec.new<str>()
+    if !rel.ends_with(".md") { return out }
+    let base_dir = dir_name(rel)
+    let clean = strip_md_code(text)
+    let i: u64 = 0
+    while i < clean.len() {
+        let open_br = std.text.find_from(clean, "](", i) catch { std.NotFound { .. } => break }
+        let close = std.text.find_from(clean, ")", open_br + 2) catch { std.NotFound { .. } => break }
+        let raw = std.text.trim(sub(clean, open_br + 2, close))
+        let target = if raw.starts_with("<") {
+            let gt = std.text.find(raw, ">") catch { std.NotFound { .. } => raw.len() }
+            std.text.trim(sub(raw, 1, gt))
+        } else {
+            let ws = std.text.split_whitespace(raw)
+            if ws.is_empty() { "" } else { ws[0].clone() }
+        }
+        i = close + 1
+        if target.is_empty() || target.starts_with("#") || has_uri_scheme(target) { continue }
+        let no_hash = try { sub(target, 0, std.text.find(target, "#")?) } catch { std.NotFound { .. } => target.clone() }
+        let no_q = try { sub(no_hash, 0, std.text.find(no_hash, "?")?) } catch { std.NotFound { .. } => no_hash.clone() }
+        if no_q.is_empty() { continue }
+        let resolved = normalize_rel(base_dir, no_q)
+        if !target_exists(resolved, existing) {
+            out.push("${rel}: broken link '${target}'.")
+        }
+    }
+    out
+}

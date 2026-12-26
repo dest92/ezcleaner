@@ -1,0 +1,220 @@
+/// Tests for tools.integrate: pure trailer/review checks and real git TempDir evals.
+namespace tools
+
+const EVAL: str = "regressions/q0001_x_tests.blood"
+
+fn t_write(tmp: std.test.TempDir, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = tmp.join("repo/${rel}")?
+    if std.path.parent_view(full) is .Some(p) {
+        std.sys.Fs.make_dir_all(p)?
+    }
+    std.sys.write_text(full, text)?
+}
+
+fn t_git(root: str, args: [str]) -> str needs { std.sys.Process } fails { Refused } {
+    git_run(root, args)?
+}
+
+fn t_commit(root: str, msg: str) -> str needs { std.sys.Process } fails { Refused } {
+    t_git(root, ["add", "-A"])?
+    t_git(root, ["commit", "-q", "-m", msg.clone()])?
+    t_git(root, ["rev-parse", "HEAD"])?
+}
+
+fn t_setup(tmp: std.test.TempDir) -> (str, str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Refused } {
+    let root = tmp.join("repo")?
+    let origin = tmp.join("origin.git")?
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.make_dir_all(origin)?
+    t_git(origin, ["init", "-q", "--bare", "-b", "main"])?
+    t_git(root, ["init", "-q", "-b", "main"])?
+    t_git(root, ["config", "user.name", "t"])?
+    t_git(root, ["config", "user.email", "t@example.invalid"])?
+    t_git(root, ["config", "core.autocrlf", "false"])?
+    t_git(root, ["config", "commit.gpgsign", "false"])?
+    t_git(root, ["config", "core.hooksPath", "none"])?
+    t_write(tmp, ".gitignore", "/.worktrees/\n")?
+    t_write(tmp, EVAL, "one\n")?
+    t_commit(root, "base")?
+    t_git(root, ["remote", "add", "origin", origin.clone()])?
+    t_git(root, ["push", "-q", "origin", "main"])?
+    (root, origin)
+}
+
+fn t_branch(tmp: std.test.TempDir, root: str, path: str, body: Option<str>, msg: str, verdict: Option<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Refused } {
+    t_git(root, ["checkout", "-q", "-b", "feat/x"])?
+    match body {
+        .Some(text) => t_write(tmp, path, text)?,
+        .None => std.sys.Fs.remove(tmp.join("repo/${path}")?)?,
+    }
+    let reviewed = t_commit(root, msg)?
+    if verdict is .Some(v) {
+        t_write(tmp, "docs/qa/review-0001-x.md", "Verdict: ${v}\nReviewed-Commit: ${reviewed}\n")?
+        t_commit(root, "review")?
+    }
+    let tip = t_git(root, ["rev-parse", "HEAD"])?
+    t_git(root, ["checkout", "-q", "main"])?
+    tip
+}
+
+fn t_assert_refused(root: str, tip: str, gate: GateMode, needle: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused } {
+    let before = t_git(root, ["rev-parse", "main"])?
+    let res = try {
+        integrate_with(root, "feat/x", tip, gate, true)?
+        Option<str>.None
+    } catch {
+        Refused { msg } => Option.Some(msg),
+    }
+    let .Some(err) = res else { assert false }
+    assert err.contains(needle)
+    assert t_git(root, ["rev-parse", "main"])? == before
+    assert parse_ls_remote(t_git(root, ["ls-remote", "origin", "refs/heads/main"])?)? == before
+    let cand = std.path.join(root, ".worktrees/_candidate")
+    let exists = try { std.sys.Fs.exists(cand)? } catch { std.sys.IoError { .. } => false }
+    assert !exists
+}
+
+test "regression trailer parser rejects body mentions and weak reasons" {
+    let body_only = "fix: x\n\nRegression-Change: regressions/q0001_x_tests.blood rule changed in F002\n\nMore prose here.\n"
+    assert regression_change_trailers(body_only).is_empty()
+    let weak = "fix: x\n\nRegression-Change: regressions/q0001_x_tests.blood ok\n"
+    assert regression_change_trailers(weak).is_empty()
+    let good = "fix: x\n\nRegression-Change: regressions/q0001_x_tests.blood rule changed in F002\n"
+    let allowed = regression_change_trailers(good)
+    assert allowed.contains("regressions/q0001_x_tests.blood")
+}
+
+test "parse_ls_remote rejects empty output cleanly" {
+    let res = try {
+        parse_ls_remote("")?
+        Option<str>.None
+    } catch { Refused { msg } => Option.Some(msg) }
+    assert res is .Some(_)
+    let ok = parse_ls_remote("0123456789abcdef0123456789abcdef01234567\trefs/heads/main\n")?
+    assert ok == "0123456789abcdef0123456789abcdef01234567"
+}
+
+test "integrate: reviewed branch lands and remote matches" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("ezt-it")?
+        let err = try {
+            let (root, _origin) = t_setup(tmp)?
+            let tip = t_branch(tmp, root, "a.txt", .Some("a"), "work", .Some("PASS"))?
+            let done = integrate_with(root, "feat/x", tip, .AlwaysPass, true)?
+            assert parse_ls_remote(t_git(root, ["ls-remote", "origin", "refs/heads/main"])?)? == done
+            assert std.sys.Fs.exists(std.path.join(root, "a.txt"))?
+            Option<str>.None
+        } catch {
+            Refused { msg } => Option.Some(msg),
+            std.sys.IoError { path, .. } => Option.Some("io: ${path}"),
+        }
+        tmp.close_quiet()
+        assert err is .None
+    }
+}
+
+test "integrate: missing, failed, and deleted reviews are refused" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("ezt-it")?
+        let err = try {
+            let (root, _origin) = t_setup(tmp)?
+            let tip1 = t_branch(tmp, root, "a.txt", .Some("a"), "work", .None)?
+            t_assert_refused(root, tip1, .AlwaysPass, "no docs/qa")?
+            t_git(root, ["branch", "-D", "feat/x"])?
+
+            let tip2 = t_branch(tmp, root, "a.txt", .Some("a"), "work", .Some("FAIL"))?
+            t_assert_refused(root, tip2, .AlwaysPass, "FAIL")?
+            t_git(root, ["branch", "-D", "feat/x"])?
+
+            t_write(tmp, "docs/qa/review-0001-x.md", "Verdict: PASS\nReviewed-Commit: 0000000000000000000000000000000000000000\n")?
+            t_commit(root, "add review on main")?
+            t_git(root, ["push", "-q", "origin", "main"])?
+            let tip3 = t_branch(tmp, root, "docs/qa/review-0001-x.md", .None, "delete review", .None)?
+            t_assert_refused(root, tip3, .AlwaysPass, "deleted")?
+            Option<str>.None
+        } catch {
+            Refused { msg } => Option.Some(msg),
+            std.sys.IoError { path, .. } => Option.Some("io: ${path}"),
+        }
+        tmp.close_quiet()
+        assert err is .None
+    }
+}
+
+test "integrate: change after review, moved branch, failing gate, untracked gate output" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("ezt-it")?
+        let err = try {
+            let (root, _origin) = t_setup(tmp)?
+            let tip = t_branch(tmp, root, "a.txt", .Some("a"), "work", .Some("PASS"))?
+            t_assert_refused(root, t_git(root, ["rev-parse", "main"])?, .AlwaysPass, "moved")?
+            t_assert_refused(root, tip, .AlwaysFail, "gate failed")?
+            let untracked_res = try {
+                integrate_hook(root, "feat/x", tip, true) { _work =>
+                    try { t_write(tmp, ".worktrees/_candidate/gate_junk.tmp", "junk")?; true } catch { std.sys.IoError { .. } => false }
+                }?
+                Option<str>.None
+            } catch {
+                Refused { msg } => Option.Some(msg),
+            }
+            let .Some(uerr) = untracked_res else { assert false }
+            assert uerr.contains("modified")
+            t_git(root, ["checkout", "-q", "feat/x"])?
+            t_write(tmp, "b.txt", "b")?
+            let late = t_commit(root, "late")?
+            t_git(root, ["checkout", "-q", "main"])?
+            t_assert_refused(root, late, .AlwaysPass, "unreviewed")?
+            Option<str>.None
+        } catch {
+            Refused { msg } => Option.Some(msg),
+            std.sys.IoError { path, .. } => Option.Some("io: ${path}"),
+        }
+        tmp.close_quiet()
+        assert err is .None
+    }
+}
+
+test "integrate: regressions, overlapping main, and foreign main" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("ezt-it")?
+        let err = try {
+            let (root, _origin) = t_setup(tmp)?
+            let del_tip = t_branch(tmp, root, EVAL, .None, "drop eval", .Some("PASS"))?
+            t_assert_refused(root, del_tip, .AlwaysPass, "deleted")?
+            t_git(root, ["branch", "-D", "feat/x"])?
+
+            let edit_tip = t_branch(tmp, root, EVAL, .Some("weaker\n"), "edit eval", .Some("PASS"))?
+            t_assert_refused(root, edit_tip, .AlwaysPass, "changed")?
+            t_git(root, ["branch", "-D", "feat/x"])?
+
+            let ok_tip = t_branch(tmp, root, EVAL, .Some("two\n"), "fix: x\n\nRegression-Change: regressions/q0001_x_tests.blood rule changed in F002\n", .Some("PASS"))?
+            integrate_with(root, "feat/x", ok_tip, .AlwaysPass, true)?
+            t_git(root, ["branch", "-D", "feat/x"])?
+
+            let ov_tip = t_branch(tmp, root, "a.txt", .Some("a"), "work", .Some("PASS"))?
+            t_write(tmp, "a.txt", "other")?
+            t_commit(root, "other")?
+            t_git(root, ["push", "-q", "origin", "main"])?
+            t_assert_refused(root, ov_tip, .AlwaysPass, "same files")?
+            t_git(root, ["branch", "-D", "feat/x"])?
+
+            let fr_tip = t_branch(tmp, root, "z2.txt", .Some("z"), "work", .Some("PASS"))?
+            t_write(tmp, "z.txt", "z")?
+            t_commit(root, "local only")?
+            let fr_res = try {
+                integrate_with(root, "feat/x", fr_tip, .AlwaysPass, true)?
+                Option<str>.None
+            } catch {
+                Refused { msg } => Option.Some(msg),
+            }
+            let .Some(fr_err) = fr_res else { assert false }
+            assert fr_err.contains("differ")
+            Option<str>.None
+        } catch {
+            Refused { msg } => Option.Some(msg),
+            std.sys.IoError { path, .. } => Option.Some("io: ${path}"),
+        }
+        tmp.close_quiet()
+        assert err is .None
+    }
+}

@@ -28,7 +28,7 @@ priv fn placed(seq: Option<u64>, at: u64) -> Option<u64> {
 /// The highest number is odd, so the next one keeps its place.
 priv fn follow(seq: u64) -> u64 { if seq == std.u64.MAX { 0 } else { seq + 1 } }
 
-/// True while the first reservation, which writes `whole`, is not finished.
+/// True for what a first write of `whole` that was cut may leave. Damage can look the same.
 priv fn unreserved(data: [u8], whole: [u8]) -> bool {
     if data.len() > whole.len() || same_bytes(data, whole) { return false }
     for i in 0..data.len() { if data[i] != 0 && data[i] != whole[i] { return false } }

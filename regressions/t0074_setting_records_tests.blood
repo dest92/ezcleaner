@@ -148,24 +148,6 @@ test "t0074 a file of another size is refused as a whole" {
         assert back(q, t, .None) is .Refused { why: .Record } && forget(q, t) == .Some(.Record)
         assert start(q).is_empty() && writes(q) == 0
     }
-    // A first reservation that was cut short.
-    let fresh: Vec<u8> = Vec.filled<u8>(700, 0)
-    let q = pc(desk(t, earlier(t)[1]), regressions.journal.Disk { safe: move fresh })
-    defer away(move q)
-    assert state(q, t) == .Off && turn(q, t) is .None && state(q, t) == .On
-}
-
-test "t0074 a file nobody could finish reserving is reserved again" {
-    let t = core.Tweak.Hidden
-    // Every prefix of the first write, on a disk that had room for all, some or none of the rest.
-    let first = pc(desk(t, earlier(t)[2]), regressions.journal.Disk { fail_at: .Some(1) })
-    defer away(move first)
-    assert turn(first, t) == .Some(.Record) && writes(first) == 0
-    for kept in 0..17u64 {
-        let q = after_cut(first, 0, kept * 256)
-        defer away(move q)
-        assert state(q, t) == .Off && turn(q, t) is .None && state(q, t) == .On
-    }
 }
 
 test "t0074 a forgotten record cut halfway is still damaged or gone, never an old one" {

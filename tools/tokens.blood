@@ -1,0 +1,155 @@
+/// Minimal Blood and C tokenizer for token-level gateway checks (skips comments and whitespace).
+namespace tools
+
+@derive(Copy, Eq) pub enum TokKind { Ident, Dot, Comma, LParen, RParen, LBrace, RBrace, LBrack, RBrack, Eq, Colon, Str, Other }
+pub struct Token { kind: TokKind, text: str, offset: u64 }
+
+fn skip_block_comment(s: str, start: u64) -> u64 {
+    let n = s.len()
+    let i = start + 2
+    let depth: u64 = 1
+    while i < n && depth > 0 {
+        if i + 1 < n && byte_at(s, i) == 47 && byte_at(s, i + 1) == 42 {
+            depth = depth + 1
+            i = i + 2
+        } else if i + 1 < n && byte_at(s, i) == 42 && byte_at(s, i + 1) == 47 {
+            depth = depth - 1
+            i = i + 2
+        } else { i = i + 1 }
+    }
+    i
+}
+
+fn read_raw_string(s: str, start: u64, rstart: u64) -> (Token, u64) {
+    let n = s.len()
+    let j = rstart
+    while j < n && byte_at(s, j) == 35 { j = j + 1 }
+    if j >= n || byte_at(s, j) != 34 {
+        return (Token { kind: .Other, text: sub(s, start, start + 1), offset: start }, start + 1)
+    }
+    let hashes = j - rstart
+    let closer = std.text.concat("\"", std.text.repeat("#", hashes))
+    let close_at = std.text.find_from(s, closer, j + 1) catch { std.NotFound { .. } => n }
+    let end = if close_at < n { close_at + closer.len() } else { n }
+    (Token { kind: .Str, text: sub(s, j + 1, close_at), offset: start }, end)
+}
+
+fn read_quoted_string(s: str, q: u64, start: u64) -> (Token, u64) {
+    let n = s.len()
+    let j = q + 1
+    while j < n {
+        if byte_at(s, j) == 92 { j = j + 2 }
+        else if byte_at(s, j) == 34 { break }
+        else { j = j + 1 }
+    }
+    let body_end = if j < n { j } else { n }
+    let end = if j < n { j + 1 } else { n }
+    (Token { kind: .Str, text: sub(s, q + 1, body_end), offset: start }, end)
+}
+
+fn read_char_lit(s: str, start: u64) -> (bool, u64) {
+    let n = s.len()
+    let j = start + 1
+    if j < n && byte_at(s, j) == 92 {
+        j = j + 2
+        if j <= n && byte_at(s, j - 1) == 117 && j < n && byte_at(s, j) == 123 {
+            let c = std.text.find_from(s, "}", j) catch { std.NotFound { .. } => n }
+            j = if c < n { c + 1 } else { n }
+        } else if j <= n && byte_at(s, j - 1) == 120 {
+            j = if j + 2 < n { j + 2 } else { n }
+        }
+    } else if j < n && byte_at(s, j) != 39 {
+        j = j + 1
+    }
+    if j < n && byte_at(s, j) == 39 { (true, j + 1) } else { (false, start + 1) }
+}
+
+fn single_tok(ch: u8, i: u64) -> Token {
+    let kind: TokKind = match ch {
+        46 => .Dot,
+        44 => .Comma,
+        40 => .LParen,
+        41 => .RParen,
+        123 => .LBrace,
+        125 => .RBrace,
+        91 => .LBrack,
+        93 => .RBrack,
+        61 => .Eq,
+        58 => .Colon,
+        _ => .Other,
+    }
+    Token { kind, text: "", offset: i }
+}
+
+fn tokenize(s: str) -> Vec<Token> {
+    let toks = Vec.new<Token>()
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let ch = byte_at(s, i)
+        let nxt = if i + 1 < n { byte_at(s, i + 1) } else { 0 }
+        if ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+            i = i + 1
+            continue
+        }
+        if ch == 47 && nxt == 47 {
+            while i < n && byte_at(s, i) != 10 { i = i + 1 }
+            continue
+        }
+        if ch == 47 && nxt == 42 {
+            i = skip_block_comment(s, i)
+            continue
+        }
+        if ch == 114 && (nxt == 34 || nxt == 35) {
+            let (tok, end) = read_raw_string(s, i, i + 1)
+            toks.push(tok)
+            i = end
+            continue
+        }
+        if ch == 98 && nxt == 114 && i + 2 < n && (byte_at(s, i + 2) == 34 || byte_at(s, i + 2) == 35) {
+            let (tok, end) = read_raw_string(s, i, i + 2)
+            toks.push(tok)
+            i = end
+            continue
+        }
+        if ch == 34 {
+            let (tok, end) = read_quoted_string(s, i, i)
+            toks.push(tok)
+            i = end
+            continue
+        }
+        if ch == 98 && nxt == 34 {
+            let (tok, end) = read_quoted_string(s, i + 1, i)
+            toks.push(tok)
+            i = end
+            continue
+        }
+        if ch == 39 {
+            let (is_ch, end) = read_char_lit(s, i)
+            if !is_ch { toks.push(Token { kind: .Other, text: "", offset: i }) }
+            i = end
+            continue
+        }
+        if is_alpha(ch) || ch == 95 {
+            let start = i
+            while i < n && is_ident(byte_at(s, i)) { i = i + 1 }
+            toks.push(Token { kind: .Ident, text: sub(s, start, i), offset: start })
+            continue
+        }
+        toks.push(single_tok(ch, i))
+        i = i + 1
+    }
+    toks
+}
+
+fn match_tok_pair(toks: [Token], open_idx: u64, open_k: TokKind, close_k: TokKind) -> u64 {
+    let depth: u64 = 0
+    for i in open_idx..toks.len() {
+        if toks[i].kind == open_k { depth = depth + 1 }
+        else if toks[i].kind == close_k {
+            depth = depth - 1
+            if depth == 0 { return i }
+        }
+    }
+    toks.len()
+}

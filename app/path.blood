@@ -1,0 +1,181 @@
+/// Paths as text: nothing in them hides, and nothing that is cut makes two of them look equal.
+/// pkg/ui places every character from left to right on Windows, whatever its script.
+namespace app
+
+/// Characters that draw nothing or look like a plain space, a separator or a colon. The last two
+/// open the marks of `visible` and stand for what `shorten` left out: no name can imitate those.
+/// Letters of different alphabets that look alike, as Latin and Cyrillic "a", stay as they are.
+priv const HIDDEN: [(u32, u32); 34] = [
+    (0x0, 0x1F), (0x7F, 0xA0), (0xAD, 0xAD), (0x34F, 0x34F), (0x61C, 0x61C), (0x115F, 0x1160), (0x1680, 0x1680),
+    (0x17B4, 0x17B5), (0x180B, 0x180F), (0x2000, 0x200F), (0x2028, 0x202F), (0x205F, 0x206F), (0x2800, 0x2800),
+    (0x3000, 0x3000), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFFC),
+    (0x13430, 0x13455), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+    (0x2044, 0x2044), (0x2215, 0x2215), (0x29F5, 0x29F5), (0x29F8, 0x29F9), (0xFE68, 0xFE68), (0xFF0F, 0xFF0F),
+    (0xFF3C, 0xFF3C), (0xA789, 0xA789), (0xFF1A, 0xFF1A), (0x2039, 0x2039), (0x2026, 0x2026),
+]
+/// The first combining mark.
+priv const COMBINING: u32 = 0x300
+priv const HEX: str = "0123456789ABCDEF"
+/// From here on a character may come from another font, up to twice as wide as ours.
+priv const OTHER_SCRIPTS: u32 = 0x530
+priv const PUNCTUATION: (u32, u32) = (0x2010, 0x2044)
+
+priv fn is_hidden(ch: u32) -> bool {
+    if ch >= 0x20 && ch < 0x7F { return false }
+    for (from, to) in HIDDEN {
+        if ch >= from && ch <= to { return true }
+    }
+    joins(ch)
+}
+
+/// Whether `ch` is drawn as part of the letter before it, as a combining accent is.
+priv fn joins(ch: u32) -> bool {
+    if ch < COMBINING { return false }
+    let c = std.text.Char(ch)
+    std.text.char_width(c) == 0 || std.text.next_grapheme("a${std.text.from_scalar(c)}", 0) > 1
+}
+
+/// `path` with each character that would not be seen, or taken for another, written out as in
+/// "‹U+202E›".
+pub fn visible(path: str) -> str {
+    let has_hidden = for ch in path.chars() {
+        if is_hidden(ch) { break true }
+    } else { false }
+    if !has_hidden { return path.clone() }
+    let out = ""
+    for ch in path.chars() {
+        if is_hidden(ch) { write_code(mut out, ch) } else { std.text.push_char(mut out, ch) }
+    }
+    out
+}
+
+priv fn write_code(mut out: str, ch: u32) {
+    out.push("‹U+")
+    let digits: u32 = if ch > 0xFFFFF { 6 } else if ch > 0xFFFF { 5 } else { 4 }
+    for i in 0..digits {
+        let digit = ((ch >> (4 * (digits - 1 - i))) & 15).to_u64()
+        out.push(HEX[digit..digit + 1])
+    }
+    out.push("›")
+}
+
+/// Widths of `ch` in characters of our font.
+priv fn cells_of(ch: u32) -> u64 {
+    if ch < OTHER_SCRIPTS || (ch >= PUNCTUATION.0 && ch <= PUNCTUATION.1) { 1 } else { 2 }
+}
+
+pub fn cells(text: str) -> u64 {
+    let sum: u64 = 0
+    for ch in text.chars() { sum += cells_of(ch) }
+    sum
+}
+
+/// What `shorten` keeps of a path: up to `head` cells from its start and `tail` from its end.
+@derive(Copy)
+priv struct Ends {
+    whole: u64
+    head: u64
+    tail: u64
+}
+
+/// None when `path` fits, or there is no room to shorten it.
+priv fn ends(path: str, room: u64, gap_w: u64) -> Option<app.Ends> {
+    let name_at: u64 = 0
+    let whole: u64 = 0
+    for ch in path.chars() {
+        if ch == 92 { name_at = whole }
+        whole += cells_of(ch)
+    }
+    if whole <= room || room < gap_w + 8 { return .None }
+    let left = room - gap_w
+    let name = whole - name_at
+    let tail = if name + left / 4 <= left { name } else { left - left / 4 }
+    .Some(app.Ends { whole, head: left - tail, tail })
+}
+
+/// `path` in at most `room` cells. The middle goes first and `gap` takes its place: the start of
+/// the folder and the file name stay. Of a name that is too long itself, the end stays, with its
+/// extension. More room never hides what less room shows.
+pub fn shorten(path: str, room: u64, gap: str = "…") -> str {
+    let .Some(e) = ends(path, room, cells(gap)) else { return path.clone() }
+    let out = ""
+    let has_gap = false
+    let at: u64 = 0
+    for ch in path.chars() {
+        let end = at + cells_of(ch)
+        if end <= e.head && !has_gap {
+            std.text.push_char(mut out, ch)
+        } else {
+            if !has_gap { out.push(gap) }
+            has_gap = true
+            if at >= e.whole - e.tail { std.text.push_char(mut out, ch) }
+        }
+        at = end
+    }
+    out
+}
+
+/// Equal for two paths that `shorten` makes equal. FNV-1a: in the rare case that it is equal for
+/// others, they get a number they did not need.
+priv fn look(path: str, room: u64) -> u64 {
+    let e = ends(path, room, 1) ?? app.Ends { whole: 0, head: std.u64.MAX, tail: 0 }
+    let hash: u64 = 0xCBF29CE484222325
+    let at: u64 = 0
+    for ch in path.chars() {
+        let end = at + cells_of(ch)
+        if end <= e.head || at >= e.whole - e.tail { hash = (hash ^ ch.to_u64()).wrapping_mul(0x100000001B3) }
+        at = end
+    }
+    hash
+}
+
+/// `text` cut every `room` cells, for paths that have nowhere else to break.
+pub fn cut(text: str, room: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    let used: u64 = 0
+    for ch in text.chars() {
+        if used + cells_of(ch) > room {
+            lines.push(line)
+            line = ""
+            used = 0
+        }
+        std.text.push_char(mut line, ch)
+        used += cells_of(ch)
+    }
+    if used > 0 { lines.push(line) }
+    lines
+}
+
+/// The most a number takes from a line, as in "…‹50000›…".
+priv const NUMBER_CELLS: u64 = 9
+
+/// For each path, 0, or a number if another one reads the same in `room` cells. Compares all of
+/// them, so call it when a list is made or its width changes, not when it is drawn.
+pub fn number_alike(paths: [str], room: u64) -> Vec<u32> {
+    let seen: std.Map<u64, u32> = std.Map.new<u64, u32>()
+    for path in paths {
+        let key = look(path, room)
+        seen.insert(key, (seen.get(key) ?? 0) + 1)
+    }
+    // The number takes room, and with less of it more paths may read the same.
+    let given: std.Map<u64, u32> = std.Map.new<u64, u32>()
+    let out: Vec<u32> = Vec.with_capacity(paths.len())
+    for path in paths {
+        if (seen.get(look(path, room)) ?? 0) < 2 {
+            out.push(0)
+            continue
+        }
+        let key = look(path, room - NUMBER_CELLS)
+        let number = (given.get(key) ?? 0) + 1
+        given.insert(key, number)
+        out.push(number)
+    }
+    out
+}
+
+/// `path` for a line of a list with `room` cells. `number` comes from `number_alike`. A visible path
+/// has neither "…" nor "‹1›", so only the paths that are numbered can read the same.
+pub fn in_line(path: str, room: u64, number: u32) -> str {
+    app.shorten(path, room, if number == 0 { "…" } else { "…‹${number}›…" })
+}

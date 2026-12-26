@@ -21,7 +21,7 @@ All under `HKCU`. The table is `core/tweak.blood`; nothing outside it can be wri
 
 ## Record
 
-`L\ezcleaner\settings` is 4,096 bytes, opened, checked and held like the journal: two slots of 512 bytes for each setting. A record fills one sector: version, number, setting, state, user SID, and for each value its presence, type and bytes before and after, with a checksum. The slots are written in turn and flushed, with the same code as the pages of the journal, so the last record always survives. The whole file is reserved with unused records before the first change, so an empty slot is damage.
+`L\ezcleaner\settings` is 4,096 bytes, opened, checked and held like the journal: two slots of 512 bytes for each setting. A record fills one sector: version, number, setting, state, user SID, and for each value its presence, type and bytes before and after, with a checksum. The slots are written in turn and flushed, with the same code as the pages of the journal, so the last record always survives. The whole file is reserved with unused records before the first change, so an empty slot is damage. Only an empty or missing file means that nothing was changed. One that looks like a cut first write, such as all zeros, may be all that is left of an earlier value, so it is damaged.
 
 | Last record | Means | At the next start | The user can |
 | --- | --- | --- | --- |
@@ -29,10 +29,11 @@ All under `HKCU`. The table is `core/tweak.blood`; nothing outside it can be wri
 | `Open` | A change or an undo was cut short | `recover` puts the earlier values back, once | undo |
 | `On` | All values written, read back and flushed | nothing | undo |
 | `Stuck` | Putting back failed, or a slot is damaged | reported, never tried alone | undo |
+| `Damaged` | No record can be used, so an earlier value may be lost | reported | `forget_setting` |
 
 - **Turn on:** checks, read, `Open`, then write and read back each value, [`RegFlushKey`](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey), `On`. Any failure puts the values back in reverse order.
 - **Undo:** `Open`, put back in reverse order, read back, flush, `Closed`. A value that is neither ours nor the earlier one changes nothing: the user is asked whether to restore it or keep it, and the answer holds only for the values shown.
-- **Damaged** without a usable record: the setting cannot be changed until the user confirms `forget_setting`, which empties its two slots and leaves Windows as it is.
+- **Damaged:** the setting cannot be changed or undone until the user confirms `forget_setting`, which empties its two slots and leaves Windows and the other settings as they are. A file that is short for any other reason is refused.
 
 **Lock:** `SETTINGS_UNLOCKED` in `platform/registry.blood` is false. Every call that writes, flushes or announces checks it first. Only the Orchestrator turns it.
 

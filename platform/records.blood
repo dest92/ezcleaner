@@ -106,9 +106,13 @@ priv fn load_records() -> Vec<u8> needs { Store } fails { Why } {
 /// The last record of `t`, from its two pages together.
 priv fn find(t: core.Tweak) -> Last needs { Store } fails { Why } {
     let data = load_records()?
-    // No record is written before the space is fully reserved.
-    if unreserved(data.view_of(), fresh_file().view_of()) { return .Nothing }
-    if data.len() != SETTINGS_BYTES { fail Why.Record }
+    // Only an empty file is surely a first use.
+    if data.is_empty() { return .Nothing }
+    if data.len() != SETTINGS_BYTES {
+        // A first write that was cut, or all that is left of an earlier value.
+        if unreserved(data.view_of(), fresh_file().view_of()) { return .Damaged }
+        fail Why.Record
+    }
     let at = tweak_code(t) * 2 * SLOT
     let recs = [unseal(data[at..at + SLOT], t), unseal(data[at + SLOT..at + 2 * SLOT], t)]
     let two = pair(number_of(recs[0]), number_of(recs[1]))
@@ -127,11 +131,13 @@ priv fn mine(r: Rec, me: Vec<u8>) fails { Why } { if r.user != me { fail Why.Ano
 
 /// Reserves the whole file on first use.
 priv fn reserve() needs { Store } fails { Why } {
-    let whole = fresh_file()
-    if unreserved(load_records()?.view_of(), whole.view_of()) { keep_bytes(0, whole.view_of())? }
+    if load_records()?.is_empty() { keep_bytes(0, fresh_file().view_of())? }
 }
 
+/// Only what the user gave up is emptied. In a file that was short the others stay damaged.
 priv fn empty_slots(t: core.Tweak) needs { Store } fails { Why } {
+    let size = load_records()?.len()
+    if size < SETTINGS_BYTES { keep_bytes(size, Vec.filled<u8>(SETTINGS_BYTES - size, 0).view_of())? }
     keep_bytes(tweak_code(t) * 2 * SLOT, fresh(t).view_of())?
 }
 

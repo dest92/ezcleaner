@@ -33,8 +33,8 @@ test "t0042 whichever write or flush fails, a touched row has a result or is rep
             // An odd step is a flush: the page before it may be on disk, whole or in part.
             let whole = step % 2 == 1 && kept == 4_096
             let part = step % 2 == 1 && kept > 1 && kept < 4_096
-            // The reservation itself may be cut anywhere, and is then made again.
-            assert end.gap == (part && step > 1)
+            // The first write has both pages, so any part of it is a cut one.
+            assert end.gap == (if step == 1 { kept > 0 } else { part })
             let open = match step { 5 | 9 => whole, 6 | 10 => true, 7 | 11 => !whole, _ => false }
             assert end.unknown == (if open { 3 } else { 0 })
         }

@@ -1,0 +1,280 @@
+/// All animation state: ink on paper, quick and never bouncy. Pure: the run loop injects the
+/// clock with `tick`, and a value that finished is exactly its target.
+namespace app
+
+/// Durations in milliseconds. Every animation of the app takes its time from here.
+pub const HOVER_MS: u64 = 120
+pub const PRESS_MS: u64 = 60
+pub const TAB_MS: u64 = 160
+pub const STAMP_MS: u64 = 120
+pub const WIPE_MS: u64 = 180
+pub const COUNT_MS: u64 = 250
+pub const SCREEN_MS: u64 = 100
+pub const BURST_MS: u64 = 250
+/// Time between frames, 60 per second whatever the display does.
+pub const FRAME_NS: u64 = 16_600_000
+/// The same while nothing but hover fades: 30 per second look alike and cost half.
+pub const HOVER_FRAME_NS: u64 = 2 * FRAME_NS
+/// A stamped mark lands from this much larger than its size.
+pub const STAMP_SCALE: f32 = 0.25
+
+/// Slots of `Motion.tweens`. Categories and tweaks use one slot per item from their first.
+pub const TAB: u64 = 0
+pub const TOTAL: u64 = 1
+/// Ink of a delete button: it fills in when the button becomes active.
+pub const FILL: u64 = 2
+pub const SCREEN: u64 = 3
+pub const NUMBER: u64 = 4
+pub const BURST: u64 = 5
+pub const BAR: u64 = 6
+pub const TICK: u64 = 12
+pub const CHIP: u64 = 18
+/// How far down a list is.
+pub const SCROLL: u64 = 22
+priv const SLOT_COUNT: u64 = 23
+
+/// A value on its way from `from` to `to`. It waits at `from` until the first tick after it was
+/// set, so an animation never loses the time the app spent asleep.
+@derive(Copy)
+pub struct Tween {
+    pub from: f32 = 0.0
+    pub to: f32 = 0.0
+    priv start_ns: Option<u64> = .None
+    priv span_ns: u64 = 0
+}
+
+pub fn Tween.is_done(t: app.Tween, now_ns: u64) -> bool {
+    if t.span_ns == 0 { return true }
+    match t.start_ns {
+        .None => false
+        .Some(start) => now_ns >= start + t.span_ns
+    }
+}
+
+pub fn Tween.value(t: app.Tween, now_ns: u64) -> f32 {
+    if t.is_done(now_ns) { return t.to }
+    let .Some(start) = t.start_ns else { return t.from }
+    if now_ns <= start { return t.from }
+    t.from + (t.to - t.from) * ease((now_ns - start).to_f32() / t.span_ns.to_f32())
+}
+
+/// Starts fast and settles: the only curve of the app.
+priv fn ease(progress: f32) -> f32 {
+    let left = 1.0 - progress
+    1.0 - left * left * left
+}
+
+/// How lit one control is by hover or keyboard focus, or how pressed.
+@derive(Copy)
+priv struct Glow {
+    id: ui.Id
+    tween: app.Tween
+}
+
+pub struct Motion {
+    pub now_ns: u64 = 0
+    /// The Windows "animation effects" setting. Off makes every change instant.
+    pub enabled: bool = true
+    priv tweens: [app.Tween; 23] = [app.Tween {}; 23]
+    priv lit: Vec<app.Glow> = []
+    priv pressed: Vec<app.Glow> = []
+}
+
+/// At rest on `s`.
+pub fn Motion.resting(s: app.State) -> app.Motion {
+    let m = app.Motion { enabled: false }
+    m.settle(s)
+    for i in 0..CATEGORY_COUNT { m.set(TICK + i, 1.0, 1.0, 0) }
+    m.set(SCREEN, 1.0, 1.0, 0)
+    m.set(NUMBER, 1.0, 1.0, 0)
+    m.set(BURST, 1.0, 1.0, 0)
+    m.enabled = true
+    m
+}
+
+/// Points everything that mirrors the state at its value.
+priv fn Motion.settle(mut m: app.Motion, s: app.State) {
+    for i in 0..CATEGORY_COUNT { m.go(BAR + i, amount(s.picked[i]), WIPE_MS) }
+    for i in 0..TWEAK_COUNT { m.go(CHIP + i, amount(s.tweak_on(i)), STAMP_MS) }
+    m.go(TOTAL, s.total_mb().to_f32(), COUNT_MS)
+    m.go(FILL, amount(s.can_delete()), WIPE_MS)
+    if app.tab_of(s.screen) is .Some(tab) { m.go(TAB, app.tab_place(tab), TAB_MS) }
+}
+
+priv fn amount(on: bool) -> f32 { if on { 1.0 } else { 0.0 } }
+
+pub fn tab_place(tab: app.Tab) -> f32 {
+    match tab {
+        .Clean => 0.0
+        .Tune => 1.0
+        .Advanced => 2.0
+    }
+}
+
+priv fn Motion.set(mut m: app.Motion, slot: u64, from: f32, to: f32, ms: u64) {
+    m.tweens[slot] = app.Tween { from, to, span_ns: if m.enabled { ms * 1_000_000 } else { 0 } }
+}
+
+/// Heads to `to` from the value on screen, so an interrupted animation never jumps.
+priv fn Motion.go(mut m: app.Motion, slot: u64, to: f32, ms: u64) {
+    if m.tweens[slot].to != to { m.set(slot, m.value(slot), to, ms) }
+}
+
+pub fn Motion.value(m: app.Motion, slot: u64) -> f32 { m.tweens[slot].value(m.now_ns) }
+
+/// Scale of a mark that stamps while its slot goes from 0 to 1.
+pub fn Motion.stamp_scale(m: app.Motion, slot: u64) -> f32 {
+    let t = m.tweens[slot]
+    if t.to < t.from { 1.0 } else { 1.0 + STAMP_SCALE * (1.0 - m.value(slot)) }
+}
+
+/// Starts what the change from `before` to `after` shows. The state itself has already changed.
+pub fn Motion.react(mut m: app.Motion, before: app.State, after: app.State, msg: app.Msg) {
+    m.settle(after)
+    for i in 0..CATEGORY_COUNT {
+        if after.picked[i] && !before.picked[i] { m.set(TICK + i, 0.0, 1.0, STAMP_MS) }
+    }
+    if app.screen_key(before.screen) == app.screen_key(after.screen) {
+        if before.screen is .Warn { agreed: false, .. } && after.screen is .Warn { agreed: true, .. } { m.set(TICK, 0.0, 1.0, STAMP_MS) }
+        return
+    }
+    m.set(SCREEN, 0.0, 1.0, SCREEN_MS)
+    if before.screen is .Confirm && after.screen is .Done { m.set(NUMBER, 0.0, 1.0, WIPE_MS) }
+    m.set(FILL, 0.0, 0.0, 0)
+    if app.is_main_action(before.screen, msg) { m.set(BURST, 0.0, 1.0, BURST_MS) }
+}
+
+/// Takes the ink out of the main button, whose wait started again.
+pub fn Motion.empty_main(mut m: app.Motion) { m.set(FILL, 0.0, 0.0, 0) }
+
+/// Slides a list to `top_pt`. A list that just opened is already there.
+pub fn Motion.scroll_to(mut m: app.Motion, top_pt: f32, just_opened: bool) {
+    if just_opened { m.set(SCROLL, top_pt, top_pt, 0) } else { m.go(SCROLL, top_pt, HOVER_MS) }
+}
+
+/// Whether `msg` is what the main button of `screen` sends.
+priv fn is_main_action(screen: app.Screen, msg: app.Msg) -> bool {
+    match screen {
+        .Clean => msg is .AskClean
+        .Confirm | .Warn { .. } => msg is .Clean || msg is .DeleteExtra || msg is .Release { .. } || msg is .Strike { .. }
+        .Done => msg is .Back
+        .Files | .Detail | .Tune | .Advanced => false
+    }
+}
+
+/// What the pointer and the keyboard are on. `ui.NO_KEY` means nothing.
+@derive(Copy)
+pub struct Touch {
+    pub hover: ui.Id = ui.NO_KEY
+    /// The control with a visible focus ring: it looks as if hovered.
+    pub focus: ui.Id = ui.NO_KEY
+    /// The control being pressed with the pointer still on it.
+    pub press: ui.Id = ui.NO_KEY
+}
+
+/// Lights the touched controls and fades the rest. Returns whether anything started.
+pub fn Motion.touch(mut m: app.Motion, t: app.Touch) -> bool {
+    let a = aim(mut m.lit, t.hover, t.focus, m.now_ns, if m.enabled { HOVER_MS } else { 0 })
+    let b = aim(mut m.pressed, t.press, ui.NO_KEY, m.now_ns, if m.enabled { PRESS_MS } else { 0 })
+    a || b
+}
+
+priv fn aim(mut glows: Vec<app.Glow>, one: ui.Id, other: ui.Id, now_ns: u64, ms: u64) -> bool {
+    let changed = false
+    let wanted: [ui.Id; 2] = [one, other]
+    for id in wanted {
+        if id != ui.NO_KEY && !has(glows, id) { glows.push(app.Glow { id, tween: app.Tween {} }) }
+    }
+    let i: u64 = 0
+    while i < glows.len() {
+        let to = amount(glows[i].id == one || glows[i].id == other)
+        let t = glows[i].tween
+        if t.to != to {
+            glows[i].tween = app.Tween { from: t.value(now_ns), to, span_ns: ms * 1_000_000 }
+            changed = true
+        } else if to == 0.0 && t.is_done(now_ns) {
+            glows[i] = glows[glows.len() - 1]
+            glows.truncate(glows.len() - 1)
+            continue
+        }
+        i += 1
+    }
+    changed
+}
+
+priv fn has(glows: [app.Glow], id: ui.Id) -> bool {
+    for g in glows {
+        if g.id == id { return true }
+    }
+    false
+}
+
+priv fn glow(glows: [app.Glow], id: ui.Id, now_ns: u64) -> f32 {
+    for g in glows {
+        if g.id == id { return g.tween.value(now_ns) }
+    }
+    0.0
+}
+
+/// 0 at rest, 1 under the pointer or the keyboard focus.
+pub fn Motion.lit(m: app.Motion, id: ui.Id) -> f32 { glow(m.lit, id, m.now_ns) }
+
+/// 0 at rest, 1 held down.
+pub fn Motion.held(m: app.Motion, id: ui.Id) -> f32 { glow(m.pressed, id, m.now_ns) }
+
+/// Moves the clock. Animations set since the last tick start now.
+pub fn Motion.tick(mut m: app.Motion, now_ns: u64) {
+    m.now_ns = now_ns
+    for i in 0..SLOT_COUNT { m.tweens[i].begin(now_ns) }
+    for g in mut m.lit { g.tween.begin(now_ns) }
+    for g in mut m.pressed { g.tween.begin(now_ns) }
+}
+
+priv fn Tween.begin(mut t: app.Tween, now_ns: u64) {
+    if t.start_ns is .None { t.start_ns = .Some(now_ns) }
+}
+
+/// How long until the next frame is due. Nothing waits at rest.
+pub fn Motion.wait_ns(m: app.Motion, now_ns: u64) -> u64 {
+    let due_ns = m.now_ns + if m.is_only_hover() { HOVER_FRAME_NS } else { FRAME_NS }
+    if m.is_moving() && due_ns > now_ns { due_ns - now_ns } else { 0 }
+}
+
+priv fn Motion.is_only_hover(m: app.Motion) -> bool {
+    for t in m.tweens {
+        if !t.is_done(m.now_ns) { return false }
+    }
+    for g in m.pressed {
+        if !g.tween.is_done(m.now_ns) { return false }
+    }
+    true
+}
+
+/// What the loop may sleep through before its next turn.
+@derive(Copy, Eq, Show)
+pub enum Pause {
+    None
+    /// For so long, or until a press or a key. Moves of the pointer wait for the end.
+    Frame(u64)
+    /// For so long, or until any input.
+    Input(u64)
+}
+
+/// One turn per frame is enough to follow the pointer, however often the mouse reports.
+/// `frame_ns` is the wait for the next frame and `guard_ns` the one of the delete button.
+priv fn pause(draws: bool, followed: bool, frame_ns: u64, guard_ns: Option<u64>) -> app.Pause {
+    if draws { return .None }
+    if frame_ns > 0 { return .Frame(frame_ns) }
+    let left_ns = guard_ns ?? FRAME_NS
+    if followed { return .Frame(if left_ns < FRAME_NS { left_ns } else { FRAME_NS }) }
+    if guard_ns is .Some(ns) { .Input(ns) } else { .None }
+}
+
+/// Whether another frame is needed. False at rest, so an idle window draws nothing.
+pub fn Motion.is_moving(m: app.Motion) -> bool {
+    if !m.is_only_hover() { return true }
+    for g in m.lit {
+        if !g.tween.is_done(m.now_ns) { return true }
+    }
+    false
+}
