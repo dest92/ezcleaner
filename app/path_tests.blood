@@ -1,0 +1,108 @@
+/// Paths that try to look like another one, and paths that do not fit.
+namespace app
+
+priv const RLO: u32 = 0x202E
+
+priv fn with(ch: u32) -> str {
+    let path = "C:\\x\\a"
+    std.text.push_char(mut path, std.text.Char(ch))
+    "${path}b"
+}
+
+priv fn rows(paths: [str]) -> app.Report {
+    let list: Vec<app.Row> = []
+    for path in paths { list.push(app.Row { category: .Browser, path: path.clone(), bytes: 1_000 }) }
+    let r = app.Report.new(app.Preview { ticket: .None, rows: list, skipped: [], unknown: 0 })
+    r.arrange([true; 6])
+    r
+}
+
+test "a character that would not be seen is written out" {
+    assert app.visible(with(RLO)) == "C:\\x\\a‹U+202E›b"
+    let hidden: [u32; 16] = [0x7, 0xA, 0x7F, 0x85, 0xA0, 0xAD, 0x200B, 0x200D, 0x200F, 0x2066, 0x2069, 0x3000, 0x3164, 0xFE0F, 0xFEFF, 0xE0041]
+    let seen: Vec<str> = []
+    for ch in hidden {
+        let text = app.visible(with(ch))
+        assert text.contains("a‹U+") && !seen.contains(text)
+        for c in text.chars() { assert c >= 0x20 && c != ch }
+        seen.push(text)
+    }
+    assert app.visible(with(0xE0041)) == "C:\\x\\a‹U+E0041›b"
+}
+
+test "a name cannot imitate a mark, and real letters stay" {
+    assert app.visible("a‹U+202E›b") == "a‹U+2039›U+202E›b"
+    for name in ["ñandú año.pdf", "שלום.txt", "ملف.log", "日本語.db", "Ωмега & (1)"] { assert app.visible(name) == name }
+}
+
+test "rows, the full path and the screen reader show no raw control character" {
+    let d = showing(.Files)
+    d.app.report = rows([with(RLO), with(0x7)])
+    assert d.app.report.path_in_line(1, 46) == "C:\\x\\a‹U+202E›b" && d.app.report.path_at(2) == "C:\\x\\a‹U+0007›b"
+    let w = opened(d)
+    let text = std.text.from_utf8_lossy(w.slab.v.decl.bytes)
+    assert text.contains("a‹U+202E›b") && !text.contains(with(RLO)) && !text.contains(with(0x7))
+}
+
+test "a long path loses its middle and keeps its start and its file" {
+    let path = "C:\\Users\\ana\\AppData\\Local\\Temp\\un\\camino\\largo\\f_001b02"
+    assert app.shorten(path, 100) == path
+    let short = app.shorten(path, 30)
+    assert app.cells(short) == 30
+    assert short.starts_with("C:\\Users") && short.ends_with("…\\f_001b02")
+    let named = app.shorten("C:\\carpeta\\ñandú ñandú ñandú ñandú ñandú ñandú.pdf", 20)
+    assert app.cells(named) == 20 && named.starts_with("C:\\") && named.ends_with("ñandú.pdf")
+    // A character of another font may be twice as wide.
+    assert app.cells(app.shorten("C:\\日本語日本語日本語日本語日本語\\日本語.txt", 21)) <= 21
+}
+
+test "a cut path loses nothing and no line is too wide" {
+    for path in ["C:\\Users\\ana\\AppData\\Local\\Temp\\un\\camino\\largo\\f_001b02", "C:\\日本語日本語日本語日本語日本語日本語.txt"] {
+        let whole = ""
+        for part in app.cut(path, 25) {
+            assert app.cells(part) <= 25
+            whole = "${whole}${part}"
+        }
+        assert whole == path
+    }
+    assert app.cut("", 25).is_empty()
+}
+
+test "no two lines of a list read the same at any width" {
+    let base = "C:\\Users\\ana\\AppData\\Local\\Temp\\verylongcommonfoldername\\"
+    let paths: Vec<str> = ["${base}one\\same.txt", "${base}two\\same.txt", "${base}solo.txt", "${base}one\\deep\\same.txt", "C:\\corto\\same.txt"]
+    for ix in 0..30u64 { paths.push("${base}n${ix}\\a very long file name that does not fit in any line of the list ${ix % 3}.txt") }
+    let r = rows(paths)
+    for room in [31u64, 40, 46, 60, 90, 105] {
+        let seen: Vec<str> = []
+        for ix in 1..r.lines.len() {
+            let text = r.path_in_line(ix, room)
+            assert app.cells(text) <= room && !seen.contains(text)
+            seen.push(text)
+        }
+    }
+    assert !r.path_in_line(3, 46).contains("(") && r.path_in_line(1, 46).contains("…(1)…")
+}
+
+/// A folder of 300 characters and a name of 950 that differ only in the middle.
+priv fn huge(middle: str) -> str { "C:\\${"f".repeat(300)}\\${"a".repeat(470)}${middle}${"z".repeat(470)}.txt" }
+
+test "a full path too long for the panel scrolls and is never shortened" {
+    let d = showing(.Files)
+    d.app.report = rows([huge("one"), huge("two")])
+    let w = opened(d)
+    let whole = ""
+    for part in app.path_lines(d.app) { whole = "${whole}${part}" }
+    assert whole == huge("one") && !whole.contains("…")
+    let last = app.path_end(d.app)
+    assert last > 0
+    press(mut w, mut d, .Right)
+    assert d.app.browse.path_line == last
+    press(mut w, mut d, .Left)
+    assert d.app.browse.path_line == 0
+    // The wheel moves the path while it is over it, not the list below.
+    send(mut w, mut d, .Wheel { x: 200.0, y: 400.0, dy: 24.0 })
+    assert d.app.browse.path_line > 0 && d.app.browse.top_pt == 0.0 && d.app.browse.current() == 1
+    press(mut w, mut d, .Down)
+    assert d.app.browse.path_line == 0 && d.app.browse.cursor == 2
+}

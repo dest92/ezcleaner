@@ -20,3 +20,20 @@ test "every wait lasts and releasing twice is harmless" {
         Native.release()
     }
 }
+
+test "without the precise timer the waits still last, and the timer is freed" {
+    provide { ui.WindowHost, Native } {
+        Native.wait_for_input(1_000_000)
+        assert Native.holds_timer() == 1
+        Native.release()
+        assert Native.holds_timer() == 0
+        Native.deny_timer(1)
+        defer Native.deny_timer(0)
+        for turn in 0..2u64 {
+            let start = ui.WindowHost.now_ns()
+            if turn == 0 { Native.wait_for_input(WAIT_NS) } else { Native.wait_for_frame(WAIT_NS) }
+            assert ui.WindowHost.now_ns() - start >= WAIT_NS - TICK_NS
+        }
+        assert Native.holds_timer() == 0
+    }
+}

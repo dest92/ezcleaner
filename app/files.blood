@@ -5,9 +5,13 @@ priv const LIST_W: f32 = CONTENT_W + 14.0
 /// Characters of a path in a line and in the full path below the list.
 priv const PATH_CHARS: u64 = 46
 priv const FULL_CHARS: u64 = 63
-/// The full path grows up over the list; one longer than this is shortened too.
+/// The full path is never shortened. Below the list there is room for 3 lines; it grows up over
+/// the list to 18, and one that is longer scrolls.
 priv const FULL_LINES: u64 = 18
 priv const FULL_ROOM: u64 = 3
+priv const FULL_H: f32 = 20.0
+/// From the end of the list to the end of that room.
+priv const PATH_ROOM: f32 = 76.0
 /// Windows sends 24 pt per wheel notch. This makes it three lines.
 priv const NOTCH: f32 = 5.0
 
@@ -18,6 +22,8 @@ priv const KEYS: [(ui.KeyIn, app.Step); 6] = [
 pub fn files(mut v: ui.View<app.Msg>, a: app.App, title: str) {
     // On the whole screen, so the arrows work without looking for the list with Tab.
     for (key, step) in KEYS { v.key(key, ui.Mods {}, .Step(step)) }
+    v.key(.Right, ui.Mods {}, .Read(FULL_LINES.to_i64() - 1))
+    v.key(.Left, ui.Mods {}, .Read(1 - FULL_LINES.to_i64()))
     v.key(.Escape, ui.Mods {}, .Back)
     v.col("body", app.body(mut v, a, 20.0)) { mut v =>
         app.headline(mut v, a.tex, "title", title, app.color(INK), 44.0, 52.0)
@@ -49,7 +55,7 @@ priv fn list(mut v: ui.View<app.Msg>, a: app.App) {
         v.col("lines", ui.Box { h: .Fixed { pt: shown_h }, justify: .End }) { mut v =>
             for ix in first..end { app.line(mut v, a, ix) }
         }
-        app.scroll_mark(mut v, top, a.report.lines.len())
+        app.scroll_mark(mut v, top, a.report.lines.len().to_f32() * LINE_H, LIST_H)
     }
     v.describe(0u8, a.report.path_at(a.browse.current()))
     v.on_input(|move e| app.browse_input(move e, a))
@@ -57,7 +63,11 @@ priv fn list(mut v: ui.View<app.Msg>, a: app.App) {
 
 priv fn browse_input(move e: ui.InputEvent, a: app.App) -> ui.Reply<app.Msg> {
     let at = app.line_at(e.y, a.motion.value(SCROLL), a.report.lines)
+    let is_on_path = e.y >= path_top(a)
     match e.kind {
+        // The full path covers the lines under it: it stays, and the wheel moves it.
+        .Move | .Down { .. } if is_on_path => .Take
+        .Wheel { dy, .. } if is_on_path && app.path_end(a) > 0 => .Send(.Read(if dy > 0.0 { 3 } else { -3 }))
         // Within one line nothing changes, so nothing is drawn again.
         .Move => if at == a.browse.pointed { .Take } else { .Send(.Point(at)) }
         .Leave => if a.browse.pointed is .None { .Pass } else { .Send(.Point(.None)) }
@@ -70,12 +80,11 @@ priv fn browse_input(move e: ui.InputEvent, a: app.App) -> ui.Reply<app.Msg> {
     }
 }
 
-/// How far down the window is. Only to look at.
-priv fn scroll_mark(mut v: ui.View<app.Msg>, top: f32, count: u64) {
-    let whole = count.to_f32() * LINE_H
-    if whole <= LIST_H { return }
-    let h = std.num.max(24.0, LIST_H * LIST_H / whole)
-    let y = (LIST_H - h) * top / (whole - LIST_H)
+/// How far down `whole` the `shown` part is. Only to look at.
+priv fn scroll_mark(mut v: ui.View<app.Msg>, top: f32, whole: f32, shown: f32) {
+    if whole <= shown { return }
+    let h = std.num.max(24.0, shown * shown / whole)
+    let y = (shown - h) * top / (whole - shown)
     let ink = v.style(ui.Style { bg: .Some(app.color(BOX_EDGE)) })
     v.col("mark", ui.Box { h: .Fill, pad: ui.Insets { left: LIST_W - 3.0, top: y } }) { mut v =>
         v.decorative()
@@ -108,7 +117,7 @@ priv fn line_face(mut v: ui.View<app.Msg>, a: app.App, ix: u64, is_current: bool
             app.heading(mut v, app.category_name(CATEGORIES[place].category), "${app.files_text(sum.files)}, ${app.bytes_text(sum.bytes)}")
         }
         .SkipHead => app.heading(mut v, "se omite", "${a.report.skips}")
-        .Row(_) | .Skip(_) => app.item(mut v, a, a.report.lines[ix], is_current)
+        .Row(_) | .Skip(_) => app.item(mut v, a, ix, is_current)
     }
 }
 
@@ -119,8 +128,8 @@ priv fn heading(mut v: ui.View<app.Msg>, title: str, detail: str) {
 }
 
 /// A path with its size or result on the right and, when there is one, the reason below.
-priv fn item(mut v: ui.View<app.Msg>, a: app.App, line: app.Line, is_current: bool) {
-    let i = a.report.item(line)
+priv fn item(mut v: ui.View<app.Msg>, a: app.App, ix: u64, is_current: bool) {
+    let i = a.report.item(a.report.lines[ix])
     let mark = v.style(ui.Style { bg: if is_current { .Some(app.color(RED)) } else { .None } })
     let ink = if is_current { INK_LIT } else if i.is_soft { SOFT } else { INK }
     v.row("mark", app.fixed(12.0, 24.0)) { mut v =>
@@ -128,25 +137,42 @@ priv fn item(mut v: ui.View<app.Msg>, a: app.App, line: app.Line, is_current: bo
         v.rect("ink", ui.Box { style: mark, ..app.fixed(3.0, 24.0) })
     }
     v.col("text", app.fixed(374.0, if i.below.is_empty() { 20.0 } else { 37.0 })) { mut v =>
-        app.write(mut v, "path", app.shorten(a.report.path(line), PATH_CHARS), app.color(ink), 20.0, 13.0)
+        app.write(mut v, "path", a.report.path_in_line(ix, PATH_CHARS), app.color(ink), 20.0, 13.0)
         if !i.below.is_empty() { app.write(mut v, "why", i.below, app.color(SOFT), 17.0, 12.0) }
     }
     v.space()
     app.write_inline(mut v, "right", i.right, app.color(if i.is_doubtful { RED } else { ink }))
 }
 
+/// Lines of the full path of the current line.
+pub fn path_lines(a: app.App) -> Vec<str> { app.cut(a.report.path_at(a.browse.current()), FULL_CHARS) }
+
+/// The furthest line the full path of the current line can start at.
+pub fn path_end(a: app.App) -> u64 { app.path_lines(a).len().saturating_sub(FULL_LINES) }
+
+/// Where the full path starts when it reaches over the list, in points from the top of the list.
+priv fn path_top(a: app.App) -> f32 {
+    let count = app.path_lines(a).len()
+    if count <= FULL_ROOM { return LIST_H }
+    LIST_H + PATH_ROOM - FULL_H * std.num.min(count, FULL_LINES).to_f32()
+}
+
 /// The whole path of the current line. It grows upwards when it needs more than its own room.
 priv fn full_path(mut v: ui.View<app.Msg>, a: app.App) {
-    let path = a.report.path_at(a.browse.current())
-    let lines = app.cut(app.shorten(path, FULL_CHARS * FULL_LINES), FULL_CHARS)
-    let count = std.num.max(lines.len(), FULL_ROOM)
-    let paper = v.style(ui.Style { bg: if lines.len() > FULL_ROOM { .Some(app.color(BG)) } else { .None } })
+    let lines = app.path_lines(a)
+    let first = std.num.min(a.browse.path_line, lines.len().saturating_sub(FULL_LINES))
+    let shown = std.num.min(lines.len(), FULL_LINES)
+    let h = std.num.max(shown, FULL_ROOM).to_f32() * FULL_H
+    let paper = v.style(ui.Style { bg: if shown > FULL_ROOM { .Some(app.color(BG)) } else { .None } })
     v.col("below", ui.Box { h: .Fill, justify: .End }) { mut v =>
         v.decorative()
-        v.col("path", ui.Box { h: .Fixed { pt: count.to_f32() * 20.0 }, style: paper }) { mut v =>
-            for ix in 0..lines.len() {
-                v.row_ix(ix, app.fixed(CONTENT_W, 20.0)) { mut v => app.write(mut v, "text", lines[ix], app.color(INK), 20.0, 13.0) }
+        v.stack("path", ui.Box { style: paper, ..app.fixed(LIST_W, h) }) { mut v =>
+            v.col("lines", ui.Box {}) { mut v =>
+                for ix in 0..shown {
+                    v.row_ix(ix, app.fixed(CONTENT_W, FULL_H)) { mut v => app.write(mut v, "text", lines[first + ix], app.color(INK), FULL_H, 13.0) }
+                }
             }
+            app.scroll_mark(mut v, first.to_f32() * FULL_H, lines.len().to_f32() * FULL_H, h)
         }
     }
 }

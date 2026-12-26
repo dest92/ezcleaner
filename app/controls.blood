@@ -29,6 +29,11 @@ pub fn delete_id(screen: app.Screen) -> ui.Id {
     ui.key("window").child("root").child("page").child(app.screen_key(screen)).child("footer").child("main").child("action")
 }
 
+/// Id of the link beside the main button of `screen`.
+pub fn other_id(screen: app.Screen) -> ui.Id {
+    ui.key("window").child("root").child("page").child(app.screen_key(screen)).child("footer").child("other").child("action")
+}
+
 /// What the guard has to know about one event on a delete button.
 priv fn guarded(move e: ui.InputEvent) -> ui.Reply<app.Msg> {
     match e.kind {

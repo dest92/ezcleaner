@@ -9,6 +9,10 @@ priv extern service Native {
     fn wait_for_frame(ns: u64) = "ez_wait_for_frame"
     fn wait_plain(ns: u64) = "ez_wait_plain"
     fn release() = "ez_release"
+    /// For tests: acts as if Windows had no precise timer.
+    fn deny_timer(on: u64) = "ez_deny_timer"
+    /// For tests: 1 while the timer is held.
+    fn holds_timer() -> u64 = "ez_holds_timer"
     fn repeat_pointer() = "ez_repeat_pointer"
     fn dress_window() = "ez_dress_window"
     fn animations_enabled() -> u64 = "ez_animations_enabled"
@@ -157,6 +161,13 @@ priv fn follow_pointer(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.Ap
     touched
 }
 
+/// Applies `msg`, and moves the keyboard to where a closed list was opened from.
+priv fn receive(mut a: app.App, move msg: app.Msg, now_ns: u64, mut cmds: ui.Cmds<app.Msg>) {
+    let before = a.state.screen
+    a.send(msg, now_ns)
+    if a.focus_after(before) is .Some(link) { cmds.focus(link) }
+}
+
 /// Runs until the window closes. Returns 0, or 2 if the window could not open.
 priv fn run() -> u8 needs { ui.WindowHost, app.Native } {
     if app.Native.render_in_software() == 0 { return 2 }
@@ -178,7 +189,7 @@ priv fn run() -> u8 needs { ui.WindowHost, app.Native } {
             if a.motion.is_moving() || a.state.guard.wait_ns(0) is .Some(_) { shell.frame() }
         },
         { _, a, mut v => app.draw(a, mut v) },
-        { mut a, move msg, mut _cmds => a.send(msg, ui.WindowHost.now_ns()) },
+        { mut a, move msg, mut cmds => app.receive(mut a, move msg, ui.WindowHost.now_ns(), mut cmds) },
     ) { app.animate(mut r, mut a) }
     0
 }

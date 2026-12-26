@@ -80,6 +80,7 @@ pub fn App.send(mut a: app.App, msg: app.Msg, now_ns: u64) {
         a.is_new_screen = true
         a.prepare(before.screen)
     }
+    let current = a.browse.current()
     match msg {
         .Step(step) => a.browse.step(step, a.report.lines)
         .Scroll { dy, y } => {
@@ -88,10 +89,21 @@ pub fn App.send(mut a: app.App, msg: app.Msg, now_ns: u64) {
         }
         .Point(at) => a.browse.pointed = at
         .Choose(ix) => a.browse.cursor = ix
+        .Read(by) => {
+            let to = std.num.max(0, a.browse.path_line.to_i64() + by).to_u64()
+            a.browse.path_line = std.num.min(to, app.path_end(a))
+        }
         _ => {}
     }
+    if a.browse.current() != current { a.browse.path_line = 0 }
     a.motion.react(before, a.state, msg)
     a.motion.scroll_to(a.browse.top_pt, is_new)
+}
+
+/// The link that opened the list, when `msg` just closed it: the keyboard goes back there.
+pub fn App.focus_after(a: app.App, before: app.Screen) -> Option<ui.Id> {
+    let is_back = (before is .Files && a.state.screen is .Clean) || (before is .Detail && a.state.screen is .Done)
+    if is_back { .Some(app.other_id(a.state.screen)) } else { .None }
 }
 
 /// Gives the screen that just opened its data. The result is sample data until `platform` cleans.

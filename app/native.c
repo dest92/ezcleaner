@@ -74,6 +74,7 @@ uint64_t ez_render_in_software(void) {
 #define WAIT_MAX_MS 100
 
 static HANDLE timer;
+static bool is_timer_denied;
 static HICON icons[2];
 
 // Sleeps for `ns`, rounded up to whole ms, or until there is input of the kinds in `wake`.
@@ -88,7 +89,7 @@ void ez_wait_plain(uint64_t ns) { wait_plain(ns, QS_INPUT); }
 // only good to 16 ms, a whole frame, hence the precise timer. Without it (before Windows 10 1803,
 // or out of handles) the plain wait paces frames less evenly.
 static void wait_precise(uint64_t ns, DWORD wake) {
-    if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!timer && !is_timer_denied) timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     LARGE_INTEGER due = { .QuadPart = -(LONGLONG)(ns / 100) };
     if (!timer || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) { wait_plain(ns, wake); return; }
     (void)MsgWaitForMultipleObjectsEx(1, &timer, WAIT_MAX_MS, wake, MWMO_INPUTAVAILABLE);
@@ -108,6 +109,14 @@ void ez_release(void) {
         if (icons[i]) (void)DestroyIcon(icons[i]);
         icons[i] = NULL;
     }
+}
+
+// Seams for native_tests.blood: the plain wait never runs on a Windows that has the timer, and
+// nothing outside can see whether the timer was freed.
+void ez_deny_timer(uint64_t on) { is_timer_denied = on != 0; }
+uint64_t ez_holds_timer(void) {
+    DWORD flags;
+    return timer != NULL && GetHandleInformation(timer, &flags) ? 1 : 0;
 }
 
 // Tells the window under a still pointer where the pointer is. pkg/ui looks for what is under it

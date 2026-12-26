@@ -40,13 +40,20 @@ pub struct Report {
     pub tally: app.Tally = app.Tally {}
     /// What the list says above itself.
     pub summary: str = ""
-    /// Which program to close, for the first screen.
-    pub note: str = ""
+    /// The first skip of each category that ends by closing a program.
+    priv closes: [Option<u64>; 6] = [.None; 6]
+    /// One per line: its number among the lines whose path looks the same once shortened, or 0.
+    priv numbers: Vec<u32> = []
 }
 
 pub fn Report.new(move preview: app.Preview) -> app.Report {
     let r = app.Report { preview }
-    r.note = r.open_app_note()
+    for ix in 0..r.preview.skipped.len() {
+        if r.preview.skipped[ix].close is .None { continue }
+        for place in 0..CATEGORY_COUNT {
+            if CATEGORIES[place].category == r.preview.skipped[ix].category && r.closes[place] is .None { r.closes[place] = .Some(ix) }
+        }
+    }
     r
 }
 
@@ -78,6 +85,9 @@ pub fn Report.arrange(mut r: app.Report, picked: [bool; 6]) {
         }
     }
     if r.skips == 0 { r.lines.truncate(head) }
+    let paths: Vec<str> = Vec.with_capacity(r.lines.len())
+    for line in r.lines { paths.push(r.path(line)) }
+    r.numbers = app.number_alike(paths)
     r.tally = r.count()
     r.summary = r.summarize()
 }
@@ -154,20 +164,21 @@ priv fn Report.summarize(r: app.Report) -> str {
     "${text} ${app.files_text(r.preview.unknown)} de otra limpieza sin confirmar."
 }
 
-/// The first program that has to be closed.
-priv fn Report.open_app_note(r: app.Report) -> str {
-    for s in r.preview.skipped {
-        if s.close is .Some(_) { return app.reason_text(s.reason, s.close) }
+/// The first program to close to clean more of the picked categories, for the first screen.
+pub fn Report.note(r: app.Report, picked: [bool; 6]) -> str {
+    for place in 0..CATEGORY_COUNT {
+        if !picked[place] { continue }
+        if r.closes[place] is .Some(ix) { return app.reason_text(r.preview.skipped[ix].reason, r.preview.skipped[ix].close) }
     }
     ""
 }
 
-/// Full path of a line. A skip without a path is its whole category.
+/// Full path of a line, with nothing hidden in it. A skip without a path is its whole category.
 pub fn Report.path(r: app.Report, line: app.Line) -> str {
     match line {
-        .Row(ix) => r.preview.rows[ix].path.clone()
+        .Row(ix) => app.visible(r.preview.rows[ix].path)
         .Skip(ix) => match r.preview.skipped[ix].path {
-            .Some(path) => path.clone()
+            .Some(path) => app.visible(path)
             .None => "${app.category_name(r.preview.skipped[ix].category)}: todo"
         }
         .Head(_) | .SkipHead => ""
@@ -176,6 +187,9 @@ pub fn Report.path(r: app.Report, line: app.Line) -> str {
 
 /// Full path of line `ix`, or nothing past the end.
 pub fn Report.path_at(r: app.Report, ix: u64) -> str { if ix < r.lines.len() { r.path(r.lines[ix]) } else { "" } }
+
+/// Path of line `ix` in at most `room` cells. No other line of the list reads the same.
+pub fn Report.path_in_line(r: app.Report, ix: u64, room: u64) -> str { app.in_line(r.path(r.lines[ix]), room, r.numbers[ix]) }
 
 /// What a line shows besides its path.
 pub struct Item {

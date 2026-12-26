@@ -53,6 +53,8 @@ pub enum Msg {
     Scroll { dy: f32, y: f32 }
     Point(Option<u64>)
     Choose(u64)
+    /// Moves so many lines through a full path that does not fit.
+    Read(i64)
 }
 
 @derive(Copy)
@@ -125,7 +127,7 @@ priv fn apply(mut s: app.State, msg: app.Msg, now_ns: u64) {
         .Wake => s.guard.wake(now_ns)
         .ShowFiles => if s.screen is .Clean { s.screen = .Files }
         .ShowDetail => if s.screen is .Done { s.screen = .Detail }
-        .Step(_) | .Scroll { .. } | .Point(_) | .Choose(_) => {}
+        .Step(_) | .Scroll { .. } | .Point(_) | .Choose(_) | .Read(_) => {}
     }
 }
 

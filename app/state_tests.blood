@@ -36,7 +36,7 @@ priv fn expected(from: app.Screen, msg: app.Msg) -> app.Screen {
         .DeleteExtra => if from is .Warn { agreed: true, .. } { .Advanced } else { from }
         .ShowFiles => if from is .Clean { .Files } else { from }
         .ShowDetail => if from is .Done { .Detail } else { from }
-        .Pick(_) | .Flip(_) | .UndoAll | .Step(_) | .Scroll { .. } | .Point(_) | .Choose(_) | .Press { .. } | .Release { .. } | .Strike { .. } | .Wake => from
+        .Pick(_) | .Flip(_) | .UndoAll | .Step(_) | .Scroll { .. } | .Point(_) | .Choose(_) | .Read(_) | .Press { .. } | .Release { .. } | .Strike { .. } | .Wake => from
     }
 }
 

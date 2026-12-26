@@ -125,7 +125,7 @@ priv fn clean(mut v: ui.View<app.Msg>, a: app.App) {
         v.spacer("gap2", .Fill, .Fixed { pt: 24.0 })
         for ix in 0..CATEGORY_COUNT { app.category(mut v, a, ix) }
         v.spacer("gap3", .Fill, .Fixed { pt: 8.0 })
-        app.write(mut v, "note", a.report.note, app.color(SOFT), 22.0, 13.0)
+        app.write(mut v, "note", a.report.note(a.state.picked), app.color(SOFT), 22.0, 13.0)
     }
     app.actions(mut v, a, a.tex.stamp_red, "borrar ${app.size_text(total)}", total > 0, .AskClean, "ver archivos", .ShowFiles)
 }

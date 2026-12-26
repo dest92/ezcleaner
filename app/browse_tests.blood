@@ -157,3 +157,19 @@ test "moving inside one line, or where nothing reacts, asks for no frame" {
         }
     }
 }
+
+test "leaving a list by keyboard goes back to the link that opened it" {
+    for (screen, from) in [(app.Screen.Files, app.Screen.Clean), (app.Screen.Detail, app.Screen.Done)] {
+        let d = showing(screen)
+        let w = opened(d)
+        press(mut w, mut d, .Escape)
+        step(mut w, d)
+        assert app.screen_key(d.app.state.screen) == app.screen_key(from)
+        assert w.focused() == app.other_id(from) && w.focus_visible()
+        press(mut w, mut d, .Enter)
+        assert app.screen_key(d.app.state.screen) == app.screen_key(screen)
+    }
+    // Only a list does: a confirmation never hands the keyboard on.
+    let d = showing(.Confirm)
+    assert d.app.focus_after(.Clean) is .None && d.app.focus_after(.Files) is .None
+}

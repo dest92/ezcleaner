@@ -20,6 +20,8 @@ pub struct Browse {
     pub cursor: u64 = 1
     /// The line under the pointer.
     pub pointed: Option<u64> = .None
+    /// First line in sight of the full path, when it is too long to show whole.
+    pub path_line: u64 = 0
 }
 
 /// The line whose path is shown in full.

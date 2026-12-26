@@ -14,7 +14,7 @@ priv struct Desk {
 priv fn paint(d: app.Desk, mut v: ui.View<app.Msg>) { app.draw(d.app, mut v) }
 
 priv fn handle(mut d: app.Desk, move msg: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
-    d.app.send(msg, d.now_ns)
+    receive(mut d.app, move msg, d.now_ns, mut cmds)
     move cmds
 }
 

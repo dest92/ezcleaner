@@ -1,4 +1,4 @@
-/// Every word the lists show: sizes, results, reasons, and paths that do not fit.
+/// Every word the lists show: sizes, results and reasons.
 namespace app
 
 /// Sizes are cut, never rounded up, so no text claims more than its bytes.
@@ -38,22 +38,23 @@ priv fn owner_name(o: core.Owner) -> str {
     }
 }
 
-/// Why something is left alone. `close` is the program to close, if it is known.
+/// Why something is left alone. `close` is the program to close, if it is known. Each text is true
+/// for everything `platform` gives that reason for, also when it could not find out.
 pub fn reason_text(reason: core.Reason, close: Option<core.Owner>) -> str {
     match reason {
         .Unsafe => "no se pudo comprobar que fuera seguro."
         .Busy => "lo está usando otro programa."
-        .Recent => "cambió hace menos de 7 días."
-        .Pending => "windows lo necesita al reiniciar."
+        .Recent => "se creó o cambió hace menos de 7 días."
+        .Pending => "puede hacer falta al reiniciar windows."
         .Active => match close {
             .Some(owner) => "${owner_name(owner)} está abierto. se omite hasta que lo cierres."
-            .None => "su programa está abierto, o no se pudo saber."
+            .None => "su programa puede estar abierto."
         }
         .Changed => "cambió desde el análisis."
         .Clock => "la fecha del archivo no es confiable."
-        .Personal => "toca, o puede tocar, una carpeta personal."
-        .Denied => "windows no da permiso, o es de solo lectura."
-        .Io => "windows no lo pudo leer."
+        .Personal => "puede ser carpeta personal o sincronizada."
+        .Denied => "sin permiso o de solo lectura."
+        .Io => "windows no pudo leerlo o borrarlo."
     }
 }
 
@@ -64,13 +65,13 @@ pub fn kept_text(count: u64, reason: core.Reason) -> str {
         .Unsafe => "${count} sin comprobar."
         .Busy => "${count} en uso."
         .Recent => if one { "1 reciente." } else { "${count} recientes." }
-        .Pending => "${count} para el próximo reinicio."
-        .Active => "${count} con su programa abierto."
+        .Pending => if one { "1 que puede hacer falta al reiniciar." } else { "${count} que pueden hacer falta al reiniciar." }
+        .Active => "${count} con su programa quizás abierto."
         .Changed => if one { "1 cambió desde el análisis." } else { "${count} cambiaron desde el análisis." }
         .Clock => "${count} con fecha dudosa."
-        .Personal => "${count} en carpetas personales."
-        .Denied => "${count} sin permiso."
-        .Io => "${count} sin poder leer."
+        .Personal => "${count} en carpetas que pueden ser personales o sincronizadas."
+        .Denied => "${count} sin permiso o de solo lectura."
+        .Io => "${count} que windows no pudo leer o borrar."
     }
 }
 
@@ -82,46 +83,4 @@ pub fn blocked_text(b: app.Blocked) -> str {
         .Clock => "se detuvo: cambió la hora de windows."
         .Ticket => "se detuvo: el análisis venció."
     }
-}
-
-/// `path` in at most `room` characters. The middle goes first: the start of the folder and the
-/// file name stay. Of a name that is too long itself, the end stays, with its extension.
-pub fn shorten(path: str, room: u64) -> str {
-    let count = std.text.char_count(path)
-    if count <= room || room < 8 { return path.clone() }
-    let name_at: u64 = 0
-    let ix: u64 = 0
-    for ch in path.chars() {
-        if ch == 92 { name_at = ix }
-        ix += 1
-    }
-    let left = room - 1
-    let name = count - name_at
-    let tail = if name + left / 4 <= left { name } else { left - left / 4 }
-    let out = ""
-    let at: u64 = 0
-    for ch in path.chars() {
-        if at == left - tail { out.push("…") }
-        if at < left - tail || at >= count - tail { std.text.push_char(mut out, ch) }
-        at += 1
-    }
-    out
-}
-
-/// `text` cut every `room` characters, for paths that have nowhere else to break.
-pub fn cut(text: str, room: u64) -> Vec<str> {
-    let lines: Vec<str> = []
-    let line = ""
-    let used: u64 = 0
-    for ch in text.chars() {
-        if used == room {
-            lines.push(line)
-            line = ""
-            used = 0
-        }
-        std.text.push_char(mut line, ch)
-        used += 1
-    }
-    if used > 0 { lines.push(line) }
-    lines
 }
