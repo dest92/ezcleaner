@@ -12,49 +12,38 @@ A minimal Windows cleaner and optimizer, written in [Blood](https://blood-lang.o
 
 The first version cleans regenerable files of the signed-in user, without elevation:
 
-| Category | What it covers | Minimum age |
+| Category | What it is | Minimum age |
 | --- | --- | --- |
-| Temp | Everything under `%LOCALAPPDATA%\Temp`, one first-level group at a time | 7 days |
-| Browser | Chrome and Edge `Cache_Data` | none |
-| Discord | `%APPDATA%\Discord\GPUCache` | none |
-| Shader | `%LOCALAPPDATA%\D3DSCache` | none |
-| Thumbnails | `thumbcache_*.db` files directly in the Explorer folder | none |
-| NuGet | `%LOCALAPPDATA%\NuGet\v3-cache`, off by default | none |
+| Temp | Temporary files in one group at a time | 7 days |
+| Browser | Chrome and Edge caches | none |
+| Discord | Discord graphics cache | none |
+| Shader | Direct3D shader cache | none |
+| Thumbnails | Explorer thumbnail cache files | none |
+| NuGet | NuGet package cache, off by default | none |
 
-Deletion is permanent and the confirmation says so. Caches may need downloads or recompilation, and the graphics cache makes the first launch slower.
+Deletion is permanent, and caches may be downloaded or rebuilt; the graphics cache can slow the next launch. The first version also offers four reversible settings: show file extensions, show hidden items, dark theme, and disable mouse acceleration. Startup entries stay read-only for now.
 
-It also changes four settings of the current user and records how to restore each one:
-
-- Show file name extensions.
-- Show hidden items.
-- Dark theme.
-- Disable mouse acceleration.
-
-Startup entries will be listed read-only at first; changing them waits for the `StartupApproved` format to be proved on a VM.
-
-Later items include Windows.old, Windows Update leftovers, Delivery Optimization, memory dumps, the Recycle Bin, Prefetch and Windows Temp. They wait because they need elevation through a minimal helper, cleanup handlers whose scope must be tested on a disposable VM, or carry losses such as losing the option to roll back. They are drafts on `docs/safety`, not approved. Windows Error Reporting, registry cleaning, restore points and event logs are out of scope.
+Later: Windows.old, update leftovers, Delivery Optimization, memory dumps, the Recycle Bin, Prefetch and Windows Temp. They need elevation or Windows cleanup handlers, so they wait for a disposable VM and its warnings; drafts are on `docs/safety`. Out of scope: Windows Error Reporting, registry cleaning, restore points and event logs.
 
 ## How it stays safe
 
-- **Skip is the default.** Only the exact folders above are targets. A name, link, personal folder, sync folder or failed check skips the entry.
-- **Look, do not touch.** The scan reads attributes and listings only, never file contents. It shares everything and never follows a link or junction.
-- **Show everything first.** The preview lists every item and every skipped item with its reason. A random 128-bit ticket binds the shown rows, the selection and the user; it expires after 15 minutes and works once.
-- **Delete only what was checked.** Before each batch, the app checks the pending restart list, running owners and the clock. It reopens the verified parent chain and target, compares the file ID, size, times, attributes and link count with the scan, and deletes by handle. Any mismatch, busy file or running browser or Discord skips the folder. A Temp group is skipped if any one entry is recent, busy or skipped.
-- **Record before acting.** Each intent is flushed to a per-user journal before the delete. After a crash, an intent without a result is reported as unknown and never replayed.
-- **Undo is exact or refused.** Before a setting changes, its previous existence, type and bytes are saved. Undo writes only while the live value still matches what the app wrote, and restores the recorded bytes or reports the conflict. It never restarts Explorer.
-- **Stop conditions.** An elevated token, a second instance, a journal failure or a clock that disagrees with the monotonic clock stops the whole run and names the condition.
+These are the rules the engine must meet before it may delete anything. The engine is not written yet.
 
-The full contract is `docs/safety.md` on the `docs/safety` branch.
+- Only listed folders are touched; anything else, and any doubt, is skipped.
+- You see the list and confirm before anything is removed.
+- Anything that changed or is in use is skipped.
+- Nothing needs administrator rights.
+- Settings go back to exactly what you had.
+
+The [full contract on `docs/safety`](https://github.com/dest92/ezcleaner/blob/docs/safety/docs/safety.md) has the details.
 
 ## What Lean proves
 
-The Lean 4 model in `formal/` on the `docs/verification` branch describes the deletion policy and checks statements about it: a clean step changes only a slot present in the shown and confirmed scan, a used ticket cannot be used again, and an undo restores exactly the recorded bytes. Review 0007 (`docs/qa/review-0007-verification.md`, same branch) found six guard weakenings that still passed the proofs and drift from the safety contract, so the model and its Blood bridge are being corrected. Treat the results as provisional.
+Lean checks the model, not the Blood code or Windows. After review 0007, the corrected model at `e231703` on `docs/verification` is being reviewed again. Its verification notes say the gate now catches every one of its 41 weakened rules twice and each of 14 policy weakenings fails the vectors; the product stays unchecked until production `core` has `allow`.
 
-| | |
-| --- | --- |
-| Proven | For the model's own rules, a changed slot was shown and confirmed, only that slot changes, a used ticket stays dead, and undo returns the recorded bytes. Lean checks the model, not Blood, the compiler, NTFS or user intent. |
-| Tested | Generated policy vectors and mutation tests cover an example policy in Blood, not production `core`; the Windows tests are specified, not written. |
-| Assumed | Windows reports names, links, IDs, attributes, streams and times accurately; sharing and handle disposition behave as documented; a change after the final check can still be lost, and no test knows which files matter to a person. |
+| Proven | Tested | Assumed |
+| --- | --- | --- |
+| In the model, deletions match a confirmed, unchanged row and undo restores exact values. | Vectors match the model on an example policy, not production `core`. | Windows reports the truth and `platform` passes it on correctly. |
 
 ## Build and test
 
@@ -65,14 +54,14 @@ blood build app --dev -o target/ezcleaner.exe
 just check-all
 ```
 
-`blood build` currently produces the starter window. `just check-all` runs `blood check`, `blood lint`, `blood test` (3 tests pass) and the integration harness (11 tests, OK). The Lean checks are on `docs/verification` and are not wired into `just check-all` yet.
+`blood build` makes the starter window. `just check-all` runs `blood check`, `blood lint`, `blood test` and the integration harness. The Lean checks are not wired into `just check-all` yet.
 
 ## How the repository works
 
-- Work happens in a worktree per branch under `.worktrees/<slug>`, with one owner per file.
+- Work happens on a branch in its own worktree, with one owner per file.
 - Every bug and review finding becomes a deterministic eval in [regressions/](regressions/). Rules: [AGENTS.md](AGENTS.md) and [docs/rdd.md](docs/rdd.md).
-- Another agent reviews an exact commit hash and records `Verdict: PASS` with `Reviewed-Commit: <hash>` in `docs/qa/`. Any later code change needs a new review.
-- The Orchestrator integrates through [scripts/integrate.py](scripts/integrate.py), which checks the branch tip, the review hash, untouched evals and `just check-all` on the merged result. Roles: [docs/team.md](docs/team.md).
+- Another agent reviews an exact commit (`Verdict: PASS` and `Reviewed-Commit:` in `docs/qa/`); any later code change needs a new review.
+- [scripts/integrate.py](scripts/integrate.py) checks the tip, the review, untouched evals and `just check-all` before merging. Roles: [docs/team.md](docs/team.md).
 
 ## Layout, license and credits
 
@@ -85,6 +74,6 @@ docs/        rules, research, specs and reviews
 scripts/     integration checks
 ```
 
-Branch-only work: `feat/scan` adds the read-only scan, `feat/ui` adds the six screens, textures, fonts and assets, `docs/safety` holds the contract and ADR, and `docs/verification` holds the Lean model.
+On other branches: `feat/scan` (read-only scan), `feat/ui` (six screens, textures, fonts), `docs/safety` (contract and ADR), `docs/verification` (Lean model).
 
 License: [MIT](LICENSE). Built with [Blood](https://blood-lang.org/) and its `pkg/ui`. Tweak research comes from [ChrisTitusTech/winutil](https://github.com/ChrisTitusTech/winutil) (MIT), with sources in [docs/research/tweaks.md](docs/research/tweaks.md). The window on `feat/ui` uses the Anton and OpenMono fonts under the SIL Open Font License.
