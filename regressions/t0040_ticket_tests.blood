@@ -1,0 +1,156 @@
+/// t0040 (contract S14): only the live ticket for the shown rows works, and only once.
+namespace regressions.t0040
+
+test "t0040 a confirmed preview runs exactly the rows it showed, once" {
+    let w = regressions.cleaner.world(regressions.cleaner.World {})
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let p = platform.Cleaner.scan([.Temp], { _p => true })?
+        let t = p.ticket.get()?
+        assert std.sync.Shared.with_mutex(w, { mut s => s.ran.is_empty() })
+        let done = platform.Cleaner.clean(t, { => true })?
+        assert done.outcomes == [platform.Outcome.Requested, platform.Outcome.Requested]
+        assert [r.path.clone() for r in p.rows] == ["${regressions.scan.LOCAL}\\Temp\\row0", "${regressions.scan.LOCAL}\\Temp\\row1"]
+        // A double click.
+        assert regressions.cleaner.refusal(t) == .Some(.Ticket)
+    }
+    assert regressions.cleaner.ran(w) == ["${regressions.scan.LOCAL}\\Temp\\row0", "${regressions.scan.LOCAL}\\Temp\\row1"]
+}
+
+test "t0040 a new scan or another selection voids the old ticket" {
+    let w = regressions.cleaner.world(regressions.cleaner.World {})
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let old = platform.Cleaner.scan([.Temp], { _p => true })?.ticket.get()?
+        let live = platform.Cleaner.scan([.Temp, .Shader], { _p => true })?.ticket.get()?
+        assert old != live
+        assert regressions.cleaner.refusal(old) == .Some(.Ticket)
+        assert std.sync.Shared.with_mutex(w, { mut s => s.ran.is_empty() })
+        // The stranger did not spend the live one.
+        assert regressions.cleaner.refusal(live) is .None
+    }
+    // Two rows in each of the two folders.
+    assert regressions.cleaner.ran(w).len() == 4
+}
+
+test "t0040 a failed scan voids the old ticket too" {
+    let w = regressions.cleaner.world(regressions.cleaner.World {})
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let old = platform.Cleaner.scan([.Temp], { _p => true })?.ticket.get()?
+        std.sync.Shared.with_mutex(w, { mut s => s.elevated = true })
+        assert regressions.cleaner.scan_refusal() == .Some(.Elevated)
+        assert regressions.cleaner.refusal(old) == .Some(.Ticket)
+    }
+    assert regressions.cleaner.ran(w).is_empty()
+}
+
+test "t0040 cancel voids the ticket" {
+    let w = regressions.cleaner.world(regressions.cleaner.World {})
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let t = platform.Cleaner.scan([.Temp], { _p => true })?.ticket.get()?
+        platform.Cleaner.cancel()
+        assert regressions.cleaner.refusal(t) == .Some(.Ticket)
+    }
+    assert regressions.cleaner.ran(w).is_empty()
+}
+
+test "t0040 a ticket does not outlive its session" {
+    let w = regressions.cleaner.world(regressions.cleaner.World {})
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let old = platform.Cleaner.scan([.Temp], { _p => true })?.ticket.get()?
+        provide { platform.Cleaner.Live } {
+            let _ = platform.Cleaner.scan([.Temp], { _p => true })?
+            assert regressions.cleaner.refusal(old) == .Some(.Ticket)
+        }
+    }
+    assert regressions.cleaner.ran(w).is_empty()
+}
+
+test "t0040 the ticket works one millisecond before 15 minutes by ticks" {
+    let w = regressions.cleaner.world(regressions.cleaner.World {})
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let t = platform.Cleaner.scan([.Temp], { _p => true })?.ticket.get()?
+        std.sync.Shared.with_mutex(w, { mut s => s.ticks_ms += 899999 })
+        assert regressions.cleaner.refusal(t) is .None
+    }
+    assert regressions.cleaner.ran(w) == ["${regressions.scan.LOCAL}\\Temp\\row0", "${regressions.scan.LOCAL}\\Temp\\row1"]
+}
+
+test "t0040 the ticket is void at 15 minutes by ticks" {
+    let w = regressions.cleaner.world(regressions.cleaner.World {})
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let t = platform.Cleaner.scan([.Temp], { _p => true })?.ticket.get()?
+        std.sync.Shared.with_mutex(w, { mut s => s.ticks_ms += 900000 })
+        assert regressions.cleaner.refusal(t) == .Some(.Ticket)
+    }
+    assert regressions.cleaner.ran(w).is_empty()
+}
+
+test "t0040 ticks that went back void the ticket" {
+    let w = regressions.cleaner.world(regressions.cleaner.World {})
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let t = platform.Cleaner.scan([.Temp], { _p => true })?.ticket.get()?
+        std.sync.Shared.with_mutex(w, { mut s => s.ticks_ms -= 1 })
+        assert regressions.cleaner.refusal(t) == .Some(.Ticket)
+    }
+    assert regressions.cleaner.ran(w).is_empty()
+}
+
+test "t0040 no ticket with nothing to clean" {
+    let w = regressions.cleaner.world(regressions.cleaner.World { rows: 0 })
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let p = platform.Cleaner.scan([.Temp], { _p => true })?
+        assert p.ticket is .None && p.rows.len() == 0
+    }
+    assert regressions.cleaner.ran(w).is_empty()
+}
+
+test "t0040 no ticket with random bytes missing" {
+    let w = regressions.cleaner.world(regressions.cleaner.World { short: true })
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let p = platform.Cleaner.scan([.Temp], { _p => true })?
+        assert p.ticket is .None && p.rows.len() == 2
+    }
+    assert regressions.cleaner.ran(w).is_empty()
+}
+
+test "t0040 a scan cancelled while it works gives no ticket" {
+    let w = regressions.cleaner.world(regressions.cleaner.World {})
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let p = platform.Cleaner.scan([.Temp, .Shader], { p => p.category is .Temp })?
+        assert p.ticket is .None && p.rows.len() == 2
+    }
+    assert regressions.cleaner.ran(w).is_empty()
+}
+
+test "t0040 cancel stops a run after the current row" {
+    let w = regressions.cleaner.world(regressions.cleaner.World {})
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let t = platform.Cleaner.scan([.Temp], { _p => true })?.ticket.get()?
+        let done = platform.Cleaner.clean(t, { => regressions.cleaner.ran(w).is_empty() })?
+        assert done.outcomes == [platform.Outcome.Requested, platform.Outcome.Unattempted]
+    }
+    assert regressions.cleaner.ran(w) == ["${regressions.scan.LOCAL}\\Temp\\row0"]
+}

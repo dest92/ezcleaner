@@ -1,0 +1,73 @@
+/// t0026 (contract S05, S09): a path that leads somewhere else after the preview deletes nothing
+/// there, and a parent cannot be moved away while its row is open.
+namespace regressions.t0026
+
+@target(os: "windows")
+test "t0026 a folder swapped for a junction to itself is not followed" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // An empty folder that is a row, a parent in a cache, a parent in a group, and the group.
+        let cases = [("empty", "D3DSCache\\empty"), ("parent", "D3DSCache\\sub"), ("inner", "Temp\\g\\sub"), ("group", "Temp\\g")]
+        for one in cases {
+            let (name, swapped) = one
+            let y = regressions.run.yard(regressions.run.made(t.path(), name)?)?
+            let local = "${y.path}\\AppData\\Local"
+            let target = "${local}\\${swapped}"
+            std.sys.Fs.make_dir_all(target)?
+            if name != "empty" { regressions.run.put("${target}\\mine")? }
+            let w = regressions.run.world(regressions.run.World {})
+            defer regressions.run.release(move w)
+            let d = regressions.journal.disk(regressions.journal.Disk {})
+            defer regressions.journal.release(move d)
+            let c: core.Category = if swapped.starts_with("Temp") { .Temp } else { .Shader }
+            let r: regressions.run.Ran = provide { regressions.run.Plot.Act("junction", target, 0, w.share()) } {
+                regressions.run.clean(y, w, d, [c])
+            }
+            assert r.outcomes.len() == 1 && r.outcomes[0] is .Skipped
+            assert regressions.run.there("${target}-away") && regressions.run.there(target)
+            if name != "empty" { assert regressions.run.there("${target}-away\\mine") }
+        }
+    }
+}
+
+@target(os: "windows")
+test "t0026 a swap between two rows of a batch is seen" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        let dir = "${y.path}\\AppData\\Local\\D3DSCache"
+        for f in ["a", "sub\\one", "sub\\two"] { regressions.run.put("${dir}\\${f}")? }
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        // Question 2 comes after the first row.
+        let r: regressions.run.Ran = provide { regressions.run.Plot.Act("junction", "${dir}\\sub", 3, w.share()) } {
+            regressions.run.clean(y, w, d, [.Shader])
+        }
+        assert r.of("D3DSCache\\a")? == .Requested
+        assert r.of("\\one")? == .Skipped(.Changed) && r.of("\\two")? == .Skipped(.Changed)
+        assert regressions.run.there("${dir}\\sub-away\\one") && regressions.run.there("${dir}\\sub-away\\two")
+    }
+}
+
+@target(os: "windows")
+test "t0026 a parent cannot move while its row is open, and saving next to it works" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        let dir = "${y.path}\\AppData\\Local\\D3DSCache\\sub"
+        regressions.run.put("${dir}\\mine")?
+        let w = regressions.run.world(regressions.run.World { probe: dir.clone() })
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Shader]) }
+        assert r.of("\\mine")? == .Requested && !regressions.run.there("${dir}\\mine")
+        assert std.sync.Shared.with_mutex(w, { mut s => s.saved && !s.moved })
+        assert regressions.run.there("${dir}\\saved")
+    }
+}

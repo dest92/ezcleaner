@@ -1,0 +1,113 @@
+/// A disk with a write cache that can lose power, in memory.
+namespace regressions.journal
+
+pub struct Disk {
+    /// What survives a power cut.
+    pub safe: Vec<u8> = []
+    /// Writes not flushed yet, in order.
+    pub cache: Vec<Write> = []
+    /// The operation that fails, counted from 0 over puts and flushes.
+    pub fail_at: Option<u64> = .None
+    pub ops: u64 = 0
+    /// The size the full disk allows.
+    pub limit: u64 = std.u64.MAX
+}
+
+pub struct Write { pub at: u64, pub bytes: Vec<u8> }
+
+pub fn disk(move d: Disk) -> std.sync.Shared<std.sync.Mutex<Disk>> { std.sync.Shared.new_mutex<Disk>(move d) }
+
+pub fn release(move d: std.sync.Shared<std.sync.Mutex<Disk>>) { std.sync.Shared.release_mutex(move d) }
+
+pub fn apply(mut to: Vec<u8>, at: u64, bytes: [u8]) {
+    while to.len() < at + bytes.len() { to.push(0) }
+    for i in 0..bytes.len() { to[at + i] = bytes[i] }
+}
+
+/// False when this operation is the one that fails.
+priv fn admit(mut d: Disk) -> bool {
+    let bad = d.fail_at == .Some(d.ops)
+    d.ops += 1
+    !bad
+}
+
+pub layer platform.Store.Memory(move d: std.sync.Shared<std.sync.Mutex<Disk>>): platform.Store {
+    defer release(move d)
+
+    fn load() -> Vec<u8> fails { platform.Lost } {
+        std.sync.Shared.with_mutex(d, { mut s =>
+            let all: Vec<u8> = s.safe.clone()
+            for w in s.cache { apply(mut all, w.at, w.bytes.view_of()) }
+            all
+        })
+    }
+
+    fn put(at: u64, bytes: [u8]) fails { platform.Lost } {
+        let ok = std.sync.Shared.with_mutex(d, { mut s =>
+            let ok = admit(mut s) && at + bytes.len() <= s.limit
+            if ok { s.cache.push(Write { at, bytes: [b for b in bytes] }) }
+            ok
+        })
+        if !ok { fail platform.Lost {} }
+    }
+
+    fn flush() fails { platform.Lost } {
+        let ok = std.sync.Shared.with_mutex(d, { mut s =>
+            let ok = admit(mut s)
+            if ok {
+                for w in std.mem.take(mut s.cache) { apply(mut s.safe, w.at, w.bytes.view_of()) }
+            }
+            ok
+        })
+        if !ok { fail platform.Lost {} }
+    }
+}
+
+pub fn mark(row: u64) -> platform.Mark {
+    platform.Mark { row, id: platform.FileId { volume: 1, high: 2, low: row + 100 } }
+}
+
+/// The journal as it stands after a power cut that keeps `kept` bytes of what was not flushed.
+pub fn after_cut(d: std.sync.Shared<std.sync.Mutex<Disk>>, kept: u64) -> Disk {
+    std.sync.Shared.with_mutex(d, { mut s =>
+        let safe: Vec<u8> = s.safe.clone()
+        let left = kept
+        for w in s.cache {
+            let n = if left < w.bytes.len() { left } else { w.bytes.len() }
+            apply(mut safe, w.at, w.bytes.view_of()[0..n])
+            left -= n
+        }
+        Disk { safe: move safe }
+    })
+}
+
+/// What the next start of the app reports.
+@derive(Copy)
+pub struct Told { pub unknown: u64, pub gap: bool }
+
+pub fn told(move d: Disk) -> Option<Told> {
+    provide { platform.Store.Memory(disk(move d)) } {
+        try {
+            let j = platform.journal()?
+            .Some(Told { unknown: j.unknown, gap: j.gap })
+        } catch { platform.Lost { .. } => .None }
+    }
+}
+
+/// Runs `batches` of `size` rows, and returns the rows it touched. A real run touches a row
+/// only between the two calls, as here.
+pub fn run(batches: u64, size: u64) -> Vec<u64> needs { platform.Store } {
+    let touched: Vec<u64> = []
+    try {
+        let j = platform.journal()?
+        j.begin()?
+        for b in 0..batches {
+            let rows: Vec<platform.Mark> = [mark(b * size + i) for i in 0..size]
+            j.intend(rows.view_of())?
+            for r in rows { touched.push(r.row) }
+            let outcomes: Vec<platform.Outcome> = [platform.Outcome.Requested for _ in 0..size]
+            j.settle(outcomes.view_of())?
+        }
+    } catch { platform.Lost { .. } => return touched }
+    touched
+}

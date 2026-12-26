@@ -1,0 +1,7 @@
+/// t0060 (contract Scan 5): Windows also reserves COM and LPT with a superscript digit.
+namespace regressions.t0060
+
+test "t0060 a superscript digit makes a device name" {
+    for bad in ["COM¹", "com².txt", "LPT³", "lpt¹.tar.gz", "Com³ .txt"] { assert !core.name_ok(bad) }
+    for good in ["COM⁴", "COM¹¹", "COMé", "COM¹a", "XOM¹", "COM", "COM10", "lpt12.txt", "a¹", "COM£", "COMé.txt", "COMò"] { assert core.name_ok(good) }
+}

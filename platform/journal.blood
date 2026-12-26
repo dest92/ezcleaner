@@ -1,0 +1,257 @@
+/// The journal: an intent is on disk before its row is touched, a result after it. It is a
+/// ring of fixed records inside a file that never grows, so a full disk can still be cleaned.
+/// It is only ever read to report. Nothing in it is replayed.
+namespace platform
+
+/// The journal can no longer be trusted or written. A run must stop.
+@derive(Copy)
+pub struct Lost {}
+
+/// The bytes behind the journal, checked and held by this process alone.
+pub shareable service Store {
+    fn load() -> Vec<u8> fails { Lost };
+    fn put(at: u64, bytes: [u8]) fails { Lost };
+    /// Everything put so far survives a power cut.
+    fn flush() fails { Lost };
+}
+
+/// One row of a run, as the journal knows it. There is no path.
+@derive(Copy, Eq)
+pub struct Mark { pub row: u64, pub id: FileId }
+
+pub const JOURNAL_BYTES: u64 = 1_048_576
+/// The most rows between two flushes.
+pub const BATCH: u64 = 64
+priv const RECORD: u64 = 128
+priv const SLOTS: u64 = 8_192
+// "EZJ" and the format version, little endian.
+priv const MAGIC: u64 = 0x014A_5A45
+// No run ever gets here, so a record above it is damage, and adding to one below cannot overflow.
+priv const LAST_SEQ: u64 = std.u64.MAX / 2
+
+/// `Start` opens a new journal in the same space. What is before it is history. `Reset` too,
+/// and tells that what was there is lost.
+@derive(Copy, Eq)
+priv enum Step { Start, Reset, Intent, Requested, Skipped, Unknown, Unattempted }
+
+@derive(Copy, Eq)
+priv struct Record { seq: u64, run: u64, step: Step, mark: Mark }
+
+/// `Dead` follows a failed write: what reached the disk is not known.
+@derive(Copy, Eq)
+priv enum Phase { Idle, Ready, Dead }
+
+/// The writing end. `unknown` counts intents of the last run without a result, and `gap`
+/// tells that its last records were torn. Both stay until the next run starts.
+pub struct Journal {
+    pub unknown: u64
+    pub gap: bool
+    priv next: u64
+    priv run: u64 = 0
+    priv batch: Vec<Mark> = []
+    priv phase: Phase = .Idle
+}
+
+priv fn Step.code(s: Step) -> u64 {
+    match s { .Start => 1, .Intent => 2, .Requested => 3, .Skipped => 4, .Unknown => 5, .Unattempted => 6, .Reset => 7 }
+}
+
+priv fn step_of(code: u64) -> Option<Step> {
+    for s in [Step.Start, Step.Reset, Step.Intent, Step.Requested, Step.Skipped, Step.Unknown, Step.Unattempted] {
+        if s.code() == code { return .Some(s) }
+    }
+    .None
+}
+
+priv fn encode(r: Record) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for v in [MAGIC, r.step.code(), r.seq, r.run, r.mark.row, r.mark.id.volume, r.mark.id.high, r.mark.id.low] {
+        for i in 0..8u64 { out.push((v >> (8 * i) & 0xFF).to_u8()) }
+    }
+    out.resize_u8(RECORD - 8, 0)
+    let sum = std.hash.xxh64(out.view_of(), 0)
+    for i in 0..8u64 { out.push((sum >> (8 * i) & 0xFF).to_u8()) }
+    out
+}
+
+/// `.None` unless every byte is as `encode` wrote it for this slot.
+priv fn decode(raw: [u8], slot: u64) -> Option<Record> {
+    if word(raw, 0) != MAGIC || word(raw, RECORD - 8) != std.hash.xxh64(raw[0..RECORD - 8], 0) { return .None }
+    let seq = word(raw, 16)
+    if seq % SLOTS != slot { return .None }
+    match step_of(word(raw, 8)) {
+        .Some(step) => .Some(Record {
+            seq, step, run: word(raw, 24)
+            mark: Mark { row: word(raw, 32),
+                id: FileId { volume: word(raw, 40), high: word(raw, 48), low: word(raw, 56) } }
+        }),
+        .None => .None,
+    }
+}
+
+/// Little-endian word at byte `at`.
+priv fn word(raw: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8u64 { v |= raw[at + i].to_u64() << (8 * i) }
+    v
+}
+
+priv fn blank(raw: [u8]) -> bool {
+    for b in raw { if b != 0 { return false } }
+    true
+}
+
+/// Reserves the space on first use, or reads what the last run left. Writes no record.
+pub fn journal() -> Journal needs { Store } fails { Lost } {
+    let data = Store.load()?
+    // The first reservation did not finish, and no run starts before it does.
+    if data.len() < JOURNAL_BYTES && blank(data.view_of()) {
+        let zeros: Vec<u8> = Vec.filled<u8>(JOURNAL_BYTES, 0)
+        Store.put(0, zeros.view_of())?
+        Store.flush()?
+        return Journal { unknown: 0, gap: false, next: 0 }
+    }
+    judge(data.view_of())?
+}
+
+priv fn records(data: [u8]) -> Vec<Option<Record>> {
+    [decode(data[i * RECORD..(i + 1) * RECORD], i) for i in 0..data.len() / RECORD]
+}
+
+/// What the last run left, from the bytes alone.
+priv fn judge(data: [u8]) -> Journal fails { Lost } {
+    if data.len() != JOURNAL_BYTES { fail Lost {} }
+    let slots = records(data)
+    let last: Option<u64> = .None
+    for r in slots {
+        if r is .Some(x) {
+            if x.seq >= (last ?? 0) { last = .Some(x.seq) }
+        }
+    }
+    match last {
+        .Some(seq) => {
+            if seq > LAST_SEQ { fail Lost {} }
+            let torn = ahead_torn(data, slots.view_of(), seq)
+            look_back(slots.view_of(), seq, torn)?
+        }
+        // Only the very first record can be torn when there is no other.
+        .None => {
+            if !blank(data[RECORD..]) { fail Lost {} }
+            Journal { unknown: 0, gap: !blank(data[0..RECORD]), next: 0 }
+        }
+    }
+}
+
+/// True when a write after `last` was cut short, or an old cut is about to be overwritten. A new journal starts one batch further on.
+priv fn ahead_torn(data: [u8], slots: [Option<Record>], last: u64) -> bool {
+    for i in 1..BATCH + 1 {
+        let at = (last + i) % SLOTS
+        if slots[at] is .None && !blank(data[at * RECORD..(at + 1) * RECORD]) { return true }
+    }
+    false
+}
+
+/// Walks from the newest record to the start of its run. Damage within the last batch is a
+/// torn write, and so is the end of a full ring when the next write was cut (`ahead`), because
+/// it goes over the oldest records. Anywhere else the journal is lost.
+priv fn look_back(slots: [Option<Record>], last: u64, ahead: bool) -> Journal fails { Lost } {
+    let gap = ahead
+    let done: Set<u64> = Set.new<u64>()
+    let unknown: u64 = 0
+    let started = false
+    for d in 0..SLOTS {
+        if d > last { break }
+        let good = match slots[(last - d) % SLOTS] { .Some(r) => r.seq == last - d, .None => false }
+        if !good {
+            if ahead && d >= SLOTS - BATCH { started = true; break }
+            if d >= BATCH { fail Lost {} }
+            gap = true
+            continue
+        }
+        if slots[(last - d) % SLOTS] is .Some(r) {
+            match r.step {
+                .Start => { started = true; break }
+                .Reset => { started = true; gap = true; break }
+                .Intent => if !done.contains(r.mark.row) { unknown += 1 },
+                .Requested | .Skipped | .Unknown | .Unattempted => { let _ = done.insert(r.mark.row) }
+            }
+        }
+    }
+    // A run longer than the ring has overwritten its own start.
+    if !started && last < SLOTS { fail Lost {} }
+    // The space right after a torn write may hold any part of it.
+    Journal { unknown, gap, next: if gap { last + BATCH + 1 } else { last + 1 } }
+}
+
+/// Empties a damaged journal in place, on the same open file. A sound journal, a longer file
+/// or one that cannot be read is left as it is.
+pub fn reset_journal() needs { Store } fails { Lost } {
+    let data = Store.load()?
+    let sound = blank(data.view_of()) || (try { let _ = judge(data.view_of())?; true } catch { Lost { .. } => false })
+    if sound || data.len() > JOURNAL_BYTES { fail Lost {} }
+    let above: u64 = 0
+    for r in records(data.view_of()) {
+        if r is .Some(x) { if x.seq <= LAST_SEQ && x.seq >= above { above = (x.seq / SLOTS + 1) * SLOTS } }
+    }
+    // One sector, so all or nothing, and newer than every run. Only once it is on disk is the
+    // rest cleared or added: old records never outlive the reset, wherever the power goes.
+    let fresh = encode(Record { seq: above, run: above, step: .Reset, mark: Mark { row: 0, id: NOBODY } })
+    Store.put(0, fresh.view_of())?
+    Store.flush()?
+    fresh.resize_u8(JOURNAL_BYTES, 0)
+    Store.put(0, fresh.view_of())?
+    Store.flush()?
+}
+
+/// Starts a new journal for one run. What an earlier one left open was reported by now.
+pub fn Journal.begin(mut j: Journal) needs { Store } fails { Lost } {
+    if j.phase is .Dead || !j.batch.is_empty() { fail Lost {} }
+    j.run = j.next
+    let mark = Mark { row: 0, id: NOBODY }
+    j.append([Record { seq: j.next, run: j.run, step: .Start, mark }])?
+    j.phase = .Ready
+    j.unknown = 0
+    j.gap = false
+}
+
+/// Returns once the intent of every row is on disk. Only then may a row be touched.
+pub fn Journal.intend(mut j: Journal, rows: [Mark]) needs { Store } fails { Lost } {
+    if !(j.phase is .Ready) || !j.batch.is_empty() || rows.is_empty() || rows.len() > BATCH { fail Lost {} }
+    j.append([Record { seq: j.next + i, run: j.run, step: .Intent, mark: rows[i] } for i in 0..rows.len()])?
+    j.batch = [r for r in rows]
+}
+
+/// Writes one result for each row of the batch, in the same order.
+pub fn Journal.settle(mut j: Journal, outcomes: [Outcome]) needs { Store } fails { Lost } {
+    if !(j.phase is .Ready) || j.batch.is_empty() || outcomes.len() != j.batch.len() { fail Lost {} }
+    let out: Vec<Record> = []
+    for i in 0..outcomes.len() {
+        let step: Step = match outcomes[i] {
+            .Requested => .Requested,
+            .Skipped { .. } => .Skipped,
+            .Unknown => .Unknown,
+            .Unattempted => .Unattempted,
+        }
+        out.push(Record { seq: j.next + i, run: j.run, step, mark: j.batch[i] })
+    }
+    j.append(out.view_of())?
+    j.batch = []
+}
+
+/// Puts the records in their slots and flushes. After a failure nothing more is accepted.
+priv fn Journal.append(mut j: Journal, records: [Record]) needs { Store } fails { Lost } {
+    let was = j.phase
+    j.phase = .Dead
+    let at = j.next % SLOTS
+    let room = SLOTS - at
+    let first: Vec<u8> = []
+    let wrapped: Vec<u8> = []
+    for i in 0..records.len() {
+        for b in encode(records[i]) { if i < room { first.push(b) } else { wrapped.push(b) } }
+    }
+    Store.put(at * RECORD, first.view_of())?
+    if !wrapped.is_empty() { Store.put(0, wrapped.view_of())? }
+    Store.flush()?
+    j.next += records.len()
+    j.phase = was
+}

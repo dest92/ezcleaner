@@ -1,0 +1,188 @@
+/// What a front end uses: scan, show, confirm, clean. The rows on screen and the rows that
+/// are cleaned are the same list, held here and reached only with a one-use ticket. It
+/// lives on the worker that does the file work.
+namespace platform
+
+/// Proof that the user confirmed the live preview. 128 random bits, good for one `clean`.
+@derive(Copy, Eq)
+pub struct Ticket { priv hi: u64, priv lo: u64 }
+
+/// Proof that the user confirmed emptying a damaged journal. It cannot clean.
+@derive(Copy, Eq)
+pub struct Reset { priv ticket: Ticket }
+
+/// Everything a scan decided. `ticket` is missing when there is nothing to clean or the
+/// scan was cancelled. `past` is what an earlier run left unresolved.
+pub struct Preview {
+    pub ticket: Option<Ticket>
+    pub rows: Vec<Row>
+    pub skipped: Vec<Skip>
+    pub past: Past
+}
+
+/// What happened to one row. `Requested` is not a claim that space was freed.
+@derive(Copy, Eq, Show)
+pub enum Outcome { Requested, Skipped { reason: core.Reason }, Unknown, Unattempted }
+
+/// Why nothing, or nothing more, is done.
+@derive(Copy, Eq, Show)
+pub enum Stop { Elevated, Running, Journal, Clock, Ticket }
+
+/// One outcome per row, in order. `stopped` is the condition that ended the run early.
+pub struct Done { pub outcomes: Vec<Outcome>, pub stopped: Option<Stop> }
+
+/// One call at a time. A call made while another works, as from its callback, fails with
+/// `Running` and changes nothing; only `cancel` is heard.
+pub service Cleaner {
+    /// Replaces the live preview, even when it fails. `watch` answers false to cancel.
+    fn scan(categories: [core.Category], watch: Progress -> bool) -> Preview fails { Stop };
+    /// Voids the ticket. A scan at work will give none.
+    fn cancel();
+    /// Cleans the rows of the preview that `t` belongs to. Fails only before the first
+    /// deletion. Once `go` answers false, the rest is `Unattempted`.
+    fn clean(t: Ticket, go: () -> bool) -> Done fails { Stop };
+    /// The question to ask when the journal is damaged. Fails when it is not. Voids the ticket.
+    fn damaged() -> Reset fails { Stop };
+    /// Empties the damaged journal. What the last run did stays unknown, and the next
+    /// preview says so. Only a new scan leads to cleaning.
+    fn reset(r: Reset) fails { Stop };
+}
+
+priv const LIFE_MS: u64 = 900_000
+
+priv struct Live { ticket: Ticket, rows: Confirmed, ended_ms: u64 }
+
+/// The one session. A new layer knows no old ticket.
+priv struct Desk { live: Option<Live> = .None, reset: Option<Reset> = .None, busy: bool = false, cancelled: bool = false }
+
+pub layer Cleaner.Live: Cleaner
+    needs { Engine, Disk, Folders, Machine, std.sys.Clock, std.sys.Random } {
+    let desk: std.sync.Shared<std.sync.Mutex<Desk>> = std.sync.Shared.new_mutex<Desk>(Desk {})
+    defer forget(move desk)
+
+    fn scan(categories: [core.Category], watch: Progress -> bool) -> Preview fails { Stop } {
+        claim(desk)?
+        defer yield_desk(desk)
+        clear(desk)
+        let report = survey(once(categories).view_of(), watch)?
+        let past = Engine.past()?
+        let rows: Vec<Row> = []
+        for p in report.plans {
+            for i in p.items { rows.push(Row { category: i.row.category, path: i.row.path.clone(), bytes: i.row.bytes }) }
+        }
+        let skipped: Vec<Skip> = std.mem.take(mut report.skipped)
+        let ticket: Option<Ticket> = if rows.is_empty() || report.cancelled { .None } else { draw() }
+        if ticket is .Some(t) {
+            let rows = Confirmed { plans: std.mem.take(mut report.plans), at: report.at }
+            let live = Live { ticket: t, rows: move rows, ended_ms: report.ended.tick_ms }
+            let heard = std.sync.Shared.with_mutex(desk, { mut d =>
+                if !d.cancelled { d.live = .Some(move live) }
+                d.cancelled
+            })
+            if heard { ticket = .None }
+        }
+        Preview { ticket, rows, skipped, past }
+    }
+
+    fn cancel() {
+        clear(desk)
+        std.sync.Shared.with_mutex(desk, { mut d => d.cancelled = true })
+    }
+
+    fn clean(t: Ticket, go: () -> bool) -> Done fails { Stop } {
+        claim(desk)?
+        defer yield_desk(desk)
+        let live = take(desk, t, Machine.ticks_ms())?
+        Engine.run(live.rows, go)?
+    }
+
+    fn damaged() -> Reset fails { Stop } {
+        claim(desk)?
+        defer yield_desk(desk)
+        clear(desk)
+        let whole = try { let _ = Engine.past()?; true } catch { why => why != Stop.Journal }
+        if whole { fail Stop.Ticket }
+        match draw() {
+            .Some(t) => {
+                let r = Reset { ticket: t }
+                std.sync.Shared.with_mutex(desk, { mut d => d.reset = .Some(r) })
+                r
+            }
+            .None => fail Stop.Ticket,
+        }
+    }
+
+    fn reset(r: Reset) fails { Stop } {
+        claim(desk)?
+        defer yield_desk(desk)
+        let ours = std.sync.Shared.with_mutex(desk, { mut d => d.reset == .Some(r) })
+        if !ours { fail Stop.Ticket }
+        clear(desk)
+        Engine.reset()?
+    }
+}
+
+/// The scan with its failures as the session names them. Without the personal folders
+/// nothing can be judged, so every category is skipped.
+priv fn survey(categories: [core.Category], watch: Progress -> bool) -> Report
+    needs { Disk, Folders, Machine, std.sys.Clock } fails { Stop } {
+    try { scan(roots()?, categories, watch)? } catch {
+        NoFolder { .. } => {
+            let at = try { sample()? } catch { _ => fail Stop.Clock }
+            let skipped: Vec<Skip> = [Skip { category: c, reason: .Personal } for c in categories]
+            Report { found: [], skipped, cancelled: false, plans: [], at, ended: at }
+        }
+        Blocked.Elevated => fail Stop.Elevated,
+        Blocked.Clock => fail Stop.Clock,
+    }
+}
+
+priv fn forget(move desk: std.sync.Shared<std.sync.Mutex<Desk>>) { std.sync.Shared.release_mutex(move desk) }
+
+priv fn claim(desk: std.sync.Shared<std.sync.Mutex<Desk>>) fails { Stop } {
+    let free = std.sync.Shared.with_mutex(desk, { mut d =>
+        let free = !d.busy
+        if free { d.cancelled = false }
+        d.busy = true
+        free
+    })
+    if !free { fail Stop.Running }
+}
+
+priv fn yield_desk(desk: std.sync.Shared<std.sync.Mutex<Desk>>) { std.sync.Shared.with_mutex(desk, { mut d => d.busy = false }) }
+
+/// Each category once, in the order asked for, so that no object gets two rows.
+priv fn once(categories: [core.Category]) -> Vec<core.Category> {
+    let out: Vec<core.Category> = []
+    for c in categories { if !out.contains(c) { out.push(c) } }
+    out
+}
+
+priv fn clear(desk: std.sync.Shared<std.sync.Mutex<Desk>>) {
+    std.sync.Shared.with_mutex(desk, { mut d =>
+        d.live = .None
+        d.reset = .None
+    })
+}
+
+/// Consumes the live ticket before any work. A stranger leaves it alone; an expired one is void.
+priv fn take(desk: std.sync.Shared<std.sync.Mutex<Desk>>, t: Ticket, now_ms: u64) -> Live fails { Stop } {
+    let held: Option<Live> = std.sync.Shared.with_mutex(desk, { mut d =>
+        let ours = match d.live { .Some(l) => l.ticket == t, .None => false }
+        if ours { std.mem.take(mut d.live) } else { .None }
+    })
+    match held {
+        .Some(live) => {
+            if now_ms < live.ended_ms || now_ms - live.ended_ms >= LIFE_MS { fail Stop.Ticket }
+            move live
+        }
+        .None => fail Stop.Ticket,
+    }
+}
+
+/// No random bytes, no ticket.
+priv fn draw() -> Option<Ticket> needs { std.sys.Random } {
+    let b: Vec<u8> = std.sys.Random.bytes(16) ?? []
+    if b.len() != 16 { return .None }
+    .Some(Ticket { hi: word(b.view_of(), 0), lo: word(b.view_of(), 8) })
+}

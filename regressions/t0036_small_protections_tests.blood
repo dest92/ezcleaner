@@ -8,7 +8,7 @@ test "t0036 DEL and the console devices are not ordinary names" {
 test "t0036 the shipped platform package cannot read the environment" {
     provide { std.sys.Host } {
         let manifest = std.sys.Fs.read_text("platform/package.blood")?
-        assert manifest.contains("\n    caps: [.Fs, .Clock]")
+        assert manifest.contains("\n    caps: [.Fs, .Clock, .Random]\n")
     }
 }
 

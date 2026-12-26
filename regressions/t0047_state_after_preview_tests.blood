@@ -1,0 +1,125 @@
+/// t0047 (contract S01, S03, S14, S19, S20, S21): what became true after the preview counts.
+namespace regressions.t0047
+
+/// Files `Cache\0` to `Cache\n` of Chrome, one change, and what the run made of them.
+priv fn chrome(t: str, name: str, files: u64, what: str, target: str, at: u64) -> regressions.run.Ran
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, platform.Kernel32, platform.Userenv,
+        platform.Advapi32, platform.JournalApi, platform.DeleteApi }
+    fails { platform.Fault, std.sys.IoError } {
+    let y = regressions.run.yard(regressions.run.made(t, name)?)?
+    let dir = "${y.path}\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data"
+    for i in 0..files { regressions.run.put("${dir}\\${i}")? }
+    let w = regressions.run.world(regressions.run.World {})
+    defer regressions.run.release(move w)
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    let place = target.replace("@", dir)
+    let r: regressions.run.Ran = provide { regressions.run.Plot.Act(what, place, at, w.share()) } {
+        regressions.run.clean(y, w, d, [.Browser])
+    }
+    // The report and the disk agree.
+    let gone: u64 = 0
+    for o in r.outcomes { if o == .Requested { gone += 1 } }
+    assert std.sys.Fs.list(dir)?.len() == files - gone
+    r
+}
+
+priv fn count(r: regressions.run.Ran, o: platform.Outcome) -> u64 {
+    let n: u64 = 0
+    for x in r.outcomes { if x == o { n += 1 } }
+    n
+}
+
+@target(os: "windows")
+test "t0047 a change before the first row leaves every row" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cases: Vec<(str, str, core.Reason)> = [
+            ("pending", "\\??\\@\\1", .Pending), ("pending", "*1\\??\\@", .Pending), ("pending", "what", .Pending),
+            ("running", "Chrome.EXE", .Active), ("unreadable", "", .Active), ("documents", "@", .Personal),
+            ("unlisted", "", .Pending), ("unsynced", "", .Personal), ("redirected", "", .Unsafe),
+        ]
+        for i in 0..cases.len() {
+            let (what, target, why) = cases[i]
+            let r = chrome(t.path(), "c${i}", 2, what, target, 0)?
+            assert r.stopped is .None && count(r, .Skipped(why)) == 2
+        }
+    }
+}
+
+@target(os: "windows")
+test "t0047 elevation or a clock step after the scan stops before any row" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for one in [("elevated", platform.Stop.Elevated), ("clock", platform.Stop.Clock), ("back", platform.Stop.Clock)] {
+            let (what, stop) = one
+            let r = chrome(t.path(), what, 2, what, "", 0)?
+            assert r.stopped == .Some(stop) && r.outcomes.is_empty()
+        }
+    }
+}
+
+@target(os: "windows")
+test "t0047 a change during the run takes effect at the next row or batch" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // Before the second row.
+        let clock = chrome(t.path(), "clock", 3, "clock", "", 3)?
+        assert clock.stopped == .Some(.Clock) && count(clock, .Requested) == 1 && count(clock, .Unattempted) == 2
+        let cancel = chrome(t.path(), "cancel", 3, "cancel", "", 3)?
+        assert cancel.stopped is .None && count(cancel, .Requested) == 1 && count(cancel, .Unattempted) == 2
+        // Only `core.allow` looks at the token again for each row.
+        let token = chrome(t.path(), "token", 3, "elevated", "", 3)?
+        assert count(token, .Requested) == 1 && count(token, .Skipped(.Changed)) == 2
+        // The owner starts while the first 64 are under way, or right before the second batch.
+        for at in [10u64, 66] {
+            let owner = chrome(t.path(), "owner${at}", 70, "running", "chrome.exe", at)?
+            assert owner.stopped is .None && count(owner, .Requested) == 64 && count(owner, .Skipped(.Active)) == 6
+        }
+    }
+}
+
+@target(os: "windows")
+test "t0047 a restart entry for a new name inside a group keeps that group only" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        let dir = "${y.path}\\AppData\\Local\\Temp"
+        for f in ["a\\x", "b\\x"] { regressions.run.put("${dir}\\${f}")? }
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        // Question 0 comes after the checks on the whole group.
+        let r: regressions.run.Ran = provide {
+            regressions.run.Plot.Act("pending", "!\\??\\${dir}\\a\\not-there-yet", 1, w.share())
+        } { regressions.run.clean(y, w, d, [.Temp]) }
+        assert r.of("a\\x")? == .Skipped(.Pending) && r.of("b\\x")? == .Requested
+        assert regressions.run.there("${dir}\\a\\x") && !regressions.run.there("${dir}\\b\\x")
+    }
+}
+
+@target(os: "windows")
+test "t0047 a restart entry for one thumbnail file keeps that file only" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        let dir = "${y.path}\\AppData\\Local\\Microsoft\\Windows\\Explorer"
+        for f in ["thumbcache_16.db", "thumbcache_32.db", "iconcache_16.db"] { regressions.run.put("${dir}\\${f}")? }
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        let r: regressions.run.Ran = provide {
+            regressions.run.Plot.Act("pending", "\\??\\${dir}\\thumbcache_16.db", 0, w.share())
+        } { regressions.run.clean(y, w, d, [.Thumbnails]) }
+        assert r.rows.len() == 2 && r.of("_16.db")? == .Skipped(.Pending) && r.of("_32.db")? == .Requested
+        assert regressions.run.there("${dir}\\iconcache_16.db") && regressions.run.there("${dir}\\thumbcache_16.db")
+        assert !regressions.run.there("${dir}\\thumbcache_32.db")
+    }
+}

@@ -1,0 +1,127 @@
+/// t0044 (contract S12, Journal): a damaged journal is emptied only when the user confirms
+/// that, in place, and it never leads into a clean.
+namespace regressions.t0044
+
+/// The first bytes of a finished run are spoiled, far from its last batch.
+priv fn spoiled() -> regressions.journal.Disk {
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(2, 64) }
+    let cut = regressions.journal.after_cut(d, 0)
+    regressions.journal.apply(mut cut.safe, 0, [9])
+    cut
+}
+
+priv fn reset_fails() -> bool needs { platform.Store } {
+    try { platform.reset_journal()?; false } catch { platform.Lost { .. } => true }
+}
+
+test "t0044 the reset says that the last result is unknown until the next clean" {
+    let d = regressions.journal.disk(spoiled())
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } {
+        assert (try platform.journal()).is_err()
+        platform.reset_journal()?
+        for _ in 0..2u64 {
+            let j = platform.journal()?
+            assert j.gap && j.unknown == 0
+        }
+        assert regressions.journal.run(1, 3).len() == 3
+        let after = platform.journal()?
+        assert !after.gap && after.unknown == 0
+    }
+    assert std.sync.Shared.with_mutex(d, { mut s => s.safe.len() }) == platform.JOURNAL_BYTES
+}
+
+test "t0044 a sound journal and a longer file are left as they are" {
+    let sound = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move sound)
+    provide { platform.Store.Memory(sound.share()) } {
+        let j = platform.journal()?
+        j.begin()?
+        j.intend([regressions.journal.mark(1)])?
+        assert reset_fails()
+        assert platform.journal()?.unknown == 1
+    }
+    let long = regressions.journal.disk(regressions.journal.Disk { safe: Vec.filled<u8>(platform.JOURNAL_BYTES + 1, 7) })
+    defer regressions.journal.release(move long)
+    provide { platform.Store.Memory(long.share()) } { assert reset_fails() }
+    assert std.sync.Shared.with_mutex(long, { mut s => s.cache.is_empty() && s.safe[0] == 7 })
+}
+
+test "t0044 a reset cut short never looks like a clean end" {
+    for step in 0..4u64 {
+        for kept in [0u64, 60, 128, 5_000, 1_048_575] {
+            let start = spoiled()
+            start.fail_at = .Some(step)
+            let d = regressions.journal.disk(move start)
+            defer regressions.journal.release(move d)
+            provide { platform.Store.Memory(d.share()) } { assert reset_fails() }
+            match regressions.journal.told(regressions.journal.after_cut(d, kept)) {
+                .Some(told) => assert told.gap,
+                .None => (),
+            }
+        }
+    }
+}
+
+test "t0044 the reset has its own confirmation, used once, and gives no ticket" {
+    let w = regressions.cleaner.world(regressions.cleaner.World { damaged: true })
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        assert regressions.cleaner.scan_refusal() == .Some(.Journal)
+        let old = platform.Cleaner.damaged()?
+        let live = platform.Cleaner.damaged()?
+        assert (try platform.Cleaner.reset(old)).is_err()
+        assert std.sync.Shared.with_mutex(w, { mut s => s.resets }) == 0
+        platform.Cleaner.reset(live)?
+        assert (try platform.Cleaner.reset(live)).is_err()
+        assert std.sync.Shared.with_mutex(w, { mut s => s.resets }) == 1
+        // A sound journal has nothing to confirm.
+        assert (try platform.Cleaner.damaged()).is_err()
+        assert platform.Cleaner.scan([.Temp], { _p => true })?.ticket is .Some
+    }
+    assert regressions.cleaner.ran(w).is_empty()
+}
+
+test "t0044 cancel and a new scan void the confirmation" {
+    let w = regressions.cleaner.world(regressions.cleaner.World { damaged: true })
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        let first = platform.Cleaner.damaged()?
+        platform.Cleaner.cancel()
+        assert (try platform.Cleaner.reset(first)).is_err()
+        let second = platform.Cleaner.damaged()?
+        assert regressions.cleaner.scan_refusal() == .Some(.Journal)
+        assert (try platform.Cleaner.reset(second)).is_err()
+    }
+    assert std.sync.Shared.with_mutex(w, { mut s => s.resets }) == 0
+}
+
+@target(os: "windows")
+test "t0044 the real file stays the same object of the same size" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { platform.Kernel32, platform.Userenv, platform.JournalApi } {
+            let local = std.sys.Fs.resolve(t.path())?.replace("/", "\\").replace("\\\\?\\", "")
+            provide { platform.Store.Win(local) } { let _ = platform.journal()? }
+            let file = "${local}\\ezcleaner\\journal"
+            let junk: Vec<u8> = Vec.filled<u8>(platform.JOURNAL_BYTES, 7)
+            // In place, so the file keeps its identity.
+            std.sys.Fs.write(file, junk)?
+            std.sys.Fs.write("${local}\\ezcleaner\\neighbor", [1])?
+            let before = std.sys.Fs.stat(file)?
+            provide { platform.Store.Win(local) } {
+                assert (try platform.journal()).is_err()
+                platform.reset_journal()?
+                assert platform.journal()?.gap
+            }
+            let after = std.sys.Fs.stat(file)?
+            assert after.inode == before.inode && before.inode != 0 && after.len == before.len
+            assert std.sys.Fs.list("${local}\\ezcleaner")?.len() == 2
+        }
+    }
+}

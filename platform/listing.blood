@@ -12,7 +12,13 @@ pub struct Entry {
     pub changed_s: u64 = 0
     pub id_low: u64 = 0
     pub id_high: u64 = 0
+    /// The four values exactly as Windows gives them, to compare before a deletion.
+    pub raw: Raw = Raw {}
 }
+
+/// FILETIMEs and attributes, not rounded.
+@derive(Copy, Eq)
+pub struct Raw { pub created: u64 = 0, pub written: u64 = 0, pub changed: u64 = 0, pub attrs: u32 = 0 }
 
 priv const NAME_AT: u64 = 88
 priv const EPOCH_S: u64 = 11_644_473_600
@@ -71,6 +77,8 @@ priv fn parse_entries(data: [u64], mut out: Vec<Entry>) -> bool {
                 changed_s: unix_s(le(data, at + 32, 8))
                 id_low: le(data, at + 72, 8)
                 id_high: le(data, at + 80, 8)
+                raw: Raw { created: le(data, at + 8, 8), written: le(data, at + 24, 8),
+                    changed: le(data, at + 32, 8), attrs: le(data, at + 56, 4).to_u32() }
             })
         }
         if next == 0 { break true }

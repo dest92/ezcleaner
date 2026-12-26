@@ -1,0 +1,102 @@
+/// Journals written byte by byte, for what an ordinary run cannot produce.
+namespace platform
+
+priv layer Store.Fixed(data: Vec<u8>): Store {
+    fn load() -> Vec<u8> fails { Lost } { data.clone() }
+    fn put(_at: u64, _bytes: [u8]) fails { Lost } { fail Lost {} }
+    fn flush() fails { Lost } { fail Lost {} }
+}
+
+priv fn entry_of(seq: u64, step: Step) -> Record {
+    Record { seq, run: 0, step, mark: Mark { row: seq, id: FileId { volume: 1, high: 2, low: 3 } } }
+}
+
+priv fn place(mut data: Vec<u8>, r: Record) {
+    let raw = encode(r)
+    for i in 0..RECORD { data[r.seq % SLOTS * RECORD + i] = raw[i] }
+}
+
+/// The report of a journal, or `.None` when it is refused.
+priv fn read(data: Vec<u8>) -> Option<(u64, bool)> {
+    provide { Store.Fixed(data) } {
+        try {
+            let j = journal()?
+            .Some((j.unknown, j.gap))
+        } catch { Lost { .. } => .None }
+    }
+}
+
+test "journal: a record is read back only from its own slot and in this format" {
+    let r = entry_of(5, .Intent)
+    let raw = encode(r)
+    assert raw.len() == RECORD
+    assert decode(raw.view_of(), 5) == .Some(r)
+    assert decode(raw.view_of(), 6) is .None
+    // A later format with a correct checksum.
+    raw[3] = 2
+    let sum = std.hash.xxh64(raw.view_of()[0..RECORD - 8], 0)
+    for i in 0..8u64 { raw[RECORD - 8 + i] = (sum >> (8 * i) & 0xFF).to_u8() }
+    assert decode(raw.view_of(), 5) is .None
+}
+
+test "journal: a run without its start is refused" {
+    let data: Vec<u8> = Vec.filled<u8>(JOURNAL_BYTES, 0)
+    place(mut data, entry_of(1, .Intent))
+    place(mut data, entry_of(0, .Intent))
+    assert read(data) is .None
+    place(mut data, entry_of(0, .Start))
+    assert read(data) == .Some((1, false))
+}
+
+test "journal: a record of an earlier lap inside the last batch is a gap" {
+    let data: Vec<u8> = Vec.filled<u8>(JOURNAL_BYTES, 0)
+    for seq in 0..SLOTS + 10 { place(mut data, entry_of(seq, if seq % 8_000 == 0 { .Start } else { .Requested })) }
+    assert read(data) == .Some((0, false))
+    // This write never reached the disk, but later ones did.
+    place(mut data, entry_of(5, .Requested))
+    assert read(data) == .Some((0, true))
+}
+
+test "journal: damage anywhere in the batch after the newest record is a gap" {
+    for ahead in 1..66u64 {
+        let data: Vec<u8> = Vec.filled<u8>(JOURNAL_BYTES, 0)
+        place(mut data, entry_of(0, .Start))
+        data[ahead * RECORD] = 7
+        assert read(data) == .Some((0, ahead <= BATCH))
+    }
+}
+
+test "journal: in a full ring only a torn next write excuses the oldest records" {
+    // Slot 9 is the newest record. The run is longer than the ring.
+    let full: Vec<u8> = Vec.filled<u8>(JOURNAL_BYTES, 0)
+    for seq in 10..SLOTS + 10 { place(mut full, entry_of(seq, .Requested)) }
+    assert read(full) == .Some((0, false))
+    for ahead in [1u64, 2, 63, 64, 65, 4_000] {
+        let data: Vec<u8> = full.clone()
+        data[(9 + ahead) * RECORD] = 7
+        assert read(data) == (if ahead <= BATCH { .Some((0, true)) } else { .None })
+        // A record that vanished is no torn write.
+        for i in 0..RECORD { data[(9 + ahead) * RECORD + i] = 0 }
+        assert read(data) is .None
+    }
+    // Torn, and damaged somewhere else too.
+    full[10 * RECORD] = 7
+    full[4_000 * RECORD] = 7
+    assert read(full) is .None
+}
+
+test "journal: every code is written and read as the same step, and no other code is" {
+    let steps = [Step.Start, Step.Intent, Step.Requested, Step.Skipped, Step.Unknown, Step.Unattempted, Step.Reset]
+    for i in 0..steps.len() {
+        let raw = encode(entry_of(5, steps[i]))
+        assert word(raw.view_of(), 8) == i + 1
+        assert decode(raw.view_of(), 5) == .Some(entry_of(5, steps[i]))
+    }
+    for code in [0u8, 8, 255] {
+        let raw = encode(entry_of(5, .Intent))
+        raw[8] = code
+        let sum = std.hash.xxh64(raw.view_of()[0..RECORD - 8], 0)
+        for i in 0..8u64 { raw[RECORD - 8 + i] = (sum >> (8 * i) & 0xFF).to_u8() }
+        assert decode(raw.view_of(), 5) is .None
+    }
+}

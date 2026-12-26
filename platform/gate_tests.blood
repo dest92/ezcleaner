@@ -1,18 +1,24 @@
-/// Gate: the scan build can only look. It reads the sources of `core` and `platform` and
-/// fails on anything able to delete, move, write, truncate or change attributes. It is a
-/// tripwire against accidents, not a proof: it matches text and import names, so code can
-/// evade it on purpose. The cleanup feature has to change this file, under review.
+/// Gate: one function can delete, one file can write, the rest only looks. It reads the
+/// sources of `core` and `platform` and fails on anything else able to delete, move, write,
+/// truncate or change attributes. It is a tripwire against accidents, not a proof: it
+/// matches text and import names, so code can evade it on purpose.
 namespace platform
 
-/// Every C function that may be imported. All of them only read.
+/// Every C function that may be imported. `ez_hold_at` and `SetFileInformationByHandle`
+/// belong to `delete.blood`, those of `journal_only` write, the rest only read.
 priv fn allowed() -> Vec<str> {
     ["CreateFileW", "CloseHandle", "GetFileInformationByHandleEx", "GetFinalPathNameByHandleW",
         "GetVolumeInformationByHandleW", "GetDriveTypeW", "GetLastError", "GetCurrentProcess",
         "OpenProcessToken", "GetUserProfileDirectoryW", "SHGetKnownFolderPath", "CoTaskMemFree",
         "lstrcpynW", "CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW",
         "RegGetValueW", "RegOpenKeyExW", "RegEnumKeyExW",
-        "RegEnumValueW", "RegCloseKey", "ez_open_at", "GetTickCount64", "GetTokenInformation"]
+        "RegEnumValueW", "RegCloseKey", "ez_open_at", "GetTickCount64", "GetTokenInformation",
+        "CreateDirectoryW", "ReadFile", "WriteFile", "FlushFileBuffers", "GetSecurityInfo",
+        "EqualSid", "LocalFree", "ez_hold_at", "SetFileInformationByHandle"]
 }
+
+/// Imports able to create or write, allowed only in `platform/store.blood`.
+priv fn journal_only() -> Vec<str> { ["CreateDirectoryW", "WriteFile", "FlushFileBuffers"] }
 
 priv const BANNED: [str; 16] = ["Fs.write", "sys.write", "remove", "unlink", "rename",
     "truncate", "Fs.open", "set_perm", "set_attr", "set_len", "make_dir", "symlink(",
@@ -41,7 +47,7 @@ priv fn symbols(manifest: str) -> Vec<str> fails { std.NotFound } {
     out
 }
 
-test "gate: the imports are exactly the read-only allowlist" {
+test "gate: the imports are exactly the allowlist" {
     provide { std.sys.Host } {
         let found = symbols(std.sys.Fs.read_text("platform/package.blood")?)?
         let ok = allowed()
@@ -50,13 +56,18 @@ test "gate: the imports are exactly the read-only allowlist" {
     }
 }
 
-test "gate: no source can delete or change a file" {
+test "gate: no source deletes or changes a file by path" {
     provide { std.sys.Host } {
         let checked: u64 = 0
         for pkg in ["core", "platform"] {
             for text in sources(pkg)? {
                 checked += 1
-                for bad in BANNED { assert !text.contains(bad) }
+                for bad in BANNED {
+                    // The journal's own folder, and the yard tests delete in. Pinned below.
+                    if bad == "make_dir" && (text.contains("extern service JournalApi")
+                        || text.contains("extern service DeleteApi")) { continue }
+                    assert !text.contains(bad)
+                }
             }
         }
         assert checked >= 8
@@ -79,13 +90,17 @@ test "gate: foreign functions are declared in one file and handles only list" {
             }
         }
         // A split gives one piece more than there are calls, for each of the sources.
-        assert declaring == 1 && opening == files + 2 && relative == files + 1
+        // `win.blood` reads, `store.blood` writes the journal, `delete.blood` deletes.
+        assert declaring == 3 && opening == files + 3 && relative == files + 1
         let handles = std.sys.Fs.read_text("platform/handles.blood")?.replace("\r\n", "\n")
         for line in ["const LIST_ACCESS: u32 = 1\n", "const OPEN_EXISTING: u32 = 3\n",
             "const OPEN_FLAGS: u32 = 0x0230_0000\n",
             "create_file(wide.view_of(), LIST_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, OPEN_FLAGS, 0)"] {
             assert handles.contains(line)
         }
+        // The journal's parent, held for listing only while its folder is made.
+        let store = std.sys.Fs.read_text("platform/store.blood")?.replace("\r\n", "\n")
+        assert store.contains("create_file(wide.view_of(), LIST_ACCESS, 3, 0, OPEN_EXISTING, OPEN_FLAGS, 0)")
         let sync = std.sys.Fs.read_text("platform/syncroots.blood")?.replace("\r\n", "\n")
         assert sync.contains("const KEY_ACCESS: u32 = 0x2_0119\n")
         assert sync.contains("open_key(LOCAL_MACHINE, wide.view_of(), 0, KEY_ACCESS, mut key)")
@@ -97,10 +112,36 @@ test "gate: foreign functions are declared in one file and handles only list" {
     }
 }
 
+test "gate: only the journal's file can write, only the journal, and it is never shared" {
+    provide { std.sys.Host } {
+        let using: u64 = 0
+        for pkg in ["core", "platform"] {
+            for text in sources(pkg)? {
+                if text.contains("JournalApi.open(") || text.contains("JournalApi.write(") { using += 1 }
+                for name in journal_only() {
+                    if text.contains("\"${name}\"") { assert text.contains("extern service JournalApi") }
+                }
+            }
+        }
+        assert using == 1
+        let store = std.sys.Fs.read_text("platform/store.blood")?.replace("\r\n", "\n")
+        for line in ["const JOURNAL_ACCESS: u32 = 0xC000_0000\n", "const JOURNAL_SHARE: u32 = 0\n",
+            "const JOURNAL_OPEN: u32 = 4\n", "const JOURNAL_FLAGS: u32 = 0x0020_0000\n",
+            "let path = \"$${dir}\\\\journal\"\n", "let dir = \"$${local}\\\\ezcleaner\"\n",
+            "JournalApi.open(wide.view_of(), JOURNAL_ACCESS, JOURNAL_SHARE, 0, JOURNAL_OPEN, JOURNAL_FLAGS, 0)"] {
+            assert store.contains(line)
+        }
+        // One call each.
+        for call in ["JournalApi.open(", "JournalApi.write(", "JournalApi.make_dir("] {
+            assert store.split(call).len() == 2
+        }
+    }
+}
+
 test "gate: the one C file opens and only reads" {
     provide { std.sys.Host } {
-        assert std.sys.Fs.list("platform/native")?.len() == 1
-        assert std.sys.Fs.read_text("platform/package.blood")?.contains("c_sources: [\"native/open.c\"]")
+        assert std.sys.Fs.list("platform/native")?.len() == 2
+        assert std.sys.Fs.read_text("platform/package.blood")?.contains("c_sources: [\"native/open.c\", \"native/clean.c\"]")
         let c = std.sys.Fs.read_text("platform/native/open.c")?.replace("\r\n", "\n")
         for line in ["ACCESS_MASK access = FILE_READ_ATTRIBUTES | SYNCHRONIZE;\n",
             "access |= FILE_LIST_DIRECTORY;\n", "FILE_SHARE_DELETE, FILE_OPEN, options, NULL, 0);\n"] {
@@ -116,5 +157,68 @@ test "gate: the one C file opens and only reads" {
             "RemoveDirectory", "LoadLibrary", "GetProcAddress"] {
             assert !c.contains(bad)
         }
+    }
+}
+
+test "gate: one call deletes, in one function of one file, behind the lock" {
+    provide { std.sys.Host } {
+        let calls: u64 = 0
+        for pkg in ["core", "platform", "app"] {
+            for text in sources(pkg)? {
+                let home = text.contains("extern service DeleteApi")
+                calls += text.split("DeleteApi.dispose(").len() - 1
+                for name in ["\"SetFileInformationByHandle\"", "\"ez_hold_at\"", "DeleteApi.dispose(", "RELEASED",
+                    "Yard {", "yard(", "Fence.Around"] {
+                    if text.contains(name) { assert home }
+                }
+            }
+        }
+        assert calls == 1
+        let text = std.sys.Fs.read_text("platform/delete.blood")?.replace("\r\n", "\n")
+        assert text.contains("priv const RELEASED: bool = false\n")
+        assert text.contains("{ RELEASED || Fence.holds(pins.ids.view_of()) }\n")
+        // The body of `erase`, in this order: the lock, the policy, the one call.
+        let body: str = text[text.find("priv fn erase(")?..].clone()
+        let lock = body.find("if !permitted(pins) { fail Fault.Refused(.Denied) }\n")?
+        let policy = body.find("if !core.allow(facts) { fail Fault.Refused(.Changed) }\n")?
+        let call = body.find("DeleteApi.dispose(h, 4, [1u8], 1)")?
+        assert lock < policy && policy < call
+        // Class 4 is FileDispositionInfo. No other file asks for DELETE access.
+        assert std.sys.Fs.read_text("platform/hold.blood")?.split("hold_at(").len() == 5
+    }
+}
+
+test "gate: only a yard opens the lock for a test" {
+    provide { std.sys.Host } {
+        let layers: u64 = 0
+        for pkg in ["core", "platform", "app", "regressions", "crash"] {
+            for e in std.sys.Fs.list(pkg)? {
+                if !e.name.ends_with(".blood") || e.name == "gate_tests.blood" { continue }
+                let text = std.sys.Fs.read_text("${pkg}/${e.name}")?
+                if text.contains("Yard {") { assert e.name == "delete.blood" }
+                for bad in ["): Fence", "): platform.Fence", "Fence.Shut: Fence"] {
+                    if !text.contains(bad) { continue }
+                    layers += text.split(bad).len() - 1
+                    assert e.name == "delete.blood" || e.name == "run_fakes_tests.blood"
+                }
+            }
+        }
+        // `Shut`, `Around`, and the one that counts and passes the question on.
+        assert layers == 3
+        assert std.sys.Fs.read_text("regressions/run_fakes_tests.blood")?.contains("        platform.Fence.holds(way)\n    }\n}\n")
+    }
+}
+
+test "gate: opening for deletion creates nothing and deletes nothing" {
+    provide { std.sys.Host } {
+        let c = std.sys.Fs.read_text("platform/native/clean.c")?.replace("\r\n", "\n")
+        assert c.split("NtCreateFile(").len() == 2 && c.split("access |= ").len() == 5
+        for line in ["ACCESS_MASK access = FILE_READ_ATTRIBUTES | SYNCHRONIZE;\n", "ULONG share = 0;\n",
+            "ULONG options = FILE_OPEN_REPARSE_POINT | FILE_OPEN_NO_RECALL | FILE_SYNCHRONOUS_IO_NONALERT;\n",
+            "&at, &io, NULL, 0, share, FILE_OPEN, options, NULL, 0);\n"] { assert c.contains(line) }
+        for bad in ["GENERIC_", "MAXIMUM_ALLOWED", "FILE_APPEND", "WRITE_DAC", "WRITE_OWNER", "FILE_CREATE",
+            "FILE_OVERWRITE", "FILE_SUPERSEDE", "FILE_OPEN_IF", "FILE_DELETE", "FILE_SHARE_DELETE", "NtSet",
+            "NtDelete", "NtWrite", "DeleteFile", "MoveFile", "SetFile", "RemoveDirectory", "LoadLibrary",
+            "GetProcAddress"] { assert !c.contains(bad) }
     }
 }

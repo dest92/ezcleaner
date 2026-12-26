@@ -41,8 +41,8 @@ boundary independent of policy code and active for mutants and teardown.
    Also deny registry writes, the real `PendingFileRenameOperations`, startup
    entries and Windows cleanup handlers: tests give fake values for all of them,
    also under mutation.
-   Audit the link graph. Put native operations in a small independent broker.
-   Give the worker no writable host handles or inherited delete capabilities.
+   Audit the link graph. No separate broker process is needed: the one
+   native delete checks the lock itself and accepts only a yard this process created, so it is the broker below.
 3. The broker pins the fixture anchor and registers exact component chains,
    volume and IDs from creation. Only registered disposable controls can receive
    a disposition. Reject paths, arbitrary handles, stale tokens and unknown IDs.
@@ -56,10 +56,9 @@ boundary independent of policy code and active for mutants and teardown.
 5. Test the broker with forged tokens, stale IDs, an internal junction to
    `keep`, a linked canary and attempted root deletion. Require zero native
    dispositions for these inputs, plus one for a valid disposable control.
-6. The harness alone hashes self-created canaries before and after with SHA-256.
-   Compare names, IDs, lengths, streams, attributes and digests to an independent
-   expected manifest, including planned writer changes. Include one canary in
-   `allowed` and one in its sibling `keep`, both inside the TempDir. The product never hashes user data.
+6. The harness plants canaries around the yard and inside its profile, next to every
+   folder a run may clean, and compares their full content after every native run. The
+   product never reads user data.
 7. Teardown closes handles and removes only known fixture entries, leaves first,
    without traversing links. On uncertain containment leave the fixture and fail.
    A string prefix, a marker file or an after-the-fact hash cannot enforce a fence.

@@ -1,0 +1,63 @@
+/// Test fixture: a run over the real journal that dies at one exact step. Here it deletes
+/// nothing: touching a row is creating an empty file next to the journal.
+namespace crash
+
+/// Ends the process like a crash before operation `at`, counted from 0 over puts and flushes.
+priv layer platform.Store.Dying(at: u64): platform.Store
+    needs { platform.Store, std.sys.Process } {
+    let count: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    defer release(move count)
+
+    fn load() -> Vec<u8> fails { platform.Lost } { platform.Store.load()? }
+
+    fn put(to: u64, bytes: [u8]) fails { platform.Lost } {
+        die(at, count)
+        platform.Store.put(to, bytes)?
+    }
+
+    fn flush() fails { platform.Lost } {
+        die(at, count)
+        platform.Store.flush()?
+    }
+}
+
+priv fn release(move c: std.sync.Shared<std.sync.Mutex<u64>>) { std.sync.Shared.release_mutex(move c) }
+
+priv fn die(at: u64, count: std.sync.Shared<std.sync.Mutex<u64>>) needs { std.sys.Process } {
+    let n = std.sync.Shared.with_mutex(count, { mut v => v += 1; v - 1 })
+    if n == at { std.sys.Process.kill(std.sys.Process.pid().to_u64(), 9) ?? () }
+}
+
+/// `crash <local> <step>`: two batches of two rows, touched only.
+/// `crash clean <folder> <step>`: a real clean in a new yard of that folder.
+pub fn main() fails { platform.Stop, platform.Lost, platform.Fault, std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host, platform.Kernel32, platform.Userenv, platform.JournalApi } {
+        let args = std.os.args()
+        if args[0] == "clean" {
+            let step = std.num.parse_u64(args[2])?
+            let y = platform.yard(args[1])?
+            fill(y, args[1])?
+            provide { platform.Advapi32, platform.DeleteApi, platform.Store.Win("${y.path}\\AppData\\Local") } {
+                clean(y, args[1], step)?
+            }
+            return
+        }
+        let step = std.num.parse_u64(args[1])?
+        provide { platform.Store.Win(args[0]), platform.Store.Dying(step) } { work(args[0])? }
+    }
+}
+
+priv fn work(local: str) needs { platform.Store, std.sys.Fs } fails { platform.Lost, std.sys.IoError } {
+    let j = platform.journal()?
+    j.begin()?
+    for b in 0..2u64 {
+        let rows = [mark(2 * b), mark(2 * b + 1)]
+        j.intend(rows)?
+        for r in rows { std.sys.write_text("${local}\\touched${r.row}", "")? }
+        j.settle([platform.Outcome.Requested, platform.Outcome.Requested])?
+    }
+}
+
+priv fn mark(row: u64) -> platform.Mark {
+    platform.Mark { row, id: platform.FileId { volume: 1, high: 0, low: row } }
+}

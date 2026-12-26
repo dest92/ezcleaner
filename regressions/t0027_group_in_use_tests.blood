@@ -1,0 +1,79 @@
+/// t0027 (contract S18, S11): what a program uses protects its whole Temp group, also when the
+/// program holds no file open.
+namespace regressions.t0027
+
+// sort.exe waits for input for ever. Everything here ends with the script, after 20 seconds at most.
+priv const HOLDER: str = "param($$d); $$ErrorActionPreference = 'Stop'; $$ps = @(); try {
+foreach ($$x in @(@(\"$$d\\exe\\run.exe\", $$env:SystemRoot), @(\"$$env:SystemRoot\\System32\\sort.exe\", \"$$d\\cwd\"))) {
+$$i = [Diagnostics.ProcessStartInfo]::new($$x[0]); $$i.WorkingDirectory = $$x[1]; $$i.UseShellExecute = $$false
+$$i.CreateNoWindow = $$true; $$i.RedirectStandardInput = $$true; $$ps += [Diagnostics.Process]::Start($$i) }
+$$null = [Runtime.InteropServices.NativeLibrary]::Load(\"$$d\\dll\\some.dll\")
+$$f = [IO.File]::OpenRead(\"$$d\\..\\D3DSCache\\view\")
+$$m = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile($$f, [NullString]::Value, 0, 'Read', 'None', $$true)
+$$v = $$m.CreateViewAccessor(0, 0, 'Read'); $$m.Dispose(); $$f.Dispose()
+Start-Sleep -Milliseconds 200; if ($$ps | Where-Object HasExited) { throw 'gone' }
+Set-Content \"$$d\\..\\ready\" 1; for ($$n = 0; $$n -lt 200 -and -not (Test-Path \"$$d\\..\\stop\"); $$n++) { Start-Sleep -Milliseconds 100 }
+$$v.Dispose() } finally { $$ps | ForEach-Object { $$_.Kill() } }"
+
+priv fn holding(script: str, temp: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("pwsh")
+    c.args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", script.clone(), temp.clone()]
+    match (try std.sys.Process.run_status(c)).ok() {
+        .Some(o) => o.status == std.sys.Exit.Code { code: 0 },
+        .None => false,
+    }
+}
+
+/// Waits up to 15 seconds.
+priv fn ready(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..300u64 {
+        if regressions.run.there(path) { return true }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+    }
+    false
+}
+
+@target(os: "windows")
+test "t0027 a running program, a loaded DLL, a working folder and an open file keep their groups" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        let local = "${y.path}\\AppData\\Local"
+        for g in ["exe", "dll", "cwd", "open", "free"] { regressions.run.put("${local}\\Temp\\${g}\\a")? }
+        for f in ["view", "near"] { regressions.run.put("${local}\\D3DSCache\\${f}", "text")? }
+        regressions.run.sh("copy \"%SystemRoot%\\System32\\sort.exe\" \"${local}\\Temp\\exe\\run.exe\"")?
+        regressions.run.sh("copy \"%SystemRoot%\\System32\\version.dll\" \"${local}\\Temp\\dll\\some.dll\"")?
+        let script = "${local}\\holder.ps1"
+        regressions.run.put(script, HOLDER)?
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        let held = [regressions.run.hold("${local}\\Temp\\open\\a", 7)?]
+        let r = regressions.run.Ran {}
+        let held_well = false
+        provide { std.tasks.PoolTasks } {
+            scope {
+                let other = fork { holding(script, "${local}\\Temp") }
+                if ready("${local}\\ready") {
+                    provide { regressions.run.Plot.Quiet } { r = regressions.run.clean(y, w, d, [.Temp, .Shader]) }
+                }
+                let _ = try std.sys.write_text("${local}\\stop", "1")
+                held_well = std.tasks.Task.join_ok(move other)
+            }
+        }
+        regressions.run.let_go([h for h in held])
+        assert held_well && r.stopped is .None && r.rows.len() == 9
+        for f in ["exe\\a", "exe\\run.exe", "dll\\a", "dll\\some.dll", "cwd\\a", "open\\a"] {
+            assert r.of(f)? == .Skipped(.Busy) && regressions.run.there("${local}\\Temp\\${f}")
+        }
+        assert r.of("free\\a")? == .Requested && !regressions.run.there("${local}\\Temp\\free\\a")
+        // A view without a handle only shows when Windows refuses.
+        assert r.of("\\view")? == .Skipped(.Denied) && regressions.run.there("${local}\\D3DSCache\\view")
+        assert r.of("\\near")? == .Requested && !regressions.run.there("${local}\\D3DSCache\\near")
+        // One question for each object tested in Temp (2 cwd, 2 dll, 2 exe, 2 free, 1 open), and two
+        // for each of the three rows that were opened to be deleted: nothing is tried twice.
+        assert std.sync.Shared.with_mutex(w, { mut s => s.fenced }) == 15
+    }
+}

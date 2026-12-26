@@ -16,7 +16,8 @@ pub fn name_ok(name: str) -> bool {
     !device_name(name)
 }
 
-/// `CON`, `PRN`, `AUX`, `NUL`, `CONIN$$`, `CONOUT$$`, `COM0`-`COM9` and `LPT0`-`LPT9`, with or without an extension.
+/// `CON`, `PRN`, `AUX`, `NUL`, `CONIN$$`, `CONOUT$$`, and `COM` or `LPT` with a digit or a
+/// superscript 1, 2 or 3; with or without an extension.
 priv fn device_name(name: str) -> bool {
     let end = loop (i: u64 = 0) {
         if i >= name.len() || name.byte(i) == '.' { break i }
@@ -25,9 +26,10 @@ priv fn device_name(name: str) -> bool {
     let stem = std.text.ascii_lower_str(name[0..end].trim())
     if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" { return true }
     if stem == "conin$$" || stem == "conout$$" { return true }
-    if stem.len() != 4 { return false }
-    let digit = stem.byte(3)
-    (stem.starts_with("com") || stem.starts_with("lpt")) && digit >= '0' && digit <= '9'
+    if !stem.starts_with("com") && !stem.starts_with("lpt") { return false }
+    let port: str = stem[3..].clone()
+    if port == "¹" || port == "²" || port == "³" { return true }
+    port.len() == 1 && port.byte(0) >= '0' && port.byte(0) <= '9'
 }
 
 /// `^thumbcache_[a-z0-9_]+\.db$`
