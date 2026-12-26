@@ -1,0 +1,81 @@
+/// Gate: the scan build can only look. It reads the sources of `core` and `platform` and
+/// fails on anything able to delete, move, write, truncate or change attributes. The
+/// cleanup feature has to change this file on purpose, under review.
+namespace platform
+
+/// Every C function that may be imported. All of them only read.
+priv fn allowed() -> Vec<str> {
+    ["CreateFileW", "CloseHandle", "GetFileInformationByHandleEx", "GetFinalPathNameByHandleW",
+        "GetVolumeInformationByHandleW", "GetDriveTypeW", "GetLastError", "GetCurrentProcess",
+        "OpenProcessToken", "GetUserProfileDirectoryW", "SHGetKnownFolderPath", "CoTaskMemFree",
+        "lstrcpynW"]
+}
+
+priv const BANNED: [str; 16] = ["Fs.write", "sys.write", "remove", "unlink", "rename",
+    "truncate", "Fs.open", "set_perm", "set_attr", "set_len", "make_dir", "symlink(",
+    "std.sys.Process", "std.os.", "DirFd", "std.ffi"]
+
+priv fn sources(pkg: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(pkg)? {
+        if !e.name.ends_with(".blood") || e.name.ends_with("_tests.blood") { continue }
+        if e.name == "package.blood" { continue }
+        out.push(std.sys.Fs.read_text("${pkg}/${e.name}")?)
+    }
+    out
+}
+
+/// The quoted names between `symbols: [` and the next `]`.
+priv fn symbols(manifest: str) -> Vec<str> fails { std.NotFound } {
+    let from = manifest.find("symbols: [")? + 10
+    let to = manifest.find_from("]", from)?
+    let out: Vec<str> = []
+    let body: str = manifest[from..to].clone()
+    for piece in body.split("\"") {
+        let name: str = piece.trim().clone()
+        if !name.is_empty() && name != "," { out.push(move name) }
+    }
+    out
+}
+
+test "gate: the imports are exactly the read-only allowlist" {
+    provide { std.sys.Host } {
+        let found = symbols(std.sys.Fs.read_text("platform/package.blood")?)?
+        let ok = allowed()
+        assert found.len() == ok.len()
+        for name in found { assert ok.contains(name) }
+    }
+}
+
+test "gate: no source can delete or change a file" {
+    provide { std.sys.Host } {
+        let checked: u64 = 0
+        for pkg in ["core", "platform"] {
+            for text in sources(pkg)? {
+                checked += 1
+                for bad in BANNED { assert !text.contains(bad) }
+            }
+        }
+        assert checked >= 8
+    }
+}
+
+test "gate: foreign functions are declared in one file and handles only list" {
+    provide { std.sys.Host } {
+        let declaring: u64 = 0
+        let opening: u64 = 0
+        for pkg in ["core", "platform"] {
+            for text in sources(pkg)? {
+                if text.contains("extern service") { declaring += 1 }
+                if text.contains("Kernel32.create_file(") { opening += 1 }
+            }
+        }
+        assert declaring == 1 && opening == 1
+        let disk = std.sys.Fs.read_text("platform/disk.blood")?
+        for line in ["const LIST_ACCESS: u32 = 1\n", "const OPEN_EXISTING: u32 = 3\n",
+            "const OPEN_FLAGS: u32 = 0x0220_0000\n",
+            "create_file(wide.view_of(), LIST_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, OPEN_FLAGS, 0)"] {
+            assert disk.replace("\r\n", "\n").contains(line)
+        }
+    }
+}

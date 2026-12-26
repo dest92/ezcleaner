@@ -1,0 +1,134 @@
+/// The read-only walk: finds and measures, and leaves everything where it is.
+namespace platform
+
+/// Running count of what has been found so far, for one category at a time.
+@derive(Copy, Eq)
+pub struct Progress {
+    pub category: core.Category
+    pub files: u64 = 0
+    pub bytes: u64 = 0
+}
+
+pub struct Found { pub category: core.Category, pub total: core.Total }
+
+/// `cancelled` means the totals are partial.
+pub struct Report { pub found: Vec<Found>, pub cancelled: bool }
+
+/// One category's walk. `tainted` disqualifies the first-level group being walked.
+@derive(Copy)
+priv struct Walk {
+    now_s: u64
+    seen: Progress
+    tainted: Option<core.Reason> = .None
+    stopped: bool = false
+}
+
+/// Scans the categories in order. `watch` runs before each directory with the progress so
+/// far; answering false stops the scan.
+pub fn scan(at: Roots, categories: [core.Category], watch: Progress -> bool) -> Report
+    needs { Disk, std.sys.Clock } {
+    let wall_ns = std.sys.Clock.wall().ns
+    let now_s: u64 = if wall_ns > 0 { wall_ns.to_u64() / 1_000_000_000 } else { 0 }
+    let report = Report { found: [], cancelled: false }
+    for c in categories {
+        let walk = Walk { now_s, seen: Progress { category: c } }
+        let total = core.Total.new()
+        let roots = c.roots()
+        for root in roots {
+            if walk.stopped { break }
+            match at.path(root) {
+                .Some(path) => scan_root(mut walk, path, mut total, watch),
+                .None => total.skip(.Personal),
+            }
+        }
+        report.found.push(Found { category: c, total: move total })
+        if walk.stopped {
+            report.cancelled = true
+            break
+        }
+    }
+    report
+}
+
+priv fn scan_root(mut walk: Walk, path: str, mut total: core.Total, watch: Progress -> bool)
+    needs { Disk } {
+    if !watch(walk.seen) {
+        walk.stopped = true
+        return
+    }
+    let dir = ""
+    let entries: Vec<Entry> = []
+    try {
+        dir = Disk.resolve(path)?
+        entries = Disk.list(dir)?
+    } catch {
+        Fault.Missing => return,
+        Fault.Refused { why } => return total.skip(why),
+    }
+    for e in entries {
+        if walk.stopped { return }
+        if !(visit(mut walk, e, mut total) is .Descend) { continue }
+        let child = "${dir}\\${e.name}"
+        if !walk.seen.category.grouped() {
+            walk_tree(mut walk, child, mut total, watch)
+            continue
+        }
+        walk.tainted = .None
+        let group = core.Total.new()
+        walk_tree(mut walk, child, mut group, watch)
+        // A group cut short may hide something recent, so it counts for nothing.
+        if walk.stopped { return }
+        if walk.tainted is .Some(why) { group.disqualify(why) }
+        total.add(group)
+    }
+}
+
+priv fn walk_tree(mut walk: Walk, start: str, mut total: core.Total, watch: Progress -> bool)
+    needs { Disk } {
+    let pending: Vec<str> = [start.clone()]
+    while (try pending.pop()).ok() is .Some(dir) {
+        if !watch(walk.seen) {
+            walk.stopped = true
+            return
+        }
+        let entries: Vec<Entry> = []
+        try { entries = Disk.list(dir)? } catch {
+            // It was listed a moment ago, so it changed under us.
+            Fault.Missing => refuse(mut walk, mut total, .Changed),
+            Fault.Refused { why } => refuse(mut walk, mut total, why),
+        }
+        for e in entries {
+            if visit(mut walk, e, mut total) is .Descend { pending.push("${dir}\\${e.name}") }
+        }
+    }
+}
+
+priv fn refuse(mut walk: Walk, mut total: core.Total, why: core.Reason) {
+    total.skip(why)
+    walk.tainted = .Some(why)
+}
+
+/// Accounts for one entry and returns what `core` decided.
+priv fn visit(mut walk: Walk, e: Entry, mut total: core.Total) -> core.Verdict {
+    let age = core.age(walk.now_s, e.created_s, e.modified_s)
+    let verdict = core.judge(walk.seen.category, e.name, e.shape, age)
+    match verdict {
+        .Count => {
+            total.count(e.bytes)
+            walk.seen.files = core.plus(walk.seen.files, 1)
+            walk.seen.bytes = core.plus(walk.seen.bytes, e.bytes)
+        }
+        .Link => total.links = core.plus(total.links, 1),
+        .Skip { why } => {
+            total.skip(why)
+            if why is .Recent || why is .Clock { walk.tainted = .Some(why) }
+        }
+        .Descend => if age is .Recent {
+            walk.tainted = .Some(.Recent)
+        } else if age is .Invalid {
+            walk.tainted = .Some(.Clock)
+        },
+        .Ignore => {}
+    }
+    verdict
+}

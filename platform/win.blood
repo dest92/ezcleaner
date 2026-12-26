@@ -1,0 +1,34 @@
+/// Every Win32 import. All of them only read: nothing here can change a file.
+namespace platform
+
+@repr(C) @derive(Copy)
+pub struct Cell { pub value: u64 = 0 }
+
+// Shareable: the scan runs on a worker, these calls are thread-safe and the error code is per thread.
+pub shareable extern service Kernel32 {
+    fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64,
+        disposition: u32, flags: u32, template: u64) -> i64 = "CreateFileW";
+    fn close(handle: i64) -> i32 = "CloseHandle";
+    fn info(handle: i64, class: u32, mut out: [u8]) -> i32 = "GetFileInformationByHandleEx";
+    fn final_path(handle: i64, @ptr mut out: [u16], units: u32, flags: u32) -> u32
+        = "GetFinalPathNameByHandleW";
+    fn volume(handle: i64, label: u64, label_units: u32, serial: u64, component: u64, flags: u64,
+        @ptr mut fs: [u16], units: u32) -> i32 = "GetVolumeInformationByHandleW";
+    fn drive_type(@ptr root: [u16]) -> u32 = "GetDriveTypeW";
+    fn last_error() -> u32 = "GetLastError";
+    fn current_process() -> i64 = "GetCurrentProcess";
+    fn copy_wide(@ptr mut out: [u16], from: u64, units: i32) -> u64 = "lstrcpynW";
+}
+
+pub extern service Shell32 {
+    fn known_folder(@ptr id: [u8], flags: u32, token: u64, mut out: Cell) -> i32 = "SHGetKnownFolderPath";
+    fn free(memory: u64) = "CoTaskMemFree";
+}
+
+pub extern service Userenv {
+    fn open_token(process: i64, access: u32, mut token: Cell) -> i32 = "OpenProcessToken";
+    fn profile_dir(token: u64, @ptr mut out: [u16], mut units: Cell) -> i32 = "GetUserProfileDirectoryW";
+}
+
+/// Real Windows: provide this bundle once in `main`.
+pub bundle Windows = { Kernel32, Shell32, Userenv, Disk.Win, Folders.Win }

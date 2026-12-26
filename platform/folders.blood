@@ -1,0 +1,63 @@
+/// Known folders and the token profile.
+namespace platform
+
+// KF_FLAG_DONT_VERIFY, plus KF_FLAG_DEFAULT_PATH | KF_FLAG_NOT_PARENT_RELATIVE.
+const KF_CURRENT: u32 = 0x4000
+const KF_DEFAULT: u32 = 0x4600
+const PATH_UNITS: u64 = 32_768
+
+/// FOLDERID bytes in memory order.
+priv fn folder_id(f: Folder) -> Vec<u8> {
+    match f {
+        .Local => [0x85, 0x27, 0xB3, 0xF1, 0xBA, 0x6F, 0xCF, 0x4F, 0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91],
+        .Roaming => [0xDB, 0x85, 0xB6, 0x3E, 0xF9, 0x65, 0xF6, 0x4C, 0xA0, 0x3A, 0xE3, 0xEF, 0x65, 0x72, 0x9F, 0x3D],
+        .Documents => [0xD0, 0x9A, 0xD3, 0xFD, 0x8F, 0x23, 0xAF, 0x46, 0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7],
+        .Desktop => [0x3A, 0xCC, 0xBF, 0xB4, 0x2C, 0xDB, 0x4C, 0x42, 0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41],
+        .Pictures => [0x30, 0x81, 0xE2, 0x33, 0x1E, 0x4E, 0x76, 0x46, 0x83, 0x5A, 0x98, 0x39, 0x5C, 0x3B, 0xC3, 0xBB],
+        .Music => [0x71, 0xD5, 0xD8, 0x4B, 0x19, 0x6D, 0xD3, 0x48, 0xBE, 0x97, 0x42, 0x22, 0x20, 0x08, 0x0E, 0x43],
+        .Videos => [0x1D, 0x9B, 0x98, 0x18, 0xB5, 0x99, 0x5B, 0x45, 0x84, 0x1C, 0xAB, 0x7C, 0x74, 0xE4, 0xDD, 0xFC],
+        .Downloads => [0x90, 0xE2, 0x4D, 0x37, 0x3F, 0x12, 0x65, 0x45, 0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B],
+        .OneDrive => [0x52, 0x6B, 0xBA, 0xA4, 0xE1, 0xE9, 0x5F, 0x43, 0xB3, 0xD9, 0x28, 0xDA, 0xA6, 0x48, 0xC0, 0xF6],
+    }
+}
+
+priv fn text(units: [u16]) -> str fails { NoFolder } {
+    let end = loop (i: u64 = 0) {
+        if i >= units.len() || units[i] == 0 { break i }
+        continue(i + 1)
+    }
+    let s = try { std.utf16.utf16_to_utf8_strict(units[0..end])? } catch {
+        std.Malformed { .. } => { fail NoFolder { missing: false } }
+    }
+    s
+}
+
+pub layer Folders.Win: Folders needs { Shell32, Kernel32, Userenv } {
+    fn known(f: Folder, fallback: bool) -> str fails { NoFolder } {
+        let id = folder_id(f)
+        let out = Cell {}
+        let hr = Shell32.known_folder(id.view_of(), if fallback { KF_DEFAULT } else { KF_CURRENT }, 0, mut out)
+        // The memory must be freed even when the call fails.
+        defer Shell32.free(out.value)
+        // 0x80070002 and 0x80070003: the folder does not exist for this user.
+        if hr != 0 { fail NoFolder { missing: hr == -2147024894 || hr == -2147024893 } }
+        let buf: Vec<u16> = Vec.filled<u16>(PATH_UNITS, 0)
+        let _ = Kernel32.copy_wide(mut buf, out.value, 32_768)
+        text(buf.view_of())?
+    }
+
+    fn profile() -> str fails { NoFolder } {
+        let token = Cell {}
+        // TOKEN_QUERY
+        if Userenv.open_token(Kernel32.current_process(), 8, mut token) == 0 {
+            fail NoFolder { missing: false }
+        }
+        defer close_token(token.value)
+        let buf: Vec<u16> = Vec.filled<u16>(PATH_UNITS, 0)
+        let units = Cell { value: PATH_UNITS }
+        if Userenv.profile_dir(token.value, mut buf, mut units) == 0 { fail NoFolder { missing: false } }
+        text(buf.view_of())?
+    }
+}
+
+priv fn close_token(token: u64) needs { Kernel32 } { let _ = Kernel32.close(token.to_i64()) }

@@ -1,0 +1,138 @@
+namespace platform
+
+priv fn put(mut tree: Map<str, Vec<Node>>, path: str, move nodes: Vec<Node>) {
+    tree.insert(path.clone(), move nodes)
+}
+
+/// Scans the scripted tree and returns the totals of one category.
+priv fn measure(tree: Map<str, Vec<Node>>, faults: Map<str, core.Reason>, c: core.Category) -> core.Total
+    fails { NoFolder } {
+    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "C:\\Users\\u\\Documents", ""), std.sys.Clock.At(NOW_S) } {
+        let at = roots()?
+        let report = scan(at, [c], { _p => true })
+        assert !report.cancelled && report.found.len() == 1
+        report.found[0].total.clone()
+    }
+}
+
+test "temp counts old files and skips recent, future and odd ones" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [
+        file("old", OLD_S, 7), file("week", NOW_S - 604_800, 1), file("new", NOW_S - 604_799),
+        file("future", NOW_S + 1), file("zero", 0), file("bad.", OLD_S), odd("cloud", .Odd),
+        odd("junction", .Link), odd("symlink", .Link),
+    ])
+    let t = measure(tree, [], .Temp)?
+    assert t.files == 2 && t.bytes == 8 && t.links == 2
+    assert t.skipped(.Recent) == 1 && t.skipped(.Clock) == 2 && t.skipped(.Unsafe) == 2
+}
+
+test "a link or placeholder is never descended" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [odd("j", .Link), odd("c", .Odd)])
+    put(mut tree, "${L}\\Temp\\j", [file("victim")])
+    put(mut tree, "${L}\\Temp\\c", [file("victim")])
+    let t = measure(tree, [], .Temp)?
+    assert t.files == 0 && t.links == 1 && t.skipped(.Unsafe) == 1
+}
+
+test "one recent descendant disqualifies its whole first-level Temp folder only" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [dir("app"), dir("other"), file("loose")])
+    put(mut tree, "${L}\\Temp\\app", [file("code.dll"), dir("deep")])
+    put(mut tree, "${L}\\Temp\\app\\deep", [file("data", NOW_S - 5)])
+    put(mut tree, "${L}\\Temp\\other", [file("a", OLD_S, 3)])
+    let t = measure(tree, [], .Temp)?
+    assert t.files == 2 && t.bytes == 13
+    assert t.skipped(.Recent) == 2
+}
+
+test "a recent, denied, busy or vanished subfolder also disqualifies the group" {
+    for why in [core.Reason.Denied, .Busy] {
+        let tree: Map<str, Vec<Node>> = []
+        put(mut tree, "${L}\\Temp", [dir("g")])
+        put(mut tree, "${L}\\Temp\\g", [file("a"), dir("locked")])
+        let faults: Map<str, core.Reason> = []
+        faults.insert("${L}\\Temp\\g\\locked", why)
+        let t = measure(tree, faults, .Temp)?
+        assert t.files == 0 && t.bytes == 0 && t.skipped(why) == 2
+    }
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [dir("g")])
+    put(mut tree, "${L}\\Temp\\g", [file("a"), dir("gone")])
+    let t = measure(tree, [], .Temp)?
+    assert t.files == 0 && t.skipped(.Changed) == 2
+
+    put(mut tree, "${L}\\Temp\\g", [file("a"), dir("fresh", NOW_S)])
+    put(mut tree, "${L}\\Temp\\g\\fresh", [])
+    let u = measure(tree, [], .Temp)?
+    assert u.files == 0 && u.skipped(.Recent) == 1
+}
+
+test "caches take recent files but not future ones, and are not grouped" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\D3DSCache", [dir("s")])
+    put(mut tree, "${L}\\D3DSCache\\s", [file("a", NOW_S), file("b", NOW_S + 60)])
+    let t = measure(tree, [], .Shader)?
+    assert t.files == 1 && t.skipped(.Clock) == 1
+}
+
+test "thumbnails are direct children that match the grammar" {
+    let tree: Map<str, Vec<Node>> = []
+    let explorer: str = "${L}\\Microsoft\\Windows\\Explorer"
+    put(mut tree, explorer, [file("thumbcache_96.db"), file("ExplorerStartupLog.etl"), dir("sub")])
+    put(mut tree, "${explorer}\\sub", [file("thumbcache_32.db")])
+    let t = measure(tree, [], .Thumbnails)?
+    assert t.files == 1 && t.bytes == 10
+}
+
+test "a missing root is empty and a denied root is reported" {
+    let missing = measure([], [], .Nuget)?
+    assert missing.files == 0 && missing.skipped(.Denied) == 0
+    let faults: Map<str, core.Reason> = []
+    faults.insert("${L}\\NuGet\\v3-cache", .Denied)
+    let denied = measure([], faults, .Nuget)?
+    assert denied.skipped(.Denied) == 1
+}
+
+test "both browser roots are summed" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data", [file("a")])
+    put(mut tree, "${L}\\Microsoft\\Edge\\User Data\\Default\\Cache\\Cache_Data", [file("b")])
+    let t = measure(tree, [], .Browser)?
+    assert t.files == 2 && t.bytes == 20
+}
+
+test "cancelling stops before the next directory and drops the partial group" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [file("loose"), dir("g")])
+    put(mut tree, "${L}\\Temp\\g", [file("a"), dir("h")])
+    put(mut tree, "${L}\\Temp\\g\\h", [file("b")])
+    let faults: Map<str, core.Reason> = []
+    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S) } {
+        let at = roots()?
+        let none = scan(at, [.Temp, .Shader], { _p => false })
+        assert none.cancelled && none.found.len() == 1 && none.found[0].total.files == 0
+        let part = scan(at, [.Temp, .Shader], { p => p.files < 2 })
+        assert part.cancelled && part.found.len() == 1
+        assert part.found[0].total.files == 1
+        let all = scan(at, [.Temp], { _p => true })
+        assert !all.cancelled && all.found[0].total.files == 3
+    }
+}
+
+test "progress counts files per category" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [dir("g")])
+    put(mut tree, "${L}\\Temp\\g", [file("a"), dir("h")])
+    put(mut tree, "${L}\\Temp\\g\\h", [])
+    let faults: Map<str, core.Reason> = []
+    let seen: u64 = 0
+    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S) } {
+        let _ = scan(roots()?, [.Temp], { p =>
+            seen = p.bytes
+            p.category is .Temp
+        })
+    }
+    assert seen == 10
+}

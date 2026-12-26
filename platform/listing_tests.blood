@@ -1,0 +1,41 @@
+namespace platform
+
+priv fn record(name: str, attrs: u8, next: u8, name_bytes: u8) -> Vec<u8> {
+    let data: Vec<u8> = Vec.filled<u8>(88, 0)
+    data[0] = next
+    data[56] = attrs
+    data[60] = name_bytes
+    for i in 0..name.len() {
+        data.push(name.byte(i))
+        data.push(0)
+    }
+    data
+}
+
+test "one record parses" {
+    let out: Vec<Entry> = []
+    assert parse_entries(record("ab", 0x10, 0, 4).view_of(), mut out)
+    assert out.len() == 1 && out[0].name == "ab" && out[0].shape is .Dir
+}
+
+test "malformed records are refused without trapping" {
+    let out: Vec<Entry> = []
+    assert !parse_entries(record("ab", 0, 0, 200).view_of(), mut out)
+    assert !parse_entries(record("ab", 0, 0, 3).view_of(), mut out)
+    assert !parse_entries(record("ab", 0, 8, 4).view_of(), mut out)
+    assert !parse_entries(record("ab", 0, 200, 4).view_of(), mut out)
+    assert !parse_entries(Vec.filled<u8>(10, 0).view_of(), mut out)
+}
+
+test "attributes and tags decide the shape" {
+    assert shape_of(0x20, 0) is .File && shape_of(0x10, 0) is .Dir
+    assert shape_of(0x410, 0xA000_0003) is .Link && shape_of(0x400, 0xA000_000C) is .Link
+    assert shape_of(0x400, 0x9000_001A) is .Odd
+    for flag in [0x40u32, 0x1000, 0x4_0000, 0x40_0000] { assert shape_of(flag, 0) is .Odd }
+}
+
+test "file times convert and missing ones stay missing" {
+    assert unix_s(0) == 0 && unix_s(116_444_736_000_000_000) == 0
+    assert unix_s(116_444_736_010_000_000) == 1
+    assert unix_s(std.u64.MAX) == 0
+}

@@ -1,0 +1,77 @@
+/// Where the allowlisted roots are. Only Windows' known folders say so, never the environment.
+namespace platform
+
+@derive(Copy, Eq, Show)
+pub enum Folder { Local, Roaming, Documents, Desktop, Pictures, Music, Videos, Downloads, OneDrive }
+
+@derive(Copy)
+pub struct NoFolder { pub missing: bool }
+
+pub service Folders {
+    /// The current location, or with `fallback` the independent default of the same folder.
+    fn known(f: Folder, fallback: bool) -> str fails { NoFolder };
+    /// The profile directory of the process token.
+    fn profile() -> str fails { NoFolder };
+}
+
+/// Verified base folders and the trees no root may touch. Only `roots` builds one.
+pub struct Roots {
+    priv local: str
+    priv roaming: str
+    priv personal: Vec<str>
+}
+
+/// `X:\a\b` made of ordinary components. Anything else, UNC included, is not opened.
+priv fn drive_path(p: str) -> bool {
+    if p.len() < 4 || p.byte(1) != ':' || p.byte(2) != '\\' { return false }
+    let tail: str = p[3..].clone()
+    for part in tail.split("\\") { if !core.name_ok(part) { return false } }
+    true
+}
+
+priv fn base(f: Folder, tail: str) -> str needs { Folders } fails { NoFolder } {
+    let now = Folders.known(f, false)?
+    let usual = Folders.known(f, true)?
+    let expected = "${Folders.profile()?}\\AppData\\${tail}"
+    let want = std.text.lower(now)
+    let same = want == std.text.lower(usual) && want == std.text.lower(expected)
+    if !same || !drive_path(now) { fail NoFolder { missing: false } }
+    now
+}
+
+/// Fails when AppData is redirected, or a personal folder cannot be located. Only OneDrive
+/// may be absent.
+pub fn roots() -> Roots needs { Folders } fails { NoFolder } {
+    let kinds: [Folder; 7] = [.Documents, .Desktop, .Pictures, .Music, .Videos, .Downloads, .OneDrive]
+    let personal: Vec<str> = []
+    for f in kinds {
+        try { personal.push(Folders.known(f, false)?) } catch {
+            NoFolder { missing } => if !(missing && f is .OneDrive) { fail NoFolder { missing } }
+        }
+    }
+    Roots { local: base(.Local, "Local")?, roaming: base(.Roaming, "Roaming")?, personal }
+}
+
+/// True when either path is the other or lies inside it, by whole components.
+pub fn overlaps(a: str, b: str) -> bool {
+    let x = as_tree(a)
+    let y = as_tree(b)
+    x.starts_with(y) || y.starts_with(x)
+}
+
+priv fn as_tree(p: str) -> str {
+    let out = std.text.lower(p)
+    if !out.ends_with("\\") { out.push("\\") }
+    out
+}
+
+/// The full path of one allowlisted root, or `.None` when it touches a personal tree.
+pub fn Roots.path(r: Roots, root: core.Root) -> Option<str> {
+    let p = if root.base is .Local { r.local.clone() } else { r.roaming.clone() }
+    for part in root.parts {
+        p.push("\\")
+        p.push(part)
+    }
+    for q in r.personal { if overlaps(p, q) { return .None } }
+    .Some(p)
+}

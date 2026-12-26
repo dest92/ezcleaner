@@ -1,0 +1,98 @@
+/// Observing directories. A directory is read through one handle that was checked to be an
+/// ordinary directory at exactly the requested path, so a link anywhere in it is refused.
+namespace platform
+
+/// `Missing` means there is nothing there. `Refused` means something is, and it stays.
+@derive(Copy)
+pub enum Fault { Missing, Refused { why: core.Reason } }
+
+pub service Disk {
+    /// Canonical on-disk spelling of an allowlisted root on a local NTFS volume.
+    fn resolve(root: str) -> str fails { Fault };
+    /// Entries of `dir`, which is spelled as `resolve` or a previous listing gave it.
+    fn list(dir: str) -> Vec<Entry> fails { Fault };
+}
+
+const DRIVE_FIXED: u32 = 3
+// FILE_LIST_DIRECTORY, shared with every kind of access, OPEN_EXISTING,
+// FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+const LIST_ACCESS: u32 = 1
+const SHARE_ALL: u32 = 7
+const OPEN_EXISTING: u32 = 3
+const OPEN_FLAGS: u32 = 0x0220_0000
+
+pub layer Disk.Win: Disk needs { Kernel32 } {
+    fn resolve(root: str) -> str fails { Fault } {
+        let h = open_dir(root)?
+        defer close_dir(h)
+        let real = real_path(h)?
+        if std.text.lower(real) != std.text.lower(root) { fail Fault.Refused(.Unsafe) }
+        if !local_ntfs(h, real) { fail Fault.Refused(.Unsafe) }
+        real
+    }
+
+    fn list(dir: str) -> Vec<Entry> fails { Fault } {
+        let h = open_dir(dir)?
+        defer close_dir(h)
+        if real_path(h)? != dir { fail Fault.Refused(.Changed) }
+        read_entries(h)?
+    }
+}
+
+priv fn close_dir(h: i64) needs { Kernel32 } { let _ = Kernel32.close(h) }
+
+priv fn fault(code: u32) -> Fault {
+    if code == 2 || code == 3 { return .Missing }
+    .Refused(if code == 5 { .Denied } else if code == 32 { .Busy } else { .Io })
+}
+
+/// Opens `dir` itself, never what it points to, and requires an ordinary directory.
+priv fn open_dir(dir: str) -> i64 needs { Kernel32 } fails { Fault } {
+    let wide = std.sys.utf8_to_utf16_nul("\\\\?\\${dir}")
+    let h = Kernel32.create_file(wide.view_of(), LIST_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, OPEN_FLAGS, 0)
+    if h == -1 { fail fault(Kernel32.last_error()) }
+    errdefer close_dir(h)
+    let tag: Vec<u8> = Vec.filled<u8>(8, 0)
+    // FileAttributeTagInfo
+    if Kernel32.info(h, 9, mut tag) == 0 { fail fault(Kernel32.last_error()) }
+    let attrs = tag[0].to_u32() | (tag[1].to_u32() << 8) | (tag[2].to_u32() << 16)
+    if !(shape_of(attrs, 0) is .Dir) { fail Fault.Refused(.Unsafe) }
+    h
+}
+
+/// Where the handle really is, without the `\\?\` prefix.
+priv fn real_path(h: i64) -> str needs { Kernel32 } fails { Fault } {
+    let buf: Vec<u16> = Vec.filled<u16>(32_768, 0)
+    let n = Kernel32.final_path(h, mut buf, 32_768, 0).to_u64()
+    if n < 4 || n >= buf.len() { fail Fault.Refused(.Io) }
+    let text = try { std.utf16.utf16_to_utf8_strict(buf.view_of()[4..n])? } catch {
+        std.Malformed { .. } => { fail Fault.Refused(.Unsafe) }
+    }
+    text
+}
+
+priv fn local_ntfs(h: i64, real: str) -> bool needs { Kernel32 } {
+    if real.len() < 3 || real.byte(1) != ':' { return false }
+    let drive = std.sys.utf8_to_utf16_nul("${real[0..2]}\\")
+    if Kernel32.drive_type(drive.view_of()) != DRIVE_FIXED { return false }
+    let fs: Vec<u16> = Vec.filled<u16>(16, 0)
+    if Kernel32.volume(h, 0, 0, 0, 0, 0, mut fs, 16) == 0 { return false }
+    fs[0] == 'N' && fs[1] == 'T' && fs[2] == 'F' && fs[3] == 'S' && fs[4] == 0
+}
+
+priv fn read_entries(h: i64) -> Vec<Entry> needs { Kernel32 } fails { Fault } {
+    let buf: Vec<u8> = Vec.filled<u8>(65_536, 0)
+    let out: Vec<Entry> = []
+    // FileIdExtdDirectoryRestartInfo, then FileIdExtdDirectoryInfo.
+    loop (class: u32 = 20) {
+        if Kernel32.info(h, class, mut buf) == 0 {
+            let code = Kernel32.last_error()
+            // ERROR_NO_MORE_FILES
+            if code == 18 { break }
+            fail fault(code)
+        }
+        if !parse_entries(buf.view_of(), mut out) { fail Fault.Refused(.Io) }
+        continue(19)
+    }
+    out
+}
