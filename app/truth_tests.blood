@@ -15,6 +15,7 @@ test "with unknown rows the result never says that nothing was removed" {
     provide { Still } {
         let all = words(ended(.Unknown))
         assert !all.contains("no se borró nada") && !all.contains("0 bytes") && !all.contains("borrados.")
+        assert !all.contains("como estaba")
         assert all.contains("SIN CONFIRMAR") && all.contains("34 sin resultado")
         for each in [platform.Outcome.Unattempted, .Skipped { reason: .Busy }] {
             assert shows(ended(each), ["0 bytes", "no se borró nada."])
@@ -27,7 +28,7 @@ test "a file that was only requested is never called removed, nor its size freed
         let d = ended(.Requested)
         let all = words(d)
         assert !all.contains("borrados.") && !all.contains("no se borró nada") && !all.contains("0 bytes")
-        assert all.contains("SIN CONFIRMAR") && all.contains("34 pedidos a windows")
+        assert all.contains("SIN CONFIRMAR") && all.contains("se pidió borrar 34 archivos")
         assert d.app.report.item(.Row(0)).right == "pedido" && d.app.report.item(.Row(0)).below.contains("sin confirmar")
         assert !d.app.report.summary.contains("borrado")
     }
@@ -44,7 +45,7 @@ test "only a file that the engine saw go counts as removed, with its size" {
         assert app.tally_text(t) == "2 borrados, 50 MB. 1 pedido sin confirmar, 700 MB. 1 desconocido. 1 omitido. 1 sin intentar."
         let d = ended(.Unattempted)
         d.app.report.tally = t
-        assert shows(d, ["50 MB", "borrados.", "1 pedido a windows, sin confirmar que se borró: 700 MB.", "1 sin resultado"])
+        assert shows(d, ["50 MB", "borrados.", "se pidió borrar 1 archivo, 700 MB: falta confirmarlo.", "1 sin resultado"])
         assert !words(d).contains("SIN CONFIRMAR")
         assert app.item_of(.Removed, "45 MB", false).right == "borrado" && app.item_of(.Requested, "45 MB", false).right == "pedido"
     }

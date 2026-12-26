@@ -96,8 +96,7 @@ pub fn tally_text(t: app.Tally) -> str {
 
 /// Rows that Windows was asked to remove, told apart from the removed ones.
 pub fn requested_text(s: app.Sum) -> str {
-    let end = if s.files == 1 { "que se borró" } else { "que se borraron" }
-    "${app.many(s.files, "pedido")} a windows, sin confirmar ${end}: ${app.bytes_text(s.bytes)}."
+    "se pidió borrar ${app.files_text(s.files)}, ${app.bytes_text(s.bytes)}: falta confirmarlo."
 }
 
 pub fn unknown_text(count: u64) -> str {

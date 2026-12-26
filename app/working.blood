@@ -66,7 +66,7 @@ pub fn done(mut v: ui.View<app.Msg>, a: app.App) {
             if t.requested.files > 0 { app.paragraph(mut v, "asked", app.requested_text(t.requested), app.color(INK), room) }
             if t.unknown > 0 { app.paragraph(mut v, "doubt", app.unknown_text(t.unknown), app.color(INK), room) }
             if t.unattempted > 0 { app.paragraph(mut v, "untried", "${t.unattempted} sin intentar.", app.color(INK), room) }
-            app.paragraph(mut v, "kept", if t.skipped == 1 { "1 archivo quedó como estaba." } else { "${t.skipped} archivos quedaron como estaban." }, app.color(INK), room)
+            if t.skipped > 0 { app.paragraph(mut v, "kept", if t.skipped == 1 { "1 archivo quedó como estaba." } else { "${t.skipped} archivos quedaron como estaban." }, app.color(INK), room) }
             app.paragraph(mut v, "why", t.why, app.color(SOFT), room)
         }
     }
