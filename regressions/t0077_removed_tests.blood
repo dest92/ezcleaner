@@ -1,0 +1,29 @@
+/// t0077 (contract Run, step 6): removed is only said of what was seen to be gone.
+namespace regressions.t0077
+
+@target(os: "windows")
+test "t0077 what another program still has open is requested, not removed" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        let dir = "${y.path}\\AppData\\Local\\D3DSCache"
+        for f in ["asked", "near", "read"] { regressions.run.put("${dir}\\${f}")? }
+        std.sys.Fs.make_dir_all("${dir}\\folder")?
+        // FILE_READ_ATTRIBUTES alone never conflicts, so the deletion is accepted and waits.
+        let held: Vec<i64> = [regressions.run.hold("${dir}\\asked", 7, 0x80)?, regressions.run.hold("${dir}\\folder", 7, 0x80)?,
+            regressions.run.hold("${dir}\\read", 7)?]
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Shader]) }
+        regressions.run.let_go(held)
+        assert r.stopped is .None && r.outcomes.len() == 4
+        assert r.of("\\asked")? == .Requested && r.of("\\folder")? == .Requested
+        assert r.of("\\near")? == .Removed && r.of("\\read")? == .Skipped(.Busy)
+        // They go once the other program lets go.
+        for f in ["asked", "folder", "near"] { assert !regressions.run.there("${dir}\\${f}") }
+        assert regressions.run.there("${dir}\\read")
+    }
+}

@@ -8,7 +8,7 @@ test "t0057 a repeated category gives each object one row and one attempt" {
         platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
         let p = platform.Cleaner.scan([.Temp, .Shader, .Temp, .Shader], { _p => true })?
         assert [r.category for r in p.rows] == [core.Category.Temp, core.Category.Temp, core.Category.Shader, core.Category.Shader]
-        let done = platform.Cleaner.clean(p.ticket.get()?, { => true })?
+        let done = platform.Cleaner.clean(p.ticket.get()?, { _n => true })?
         assert done.outcomes.len() == 4
     }
     let ran = regressions.cleaner.ran(w)

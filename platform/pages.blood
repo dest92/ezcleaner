@@ -1,0 +1,54 @@
+/// Two pages written in turn, so that the one before the last always survives a cut write.
+/// Each has a number, one more than the page it follows, and lives where that number says.
+namespace platform
+
+/// The page that holds the truth, and whether the other one is damaged or was cut.
+@derive(Copy, Eq)
+priv struct Pair { at: Option<u64>, hurt: bool }
+
+/// From the numbers of the two pages, `.None` for one that cannot be read. Only neighbors can
+/// both be ours. Numbers go round, so there is no last one.
+priv fn pair(first: Option<u64>, second: Option<u64>) -> Pair {
+    match (placed(first, 0), placed(second, 1)) {
+        (.Some(a), .Some(b)) => {
+            if follow(a) == b { Pair { at: .Some(1), hurt: false } }
+            else if follow(b) == a { Pair { at: .Some(0), hurt: false } }
+            else { Pair { at: .None, hurt: true } }
+        }
+        (.Some(_), .None) => Pair { at: .Some(0), hurt: true },
+        (.None, .Some(_)) => Pair { at: .Some(1), hurt: true },
+        (.None, .None) => Pair { at: .None, hurt: true },
+    }
+}
+
+priv fn placed(seq: Option<u64>, at: u64) -> Option<u64> {
+    match seq { .Some(n) if n % 2 == at => .Some(n), _ => .None }
+}
+
+/// The highest number is odd, so the next one keeps its place.
+priv fn follow(seq: u64) -> u64 { if seq == std.u64.MAX { 0 } else { seq + 1 } }
+
+/// Fills the page up to `size` and ends it with a checksum over everything before. The filling
+/// depends on the content. With zeros, a cut write could repair the damaged page it replaces.
+priv fn seal_page(mut out: Vec<u8>, size: u64) {
+    let fill = std.hash.xxh64(out.view_of(), 0)
+    while out.len() < size - 8 { push_word(mut out, fill) }
+    let sum = std.hash.xxh64(out.view_of(), 0)
+    push_word(mut out, sum)
+}
+
+/// Little endian.
+priv fn push_word(mut out: Vec<u8>, v: u64) { for i in 0..8u64 { out.push((v >> (8 * i) & 0xFF).to_u8()) } }
+
+/// Little-endian word at byte `at`.
+priv fn word(raw: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8u64 { v |= raw[at + i].to_u64() << (8 * i) }
+    v
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}

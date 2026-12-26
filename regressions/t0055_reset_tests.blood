@@ -1,26 +1,26 @@
 /// t0055 (contract Journal): once a reset was asked for, no cut of it brings an old clean result back.
 namespace regressions.t0055
 
-/// Finished runs up to slot 63, then one that lost its start in slot 64, so the journal is damaged.
-/// The slot opens a sector. With `lap` the ring went round once before.
-priv fn spoiled(lap: bool = false) -> regressions.journal.Disk {
+/// A finished run with both pages damaged. With `odd` the second page is sound, but no neighbor
+/// of the first, as if the file had been put together from two.
+priv fn spoiled(odd: bool = false) -> regressions.journal.Disk {
     let d = regressions.journal.disk(regressions.journal.Disk {})
     defer regressions.journal.release(move d)
-    provide { platform.Store.Memory(d.share()) } {
-        // 31 and 33 records, or 8,193 and 63.
-        for r in if lap { [(64u64, 64u64), (1, 31)] } else { [(1u64, 15u64), (1, 16)] } {
-            let _ = regressions.journal.run(r.0, r.1)
-        }
-        let _ = regressions.journal.run(2, 64)
-    }
+    provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(2, 64) }
     let out = regressions.journal.after_cut(d, 0)
-    regressions.journal.apply(mut out.safe, 64 * 128, [9])
+    if odd {
+        let far = regressions.t0061.page(77, 1, [1, 1])
+        regressions.journal.apply(mut out.safe, 4_096, far.view_of())
+    } else { for at in [600u64, 7_000] { regressions.journal.apply(mut out.safe, at, [9]) } }
     out
 }
 
 /// A finished run, then the file ends inside the next one.
 priv fn short(bytes: u64) -> regressions.journal.Disk {
-    let whole = spoiled()
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(2, 64) }
+    let whole = regressions.journal.after_cut(d, 0)
     regressions.journal.Disk { safe: [b for b in whole.safe.view_of()[0..bytes]] }
 }
 
@@ -45,23 +45,23 @@ priv fn honest(move safe: Vec<u8>) -> bool {
 }
 
 test "t0055 a reset cut anywhere is a gap or still damaged" {
-    for size in [platform.JOURNAL_BYTES, 0, 64 * 128, 80 * 128, 5_000] {
+    for size in [platform.JOURNAL_BYTES, 0, 20, 600, 4_096, 5_000, 8_191] {
         for step in 0..4u64 {
-            // 0 stands for the ring that went round.
+            // 0 stands for two pages that do not belong together.
             let start = if size == platform.JOURNAL_BYTES { spoiled() } else if size == 0 { spoiled(true) } else { short(size) }
             start.fail_at = .Some(step)
             let d = regressions.journal.disk(move start)
             defer regressions.journal.release(move d)
             provide { platform.Store.Memory(d.share()) } { let _ = resets() }
-            for from in [0u64, 512, 3_584, 4_096, 8_192, 10_240, 1_048_064, 1_048_576] { assert honest(late(d, from)) }
+            for from in [0u64, 512, 3_584, 4_096, 6_000, 7_680, 8_192] { assert honest(late(d, from)) }
             let r = step * 0x9E37_79B1 + size
-            for _ in 0..5u64 { assert honest(regressions.t0054.cut(d, mut r)) }
+            for _ in 0..40u64 { assert honest(regressions.t0054.cut(d, mut r)) }
         }
     }
 }
 
 test "t0055 a short or foreign file ends as a whole journal with a gap" {
-    for start in [short(64 * 128), short(5_000), regressions.journal.Disk { safe: [1, 2, 3] },
+    for start in [spoiled(), spoiled(true), short(4_096), short(5_000), regressions.journal.Disk { safe: [1, 2, 3] },
         regressions.journal.Disk { safe: Vec.filled<u8>(platform.JOURNAL_BYTES, 7) }] {
         let d = regressions.journal.disk(regressions.journal.Disk { safe: start.safe.clone() })
         defer regressions.journal.release(move d)
@@ -70,6 +70,9 @@ test "t0055 a short or foreign file ends as a whole journal with a gap" {
             assert resets()
             assert platform.Store.load()?.len() == platform.JOURNAL_BYTES
             assert platform.journal()?.gap
+            // All of it is on disk already.
+            let cut = regressions.journal.after_cut(d, 0)
+            assert cut.safe.len() == platform.JOURNAL_BYTES && honest(cut.safe.clone())
             // Nothing of the old content is left to be reported after the next run.
             assert regressions.journal.run(1, 3).len() == 3
             let end = platform.journal()?

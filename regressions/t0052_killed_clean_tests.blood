@@ -2,20 +2,16 @@
 /// it leaves and the files that are left tell the same story, and nothing is done again.
 namespace regressions.t0052
 
-/// Step and file ID of every whole record, in the documented format: 128 bytes, "EZJ" and
-/// version 1, the step at 8 (2 intent, 3 requested) and the low half of the ID at 56.
-priv fn records(raw: Vec<u8>) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
-    for i in 0..raw.len() / 128 {
-        if word(raw, 128 * i) == 0x014A_5A45 { out.push((word(raw, 128 * i + 8), word(raw, 128 * i + 56))) }
-    }
-    out
-}
+/// The newest page of the documented format: its state, its first row, and the ID and result of
+/// each row. Two pages of 4,096 bytes, number at 8, state at 24 (1 settled, 2 intent), count at 32,
+/// a result for each row from 40, then 32 bytes a row from 104 with the low half of the ID last.
+priv struct Newest { state: u64, first: u64, ids: Vec<u64>, results: Vec<u8> }
 
-priv fn word(raw: Vec<u8>, at: u64) -> u64 {
-    let v: u64 = 0
-    for i in 0..8u64 { v |= raw[at + i].to_u64() << (8 * i) }
-    v
+priv fn newest(raw: Vec<u8>) -> Newest {
+    let at = if regressions.t0053.word(raw, 8) > regressions.t0053.word(raw, 4_104) { 0 } else { 4_096 }
+    let n = regressions.t0053.word(raw, at + 32)
+    Newest { state: regressions.t0053.word(raw, at + 24), first: if n == 0 { 0 } else { regressions.t0053.word(raw, at + 104) }
+        ids: [regressions.t0053.word(raw, at + 128 + 32 * i) for i in 0..n], results: [raw[at + 40 + i] for i in 0..n] }
 }
 
 /// What one killed process left.
@@ -36,27 +32,24 @@ priv fn killed(exe: str, folder: str, step: u64) -> Left
     assert ended == (end.status == std.sys.Exit.Code { code: 0 })
     regressions.run.sing_outside(home)
     let local = "${home}\\AppData\\Local"
-    let written = records(std.sys.Fs.read("${local}\\ezcleaner\\journal")?)
+    let last = newest(std.sys.Fs.read("${local}\\ezcleaner\\journal")?)
     let left = Left { gone: 0, unknown: 0, ended }
     let present: Vec<bool> = []
     for line in std.sys.Fs.read_text("${folder}\\manifest")?.trim().split("\n") {
         let cut = line.find("|")?
         let id = std.num.parse_u64(line[cut + 1..].clone())?
         let there = regressions.run.there("${local}\\${line[0..cut]}")
-        let intents: u64 = 0
-        let results: u64 = 0
-        for r in written {
-            let (what, whose) = r
-            if whose == id && what == 2 { intents += 1 }
-            // Anything else in the journal would be a skip.
-            if whose == id && what != 2 { assert what == 3; results += 1 }
+        let row = present.len()
+        if row >= last.first && row < last.first + last.ids.len() {
+            // This row, and it went only after its intent. A result is only written for what went.
+            assert last.ids[row - last.first] == id
+            let result = last.results[row - last.first]
+            if last.state == 2 { left.unknown += 1; assert result == 0 } else { assert result == 1 && !there }
+        } else {
+            // Rows before the last batch are done. Nobody has touched those after it.
+            assert there == (last.ids.is_empty() || row >= last.first)
         }
-        // Never a deletion without its intent, a result without its deletion, or a second try.
-        assert intents <= 1 && results <= intents
-        assert there || intents == 1
-        assert !there || results == 0
         if !there { left.gone += 1 }
-        if intents > results { left.unknown += 1 }
         present.push(there)
     }
     // The next start reports exactly the rows without a result, and touches none of them.

@@ -1,23 +1,24 @@
-/// t0059 (contract Journal): a torn last record is a gap also when it overwrote the oldest record of its own run.
+/// t0059 (contract Journal): results cut in the middle are a gap, however long the run was.
 namespace regressions.t0059
 
 /// `batches` full batches, the flush of the last results fails, and `kept` bytes of them arrive.
 priv fn cut(batches: u64, kept: u64) -> Option<regressions.journal.Told> {
     // Two operations reserve the space, two write the start, and each batch takes four.
-    let wraps: u64 = if batches >= 64 { 1 } else { 0 }
-    let fail_at = 4 * batches + 3 + wraps
-    let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(fail_at) })
+    let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(4 * batches + 3) })
     defer regressions.journal.release(move d)
     provide { platform.Store.Memory(d.share()) } { assert regressions.journal.run(batches, 64).len() == batches * 64 }
     regressions.journal.told(regressions.journal.after_cut(d, kept))
 }
 
-test "t0059 a cut at the end of a full ring is a gap" {
-    // The run fills the ring exactly: its last record goes over its start.
-    let full = cut(64, 63 * 128 + 60).get()?
-    assert full.gap && full.unknown == 1
-    let next = cut(65, 60).get()?
-    assert next.gap && next.unknown == 64
-    let middle = cut(65, 10 * 128 + 60).get()?
-    assert middle.gap && middle.unknown == 54
+test "t0059 a cut at the end of a long run is a gap with its whole batch unknown" {
+    for batches in [1u64, 2, 64, 65] {
+        for kept in [60u64, 2_112, 2_140, 4_095] {
+            let end = cut(batches, kept).get()?
+            assert end.gap && end.unknown == 64
+        }
+        let never = cut(batches, 0).get()?
+        assert !never.gap && never.unknown == 64
+        let done = cut(batches, 4_096).get()?
+        assert !done.gap && done.unknown == 0
+    }
 }

@@ -89,12 +89,12 @@ priv const OLD_S: u64 = 1_900_000_000
 pub layer platform.Engine.Spy(move w: std.sync.Shared<std.sync.Mutex<World>>): platform.Engine {
     defer release(move w)
 
-    fn run(c: platform.Confirmed, go: () -> bool) -> platform.Done fails { platform.Stop } {
+    fn run(c: platform.Confirmed, go: u64 -> bool) -> platform.Done fails { platform.Stop } {
         let outcomes: Vec<platform.Outcome> = []
         for p in c.plans {
-            for i in p.items {
-                if !go() { outcomes.push(.Unattempted); continue }
-                std.sync.Shared.with_mutex(w, { mut s => s.ran.push(i.row.path.clone()) })
+            for i in 0..p.items.len() {
+                if !go(outcomes.len()) { outcomes.push(.Unattempted); continue }
+                std.sync.Shared.with_mutex(w, { mut s => s.ran.push(p.row(i).path.clone()) })
                 outcomes.push(.Requested)
             }
         }
@@ -118,7 +118,7 @@ pub layer platform.Engine.Spy(move w: std.sync.Shared<std.sync.Mutex<World>>): p
 /// Why `clean` refused, or `.None` when it ran.
 pub fn refusal(t: platform.Ticket) -> Option<platform.Stop> needs { platform.Cleaner } {
     try {
-        let _ = platform.Cleaner.clean(t, { => true })?
+        let _ = platform.Cleaner.clean(t, { _n => true })?
         .None
     } catch { why => .Some(why) }
 }

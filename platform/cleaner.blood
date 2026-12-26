@@ -22,7 +22,8 @@ pub struct Preview {
 
 /// What happened to one row. `Requested` is not a claim that space was freed.
 @derive(Copy, Eq, Show)
-pub enum Outcome { Requested, Skipped { reason: core.Reason }, Unknown, Unattempted }
+/// `Removed`: seen to be gone. `Requested`: asked for and accepted, but still there or not known.
+pub enum Outcome { Removed, Requested, Skipped { reason: core.Reason }, Unknown, Unattempted }
 
 /// Why nothing, or nothing more, is done.
 @derive(Copy, Eq, Show)
@@ -39,8 +40,8 @@ pub service Cleaner {
     /// Voids the ticket. A scan at work will give none.
     fn cancel();
     /// Cleans the rows of the preview that `t` belongs to. Fails only before the first
-    /// deletion. Once `go` answers false, the rest is `Unattempted`.
-    fn clean(t: Ticket, go: () -> bool) -> Done fails { Stop };
+    /// deletion. `go` is told how many rows are finished; once it answers false, the rest is `Unattempted`.
+    fn clean(t: Ticket, go: u64 -> bool) -> Done fails { Stop };
     /// The question to ask when the journal is damaged. Fails when it is not. Voids the ticket.
     fn damaged() -> Reset fails { Stop };
     /// Empties the damaged journal. What the last run did stays unknown, and the next
@@ -68,7 +69,7 @@ pub layer Cleaner.Live: Cleaner
         let past = Engine.past()?
         let rows: Vec<Row> = []
         for p in report.plans {
-            for i in p.items { rows.push(Row { category: i.row.category, path: i.row.path.clone(), bytes: i.row.bytes }) }
+            for i in 0..p.items.len() { rows.push(p.row(i)) }
         }
         let skipped: Vec<Skip> = std.mem.take(mut report.skipped)
         let ticket: Option<Ticket> = if rows.is_empty() || report.cancelled { .None } else { draw() }
@@ -89,7 +90,7 @@ pub layer Cleaner.Live: Cleaner
         std.sync.Shared.with_mutex(desk, { mut d => d.cancelled = true })
     }
 
-    fn clean(t: Ticket, go: () -> bool) -> Done fails { Stop } {
+    fn clean(t: Ticket, go: u64 -> bool) -> Done fails { Stop } {
         claim(desk)?
         defer yield_desk(desk)
         let live = take(desk, t, Machine.ticks_ms())?
@@ -108,7 +109,7 @@ pub layer Cleaner.Live: Cleaner
         match draw() {
             .Some(t) => {
                 let r = Reset { ticket: t }
-                std.sync.Shared.with_mutex(desk, { mut d => d.reset = .Some(r) })
+                if !offered(desk, r) { fail Stop.Ticket }
                 r
             }
             .None => fail Stop.Ticket,
@@ -158,6 +159,14 @@ priv fn claim(desk: std.sync.Shared<std.sync.Mutex<Desk>>) fails { Stop } {
         free
     })
     if !free { fail Stop.Running }
+}
+
+/// False when a cancel was heard meanwhile. Then there is nothing left to confirm.
+priv fn offered(desk: std.sync.Shared<std.sync.Mutex<Desk>>, r: Reset) -> bool {
+    std.sync.Shared.with_mutex(desk, { mut d =>
+        if !d.cancelled { d.reset = .Some(r) }
+        !d.cancelled
+    })
 }
 
 priv fn yield_desk(desk: std.sync.Shared<std.sync.Mutex<Desk>>) { std.sync.Shared.with_mutex(desk, { mut d => d.busy = false }) }

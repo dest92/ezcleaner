@@ -47,7 +47,7 @@ test "t0026 a swap between two rows of a batch is seen" {
         let r: regressions.run.Ran = provide { regressions.run.Plot.Act("junction", "${dir}\\sub", 3, w.share()) } {
             regressions.run.clean(y, w, d, [.Shader])
         }
-        assert r.of("D3DSCache\\a")? == .Requested
+        assert r.of("D3DSCache\\a")? == .Removed
         assert r.of("\\one")? == .Skipped(.Changed) && r.of("\\two")? == .Skipped(.Changed)
         assert regressions.run.there("${dir}\\sub-away\\one") && regressions.run.there("${dir}\\sub-away\\two")
     }
@@ -66,7 +66,7 @@ test "t0026 a parent cannot move while its row is open, and saving next to it wo
         let d = regressions.journal.disk(regressions.journal.Disk {})
         defer regressions.journal.release(move d)
         let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Shader]) }
-        assert r.of("\\mine")? == .Requested && !regressions.run.there("${dir}\\mine")
+        assert r.of("\\mine")? == .Removed && !regressions.run.there("${dir}\\mine")
         assert std.sync.Shared.with_mutex(w, { mut s => s.saved && !s.moved })
         assert regressions.run.there("${dir}\\saved")
     }

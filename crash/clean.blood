@@ -104,12 +104,12 @@ priv fn clean(y: platform.Yard, folder: str, step: u64)
         let p = platform.Cleaner.scan([.Temp, .Shader], { _p => true })?
         if p.ticket is .Some(t) {
             std.sync.Shared.with_mutex(s, { mut v => v.armed = true })
-            let done = platform.Cleaner.clean(t, { =>
+            let done = platform.Cleaner.clean(t, { _n =>
                 boundary(s)
                 true
             })?
             let all = done.outcomes.len() == 5
-            for o in done.outcomes { all = all && o == .Requested }
+            for o in done.outcomes { all = all && o == .Removed }
             if all { std.sys.write_text("${folder}\\done", "${std.sync.Shared.with_mutex(s, { mut v => v.n })}")? }
         }
     }

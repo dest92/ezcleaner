@@ -22,6 +22,8 @@ pub struct World {
     pub redirected: bool = false
     pub elevated: bool = false
     pub documents: str = ""
+    /// What `go` was told each time.
+    pub finished: Vec<u64> = []
     /// Times the fence was asked: before an open for deletion, and again before the deletion.
     pub fenced: u64 = 0
     /// While the parents of the first row are held: move this folder away, and save a file in it by renaming.
@@ -259,7 +261,8 @@ priv fn session(w: std.sync.Shared<std.sync.Mutex<World>>, categories: [core.Cat
         Plot.preview()
         match p.ticket {
             .Some(t) => {
-                let done = platform.Cleaner.clean(t, { =>
+                let done = platform.Cleaner.clean(t, { n =>
+                    std.sync.Shared.with_mutex(w, { mut s => s.finished.push(n) })
                     Plot.go(std.sync.Shared.with_mutex(w, { mut s => s.asked += 1; s.asked - 1 }))
                 })?
                 Ran { rows, skipped, outcomes: done.outcomes.clone(), stopped: done.stopped }
@@ -269,11 +272,11 @@ priv fn session(w: std.sync.Shared<std.sync.Mutex<World>>, categories: [core.Cat
     } catch { why => Ran { stopped: .Some(why) } }
 }
 
-/// Opens a file for reading and shares `share` with others.
-pub fn hold(path: str, share: u32) -> i64 needs { Reader } fails { std.NotFound } {
+/// Opens a file for reading, or a file or folder for `access`, and shares `share` with others.
+pub fn hold(path: str, share: u32, access: u32 = 0x8000_0000) -> i64 needs { Reader } fails { std.NotFound } {
     let wide = std.sys.utf8_to_utf16_nul(path)
-    // GENERIC_READ, OPEN_EXISTING
-    let h = Reader.open(wide.view_of(), 0x8000_0000, share, 0, 3, 0, 0)
+    // GENERIC_READ, then OPEN_EXISTING and FILE_FLAG_BACKUP_SEMANTICS, which a folder needs.
+    let h = Reader.open(wide.view_of(), access, share, 0, 3, 0x0200_0000, 0)
     if h == -1 { fail std.NotFound {} }
     h
 }

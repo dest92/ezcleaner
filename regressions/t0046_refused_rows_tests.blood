@@ -24,7 +24,7 @@ test "t0046 a reader or a denied right keeps one cache file, with no second atte
             if what == "denied" { regressions.run.sh("icacls \"${dir}\" /reset /t")? }
             assert r.of("\\mine")? == .Skipped(if what == "reader" { .Busy } else { .Denied })
             assert regressions.run.there("${dir}\\mine")
-            for f in ["a", "near"] { assert r.of("\\${f}")? == .Requested && !regressions.run.there("${dir}\\${f}") }
+            for f in ["a", "near"] { assert r.of("\\${f}")? == .Removed && !regressions.run.there("${dir}\\${f}") }
             // Two questions for a row that goes, one for the row that could not be opened.
             assert std.sync.Shared.with_mutex(w, { mut s => s.fenced }) == 5
         }

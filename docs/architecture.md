@@ -58,23 +58,25 @@ pub struct Skip {
 }
 pub struct Preview { ticket: Option<Ticket>, rows: Vec<Row>, skipped: Vec<Skip>, past: Past }
 pub struct Past { unknown: u64, gap: bool }
-pub enum Outcome { Requested, Skipped { reason: core.Reason }, Unknown, Unattempted }
+pub enum Outcome { Removed, Requested, Skipped { reason: core.Reason }, Unknown, Unattempted }
 @derive(Copy, Eq) pub enum Stop { Elevated, Running, Journal, Clock, Ticket }
 pub struct Done { outcomes: Vec<Outcome>, stopped: Option<Stop> }
 pub service Cleaner {
     fn scan(categories: [core.Category], watch: Progress -> bool) -> Preview fails { Stop }
     fn cancel()
-    fn clean(t: Ticket, go: () -> bool) -> Done fails { Stop }
+    fn clean(t: Ticket, go: u64 -> bool) -> Done fails { Stop }
     fn damaged() -> Reset fails { Stop }
     fn reset(r: Reset) fails { Stop }
 }
 ```
 
 - One call at a time: `scan`, `clean`, `damaged` and `reset` fail with `Running` while another works, also from `watch` or `go`, and change nothing.
-- `scan` replaces the live preview, even when it fails. A repeated category counts once. It gives no ticket when there are no rows. `past` has the rows a crash left unresolved and whether records were lost. `watch` answers false to cancel.
+- `scan` replaces the live preview, even when it fails. A repeated category counts once. It gives no ticket when there are no rows. `past` has the rows a crash left unresolved and whether a write was cut or a page damaged. `watch` answers false to cancel.
 - `close` is set exactly when `reason` is `Active` and the program is known. With several owners, it names the first one found running.
 - `clean` takes no path. It fails only before the first deletion, with `Ticket` for one that is not live. Later stops go in `stopped`, with one outcome per row in order.
-- `cancel` voids the ticket, and a scan in progress gives none. During a run, `go` answers false: that takes effect after the current row, and the rest are `Unattempted`.
+- `Removed` means the object was seen to be gone after its deletion. `Requested` means Windows accepted the deletion, but the object is still there, as when another program has it open, or could not be looked at.
+- `cancel` voids the ticket, and a scan in progress gives none. During a run, `go` is told how many rows are finished, before each batch and each row. When it answers false, that takes effect after the current row, and the rest are `Unattempted`.
+- `rows` is the only place with whole paths. The evidence behind the ticket keeps each name and its folders once.
 - `damaged` gives the one-use `Reset` for a damaged journal. It fails with `Ticket` for a sound one, and with the reason when the journal could not be judged. A `Reset` cannot clean.
 - `app` turns enums into text, sends the ticket only on confirmation and cancels on dismissal.
 - `app` calls `Cleaner` from one worker thread, in `app/worker.blood`. The window gives it one order at a time and looks at its progress only while it works. Closing the window ends the work after its current step.

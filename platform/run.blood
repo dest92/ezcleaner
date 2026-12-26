@@ -11,8 +11,9 @@ pub struct Past { pub unknown: u64, pub gap: bool }
 
 /// The run, seen from the session.
 pub service Engine {
-    /// Each one refuses an elevated app first. Fails only before the first deletion. `go` is asked before each row.
-    fn run(c: Confirmed, go: () -> bool) -> Done fails { Stop };
+    /// Each one refuses an elevated app first. Fails only before the first deletion. `go` is told how
+    /// many rows are finished, before each batch and each row.
+    fn run(c: Confirmed, go: u64 -> bool) -> Done fails { Stop };
     fn past() -> Past fails { Stop };
     /// Empties a damaged journal. See `reset_journal`.
     fn reset() fails { Stop };
@@ -34,7 +35,7 @@ pub layer Engine.Win: Engine
         try { reset_journal()? } catch { Lost { .. } => fail Stop.Journal }
     }
 
-    fn run(c: Confirmed, go: () -> bool) -> Done fails { Stop } {
+    fn run(c: Confirmed, go: u64 -> bool) -> Done fails { Stop } {
         not_elevated()?
         still(c.at)?
         let r = Run { journal: open_journal()?, out: [] }
@@ -80,7 +81,7 @@ priv fn plan_barred(p: Plan) -> Option<core.Reason> needs { Folders, Machine } {
 }
 
 /// Settles every row of one unit, whatever happens.
-priv fn run_unit(mut r: Run, at: Sample, p: Plan, unit: Unit, barred: Option<core.Reason>, go: () -> bool)
+priv fn run_unit(mut r: Run, at: Sample, p: Plan, unit: Unit, barred: Option<core.Reason>, go: u64 -> bool)
     needs { Store, Disk, Machine, Kernel32, DeleteApi, Fence, std.sys.Clock } {
     let (from, to) = unit.items
     let veto = barred
@@ -88,7 +89,7 @@ priv fn run_unit(mut r: Run, at: Sample, p: Plan, unit: Unit, barred: Option<cor
     loop (next: u64 = from) {
         if next >= to { break }
         let end = if to - next > BATCH { next + BATCH } else { to }
-        if r.active() && !go() { r.cancelled = true }
+        if r.active() && !go(r.out.len()) { r.cancelled = true }
         if r.active() && veto is .None {
             veto = run_batch(mut r, at, p, unit, next, end, go)
         } else {
@@ -142,8 +143,8 @@ priv fn rescan(at: Sample, c: core.Category, unit: Unit, dir: Dir) -> Plan
     std.mem.replace(mut walk.plan, new_plan(c))
 }
 
-/// Steps 2 to 6 for at most `BATCH` rows. Answers why the rest of the unit stays, if it does.
-priv fn run_batch(mut r: Run, at: Sample, p: Plan, unit: Unit, from: u64, to: u64, go: () -> bool)
+/// Steps 2 to 7 for at most `BATCH` rows. Answers why the rest of the unit stays, if it does.
+priv fn run_batch(mut r: Run, at: Sample, p: Plan, unit: Unit, from: u64, to: u64, go: u64 -> bool)
     -> Option<core.Reason>
     needs { Store, Machine, Kernel32, DeleteApi, Fence, std.sys.Clock } {
     let first = r.out.len()
@@ -163,11 +164,11 @@ priv fn run_batch(mut r: Run, at: Sample, p: Plan, unit: Unit, from: u64, to: u6
     } catch { why => r.stop = .Some(why) }
     let intended = r.stop is .None
     for i in from..to {
-        if r.active() && !go() { r.cancelled = true }
+        if r.active() && !go(r.out.len()) { r.cancelled = true }
         if !r.active() { r.out.push(.Unattempted); continue }
         if veto is .Some(why) { r.out.push(.Skipped(why)); continue }
         let item = p.items[i]
-        let hit = !p.category.recursive() && restart_hits_entry(p.category, pending.view_of(), item.row.path)
+        let hit = !p.category.recursive() && restart_hits_entry(p.category, pending.view_of(), p.row(i).path)
         let outcome: Outcome = if hit { .Skipped(.Pending) } else {
             try { act(at, p, item)? } catch { why => { r.stop = .Some(why); .Unattempted } }
         }
@@ -192,24 +193,30 @@ priv fn unit_barred(c: core.Category, unit: Unit, pending: [Target]) -> Option<c
     }
 }
 
-/// Steps 3 to 5 for one row. Fails only when the whole run must stop.
+/// Steps 3 to 6 for one row. Fails only when the whole run must stop.
 priv fn act(at: Sample, p: Plan, item: Item) -> Outcome
     needs { Machine, Kernel32, DeleteApi, Fence, std.sys.Clock } fails { Stop } {
     try {
         let pins = pin(p, item.place)?
         defer release(pins)
         if !permitted(pins) { fail Fault.Refused(.Denied) }
-        let h = hold_at(parent_of(pins), item.name, if item.dir { TARGET_DIR } else { TARGET_FILE })?
-        defer close_handle(h)
-        verify(h, item)?
-        still(at)?
-        erase(h, pins, facts_of(at, p.category, item))?
-        .Requested
+        finish(at, p, item, pins)?
+        if gone(parent_of(pins), item.name, item.seen.id) { .Removed } else { .Requested }
     } catch {
         Fault.Missing => .Skipped(.Changed),
         Fault.Refused { why } => .Skipped(why),
         why => fail why,
     }
+}
+
+/// Steps 4 and 5. The target is closed when this returns.
+priv fn finish(at: Sample, p: Plan, item: Item, pins: Pins)
+    needs { Machine, Kernel32, DeleteApi, Fence, std.sys.Clock } fails { Stop, Fault } {
+    let h = hold_at(parent_of(pins), item.name, if item.dir { TARGET_DIR } else { TARGET_FILE })?
+    defer close_handle(h)
+    verify(h, item)?
+    still(at)?
+    erase(h, pins, facts_of(at, p.category, item))?
 }
 
 /// The facts as they stand once `verify` has passed on a confirmed row.

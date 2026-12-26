@@ -18,7 +18,7 @@ priv fn chrome(t: str, name: str, files: u64, what: str, target: str, at: u64) -
     }
     // The report and the disk agree.
     let gone: u64 = 0
-    for o in r.outcomes { if o == .Requested { gone += 1 } }
+    for o in r.outcomes { if o == .Removed { gone += 1 } }
     assert std.sys.Fs.list(dir)?.len() == files - gone
     r
 }
@@ -67,16 +67,16 @@ test "t0047 a change during the run takes effect at the next row or batch" {
         defer std.r#test.TempDir.close_quiet(move t)
         // Before the second row.
         let clock = chrome(t.path(), "clock", 3, "clock", "", 3)?
-        assert clock.stopped == .Some(.Clock) && count(clock, .Requested) == 1 && count(clock, .Unattempted) == 2
+        assert clock.stopped == .Some(.Clock) && count(clock, .Removed) == 1 && count(clock, .Unattempted) == 2
         let cancel = chrome(t.path(), "cancel", 3, "cancel", "", 3)?
-        assert cancel.stopped is .None && count(cancel, .Requested) == 1 && count(cancel, .Unattempted) == 2
+        assert cancel.stopped is .None && count(cancel, .Removed) == 1 && count(cancel, .Unattempted) == 2
         // Only `core.allow` looks at the token again for each row.
         let token = chrome(t.path(), "token", 3, "elevated", "", 3)?
-        assert count(token, .Requested) == 1 && count(token, .Skipped(.Changed)) == 2
+        assert count(token, .Removed) == 1 && count(token, .Skipped(.Changed)) == 2
         // The owner starts while the first 64 are under way, or right before the second batch.
         for at in [10u64, 66] {
             let owner = chrome(t.path(), "owner${at}", 70, "running", "chrome.exe", at)?
-            assert owner.stopped is .None && count(owner, .Requested) == 64 && count(owner, .Skipped(.Active)) == 6
+            assert owner.stopped is .None && count(owner, .Removed) == 64 && count(owner, .Skipped(.Active)) == 6
         }
     }
 }
@@ -97,7 +97,7 @@ test "t0047 a restart entry for a new name inside a group keeps that group only"
         let r: regressions.run.Ran = provide {
             regressions.run.Plot.Act("pending", "!\\??\\${dir}\\a\\not-there-yet", 1, w.share())
         } { regressions.run.clean(y, w, d, [.Temp]) }
-        assert r.of("a\\x")? == .Skipped(.Pending) && r.of("b\\x")? == .Requested
+        assert r.of("a\\x")? == .Skipped(.Pending) && r.of("b\\x")? == .Removed
         assert regressions.run.there("${dir}\\a\\x") && !regressions.run.there("${dir}\\b\\x")
     }
 }
@@ -117,7 +117,7 @@ test "t0047 a restart entry for one thumbnail file keeps that file only" {
         let r: regressions.run.Ran = provide {
             regressions.run.Plot.Act("pending", "\\??\\${dir}\\thumbcache_16.db", 0, w.share())
         } { regressions.run.clean(y, w, d, [.Thumbnails]) }
-        assert r.rows.len() == 2 && r.of("_16.db")? == .Skipped(.Pending) && r.of("_32.db")? == .Requested
+        assert r.rows.len() == 2 && r.of("_16.db")? == .Skipped(.Pending) && r.of("_32.db")? == .Removed
         assert regressions.run.there("${dir}\\iconcache_16.db") && regressions.run.there("${dir}\\thumbcache_16.db")
         assert !regressions.run.there("${dir}\\thumbcache_32.db")
     }

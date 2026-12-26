@@ -134,7 +134,7 @@ test "gate: only the journal's file can write, only the journal, and it is never
         assert c.split("NtCreateFile(").len() == 2 && c.split("access = ").len() == 3 && c.split("share = ").len() == 3
         for line in ["ACCESS_MASK access = GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE;\n", "ULONG share = 0;\n",
             "access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;\n",
-            "share = FILE_SHARE_READ | FILE_SHARE_WRITE;\n",
+            "share = FILE_SHARE_READ | FILE_SHARE_WRITE;\n", "options |= FILE_NON_DIRECTORY_FILE | FILE_OPEN_NO_RECALL;\n",
             "ULONG options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;\n",
             "folder ? L\"ezcleaner\" : L\"journal\");\n", "(HANDLE)(intptr_t)parent, NULL);\n",
             "FILE_ATTRIBUTE_NORMAL, share, FILE_OPEN_IF,\n"] { assert c.contains(line) }
@@ -150,7 +150,7 @@ test "gate: the scan's C file opens and only reads" {
         assert std.sys.Fs.read_text("platform/package.blood")?.contains("c_sources: [\"native/open.c\", \"native/clean.c\", \"native/journal.c\"]")
         let c = std.sys.Fs.read_text("platform/native/open.c")?.replace("\r\n", "\n")
         for line in ["ACCESS_MASK access = FILE_READ_ATTRIBUTES | SYNCHRONIZE;\n",
-            "access |= FILE_LIST_DIRECTORY;\n", "FILE_SHARE_DELETE, FILE_OPEN, options, NULL, 0);\n"] {
+            "else if (what == FOLDER)\n        access |= FILE_LIST_DIRECTORY;\n", "FILE_SHARE_DELETE, FILE_OPEN, options, NULL, 0);\n"] {
             assert c.contains(line)
         }
         // One call that opens, and nothing that could create, write or remove.
