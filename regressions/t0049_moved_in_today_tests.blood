@@ -32,7 +32,7 @@ test "t0049 an old file moved into Temp today waits a week" {
             if ahead_ms == 2_000 {
                 assert r.rows.is_empty() && r.skipped.len() == 1 && r.skipped[0].reason is .Recent
                 assert regressions.run.there(to)
-            } else { assert r.of("\\file")? == .Requested && !regressions.run.there(to) }
+            } else { assert r.of("\\file")? == .Removed && !regressions.run.there(to) }
         }
     }
 }

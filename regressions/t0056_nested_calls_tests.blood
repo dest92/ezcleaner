@@ -23,7 +23,7 @@ test "t0056 a scan and a clean refuse every call from their callbacks" {
             true
         })?
         let t = p.ticket.get()?
-        let done = platform.Cleaner.clean(t, { =>
+        let done = platform.Cleaner.clean(t, { _n =>
             all_refused(.Some(t), r)
             true
         })?

@@ -19,7 +19,7 @@ test "t0045 the confirmed rows go, and folders, roots and neighbors stay" {
         defer regressions.journal.release(move d)
         let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Temp, .Shader]) }
         assert r.stopped is .None && r.rows.len() == 5 && r.outcomes.len() == 5
-        for o in r.outcomes { assert o == .Requested }
+        for o in r.outcomes { assert o == .Removed }
         for f in ["Temp\\g\\one", "Temp\\g\\deep\\two", "Temp\\g\\empty", "Temp\\loose", "D3DSCache\\s"] {
             assert !regressions.run.there("${local}\\${f}")
         }
@@ -84,7 +84,7 @@ test "t0045 a changed file stays and its neighbor in a cache still goes" {
             let r: regressions.run.Ran = provide { regressions.run.Plot.Act(what, "${dir}\\mine", 0, w.share()) } {
                 regressions.run.clean(y, w, d, [.Shader])
             }
-            assert r.of("\\mine")? == .Skipped(.Changed) && r.of("\\near")? == .Requested
+            assert r.of("\\mine")? == .Skipped(.Changed) && r.of("\\near")? == .Removed
             assert !regressions.run.there("${dir}\\near")
             assert regressions.run.there("${dir}\\mine") != (what == "missing")
             if what == "readonly" { regressions.run.sh("attrib -r \"${dir}\\mine\"")? }
@@ -110,7 +110,7 @@ test "t0045 one changed file keeps its whole Temp group and no other" {
             let r: regressions.run.Ran = provide { regressions.run.Plot.Act("rewritten", "${dir}\\a\\mine", at, w.share()) } {
                 regressions.run.clean(y, w, d, [.Temp])
             }
-            assert r.of("a\\mine")? is .Skipped && r.of("a\\near")? is .Skipped && r.of("b\\other")? == .Requested
+            assert r.of("a\\mine")? is .Skipped && r.of("a\\near")? is .Skipped && r.of("b\\other")? == .Removed
             assert regressions.run.there("${dir}\\a\\mine") && regressions.run.there("${dir}\\a\\near")
             assert !regressions.run.there("${dir}\\b\\other")
             // Known before the first batch, the change saves the whole group.

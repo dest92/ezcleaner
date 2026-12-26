@@ -19,7 +19,7 @@ priv shareable extern service Kernel32 {
     fn info(handle: i64, class: u32, @ptr mut out: [u64], bytes: u32) -> i32
         = "GetFileInformationByHandleEx";
     // In native/open.c.
-    fn open_at(parent: i64, @ptr name: [u16], units: u64, file: i32) -> i64 = "ez_open_at";
+    fn open_at(parent: i64, @ptr name: [u16], units: u64, what: i32) -> i64 = "ez_open_at";
     fn ticks_ms() -> u64 = "GetTickCount64";
     fn final_path(handle: i64, @ptr mut out: [u16], units: u32, flags: u32) -> u32
         = "GetFinalPathNameByHandleW";

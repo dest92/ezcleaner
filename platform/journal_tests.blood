@@ -74,6 +74,8 @@ test "journal: the newest page decides, and damage next to it is a gap" {
 }
 
 test "journal: every outcome has its own code" {
+    // The journal only needs to know that a row is not unknown.
+    assert result_code(.Removed) == result_code(.Requested)
     let all = [Outcome.Requested, Outcome.Skipped(.Busy), Outcome.Unknown, Outcome.Unattempted]
     for i in 0..all.len() { assert result_code(all[i]).to_u64() == i + 1 }
 }

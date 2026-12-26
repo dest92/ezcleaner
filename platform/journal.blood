@@ -55,7 +55,7 @@ pub struct Journal {
 priv fn Step.code(s: Step) -> u64 { match s { .Settled => 1, .Intent => 2, .Reset => 3 } }
 
 priv fn result_code(o: Outcome) -> u8 {
-    match o { .Requested => 1, .Skipped { .. } => 2, .Unknown => 3, .Unattempted => 4 }
+    match o { .Requested | .Removed => 1, .Skipped { .. } => 2, .Unknown => 3, .Unattempted => 4 }
 }
 
 priv fn empty_page(seq: u64, step: Step) -> Page { Page { seq, run: seq, step, marks: [], results: [] } }

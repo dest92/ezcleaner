@@ -20,8 +20,8 @@ test "t0051 objects whose streams cannot all be listed stay" {
         defer regressions.journal.release(move d)
         let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Shader]) }
         // An empty folder is judged by the run, a file already by the scan.
-        for i in 0..r.rows.len() { assert (r.outcomes[i] == .Requested) == r.rows[i].ends_with("\\near") }
-        assert r.of("\\near")? == .Requested && !regressions.run.there("${dir}\\near")
+        for i in 0..r.rows.len() { assert (r.outcomes[i] == .Removed) == r.rows[i].ends_with("\\near") }
+        assert r.of("\\near")? == .Removed && !regressions.run.there("${dir}\\near")
         assert regressions.run.there("${dir}\\file") && regressions.run.there("${dir}\\dir")
     }
 }

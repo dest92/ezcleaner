@@ -27,7 +27,7 @@ int64_t ez_journal_at(int64_t parent, int32_t folder)
         share = FILE_SHARE_READ | FILE_SHARE_WRITE;
         options |= FILE_DIRECTORY_FILE;
     } else {
-        options |= FILE_NON_DIRECTORY_FILE;
+        options |= FILE_NON_DIRECTORY_FILE | FILE_OPEN_NO_RECALL;
     }
     RtlInitUnicodeString(&text, folder ? L"ezcleaner" : L"journal");
     InitializeObjectAttributes(&at, &text, OBJ_CASE_INSENSITIVE, (HANDLE)(intptr_t)parent, NULL);

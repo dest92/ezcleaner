@@ -73,9 +73,10 @@ Work through each Temp group, or each folder of another category, in **batches**
 3. For each row, open every directory from the volume root down to the parent, with `FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES`, sharing read and write but **not** delete. Only then compare each one's name, volume and 128-bit ID with the scan, and require a directory that is not a reparse point and has no cloud attribute. Hold them all until the row is closed. Attributes alone would let a parent [move away](architecture.md#native-evidence).
 4. Open the target with `FILE_READ_ATTRIBUTES | DELETE`, plus `FILE_LIST_DIRECTORY` for a directory, and no sharing. Its ID, size, creation, write and change times, attributes, link count and streams must equal the scan. A directory must be empty.
 5. Check the clock, set `FileDispositionInfo` on that same handle and close it. Never delete by path, recursively, or by changing attributes or permissions. Never retry.
-6. Flush the batch's results before the next batch.
+6. With the parents still held, look once for the same name below the parent, for attributes only and without following a link. Not there, or another ID: the row is **removed**. The same ID, or no answer, as while another program holds the object: it stays **requested**. A new object under that name is never touched.
+7. Flush the batch's results before the next batch.
 
-If a row of a Temp group is skipped, skip the rest of that group. Report each row as requested, skipped with a reason, unknown or unattempted. Never claim freed space from a request.
+If a row of a Temp group is skipped, skip the rest of that group. Report each row as removed, requested, skipped with a reason, unknown or unattempted. The app may say "deleted" (`borrado`) or claim freed space only for removed rows.
 
 ## Journal
 
