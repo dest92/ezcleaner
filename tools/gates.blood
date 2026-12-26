@@ -3,7 +3,7 @@ namespace tools
 
 const MAX_LINES: u64 = 300
 
-struct ArchInputs { ws: str, core_pkg: str, plat_pkg: str, app_pkg: str, tools_pkg: str, reg_pkg: str }
+struct ArchInputs { ws: str, core_pkg: str, plat_pkg: str, app_pkg: str, tools_pkg: str, reg_pkg: str, crash_pkg: str }
 
 fn required_gates() -> Vec<str> {
     [
@@ -183,7 +183,7 @@ fn check_architecture(a: ArchInputs) -> Vec<str> {
         return out
     }
     for m in quoted_values(members_body) {
-        if !in_list(m, ["core", "platform", "app", "regressions", "tools"]) {
+        if !in_list(m, ["core", "platform", "app", "regressions", "tools", "crash"]) {
             out.push("workspace.blood: unexpected member '${m}'; update architecture check.")
         }
     }
@@ -192,6 +192,9 @@ fn check_architecture(a: ArchInputs) -> Vec<str> {
     check_manifest("app", a.app_pkg, [], ["platform", "core", "ui", "ui.app"], mut out)
     check_manifest("tools", a.tools_pkg, [".Fs", ".Process", ".Env", ".Stdio"], [], mut out)
     check_manifest("regressions", a.reg_pkg, [], [], mut out)
+    if !a.crash_pkg.is_empty() {
+        check_manifest("crash", a.crash_pkg, [".Fs", ".Env", ".Clock", ".Random", ".Process", ".Stdio"], ["core", "platform"], mut out)
+    }
     out
 }
 
@@ -213,13 +216,14 @@ fn eval_id_of(name: str) -> Option<str> {
     .Some(id)
 }
 
-fn has_test_with_id(code: str, eval_id: str) -> bool {
+fn has_test_decl(code: str, eval_id: str) -> bool {
     let i: u64 = 0
     while i < code.len() {
         if matches_word(code, i, "test") {
             let j = i + 4
             while j < code.len() && is_ws(byte_at(code, j)) { j = j + 1 }
             if j < code.len() && byte_at(code, j) == 34 {
+                if eval_id.is_empty() { return true }
                 let k = j + 1
                 while k < code.len() && byte_at(code, k) != 34 { k = k + 1 }
                 if k < code.len() {
@@ -239,17 +243,32 @@ fn has_test_with_id(code: str, eval_id: str) -> bool {
     false
 }
 
+fn is_fakes_helper(name: str) -> bool {
+    if !name.ends_with("_fakes_tests.blood") || name.len() <= 18 { return false }
+    let slug = sub(name, 0, name.len() - 18)
+    for i in 0..slug.len() {
+        let b = byte_at(slug, i)
+        if !(is_lower(b) || is_digit(b) || b == 95) { return false }
+    }
+    true
+}
+
 fn check_regression(rel: str, text: str) -> Vec<str> {
     let out = Vec.new<str>()
     let p = rel.replace("\\", "/")
     if dir_name(p) != "regressions" || !p.ends_with(".blood") { return out }
     let name = base_name(p)
     if name == "package.blood" { return out }
-    let .Some(eval_id) = eval_id_of(name) else {
-        out.push("${rel}: invalid eval filename; expected <id>_<slug>_tests.blood.")
+    let code = strip_blood(text, false)
+    if is_fakes_helper(name) {
+        if has_test_decl(code, "") { out.push("${rel}: *_fakes_tests.blood helper must contain no test blocks.") }
         return out
     }
-    if !has_test_with_id(strip_blood(text, false), eval_id) {
+    let .Some(eval_id) = eval_id_of(name) else {
+        out.push("${rel}: invalid eval filename; expected <id>_<slug>_tests.blood or <slug>_fakes_tests.blood.")
+        return out
+    }
+    if !has_test_decl(code, eval_id) {
         out.push("${rel}: no test named with eval id '${eval_id}'.")
     }
     out

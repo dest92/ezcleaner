@@ -89,7 +89,10 @@ fn run_single_gate(root: str, gate: str, files: [str]) -> Vec<str> needs { std.s
             let ap = read_text_strict(root, "app/package.blood", mut out) ?? ""
             let tp = read_text_strict(root, "tools/package.blood", mut out) ?? ""
             let rp = read_text_strict(root, "regressions/package.blood", mut out) ?? ""
-            push_all(mut out, check_architecture(ArchInputs { ws, core_pkg: cp, plat_pkg: pp, app_pkg: ap, tools_pkg: tp, reg_pkg: rp }).view_of())
+            let crp = if std.sys.Fs.exists(std.path.join(root, "crash/package.blood")) catch { std.sys.IoError { .. } => false } {
+                read_text_strict(root, "crash/package.blood", mut out) ?? ""
+            } else { "" }
+            push_all(mut out, check_architecture(ArchInputs { ws, core_pkg: cp, plat_pkg: pp, app_pkg: ap, tools_pkg: tp, reg_pkg: rp, crash_pkg: crp }).view_of())
         },
         "deletion-gateway" => {
             for rel in files {

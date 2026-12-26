@@ -87,7 +87,7 @@ test "architecture enforces manifest caps table, test_caps, deps, and missing ca
     let a = "Package { name: \"app\" caps: [] deps: [Dep { name: \"platform\" } Dep { name: \"core\" } Dep { name: \"ui\" } Dep { name: \"ui.app\" }] }"
     let t = "Package { name: \"tools\" caps: [.Fs, .Process, .Env, .Stdio] }"
     let r = "Package { name: \"regressions\" caps: [] test_caps: [.Fs, .Env, .Clock] }"
-    let base = ArchInputs { ws, core_pkg: c, plat_pkg: p, app_pkg: a, tools_pkg: t, reg_pkg: r }
+    let base = ArchInputs { ws, core_pkg: c, plat_pkg: p, app_pkg: a, tools_pkg: t, reg_pkg: r, crash_pkg: "" }
     assert check_architecture(base).is_empty()
     assert has_msg(check_architecture(ArchInputs { core_pkg: "Package { name: \"core\" caps: [.Fs] }", ..base.clone() }), "cap")
     assert has_msg(check_architecture(ArchInputs { app_pkg: "Package { name: \"app\" deps: [] }", ..base.clone() }), "caps")
@@ -97,7 +97,12 @@ test "architecture enforces manifest caps table, test_caps, deps, and missing ca
     assert has_msg(check_architecture(ArchInputs { plat_pkg: "Package { name: \"platform\" caps: [.Fs, .Net] }", ..base.clone() }), ".Net")
     assert has_msg(check_architecture(ArchInputs { app_pkg: "Package { name: \"app\" caps: [] deps: [Dep { name: \"tools\" }] }", ..base.clone() }), "tools")
     assert has_msg(check_architecture(ArchInputs { app_pkg: "Package { name: \"app\" caps: [] deps: [Dep { name: \"regressions\" }] }", ..base.clone() }), "regressions")
+    assert has_msg(check_architecture(ArchInputs { app_pkg: "Package { name: \"app\" caps: [] deps: [Dep { name: \"crash\" }] }", ..base.clone() }), "crash")
     assert has_msg(check_architecture(ArchInputs { tools_pkg: "Package { name: \"tools\" caps: [.Fs] deps: [Dep { name: \"core\" }] }", ..base.clone() }), "core")
+    let ws_c = "Workspace { members: [\"core\", \"platform\", \"app\", \"regressions\", \"crash\"] toolchain: \"0.0.23\" }"
+    let cr_ok = "Package { name: \"crash\" entry: \"crash.main\" caps: [.Fs, .Env, .Clock, .Random, .Process, .Stdio] deps: [Dep { name: \"core\" }, Dep { name: \"platform\" }] }"
+    assert check_architecture(ArchInputs { ws: ws_c.clone(), crash_pkg: cr_ok, ..base.clone() }).is_empty()
+    assert has_msg(check_architecture(ArchInputs { ws: ws_c, crash_pkg: "Package { name: \"crash\" caps: [.Net] }", ..base.clone() }), ".Net")
     assert has_msg(check_architecture(ArchInputs { ws: "Workspace { members: [\"core\", \"extra\"] }", ..base }), "extra")
 }
 
@@ -120,6 +125,8 @@ test "regressions validates eval filename and test id" {
     assert check_regression("regressions/t0000_links_tests.blood", "test \"t0000 links are detected\" { assert true }").is_empty()
     assert check_regression("regressions/f001_safe_tests.blood", "test \"f001 safe\" { assert true }").is_empty()
     assert check_regression("regressions/bad_name.blood", "test \"bad\" {}").len() == 1
+    assert check_regression("regressions/scan_fakes_tests.blood", "pub fn helper() {}").is_empty()
+    assert check_regression("regressions/scan_fakes_tests.blood", "test \"hidden\" { assert true }").len() == 1
     assert check_regression("regressions/T0001_upper_tests.blood", "test \"T0001\" {}").len() == 1
     assert check_regression("regressions/t0001_no_id_tests.blood", "// test \"t0001 fake\"\ntest \"unrelated\" {}").len() == 1
 }
@@ -136,7 +143,7 @@ test "F7 missing manifest and empty file sets fail" {
     let ws = "Workspace { members: [\"core\", \"platform\", \"app\", \"regressions\", \"tools\"] toolchain: \"0.0.23\" }"
     let c = "Package { name: \"core\" caps: [] }"
     let t = "Package { name: \"tools\" caps: [.Fs] }"
-    let miss = check_architecture(ArchInputs { ws, core_pkg: c, plat_pkg: "", app_pkg: "", tools_pkg: t, reg_pkg: "Package { name: \"regressions\" caps: [] }" })
+    let miss = check_architecture(ArchInputs { ws, core_pkg: c, plat_pkg: "", app_pkg: "", tools_pkg: t, reg_pkg: "Package { name: \"regressions\" caps: [] }", crash_pkg: "" })
     assert has_msg(miss, "platform/package.blood")
     assert has_msg(miss, "app/package.blood")
     assert has_msg(require_scanned("file-size", 0), "no matching files")

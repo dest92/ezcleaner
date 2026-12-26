@@ -1,7 +1,7 @@
 /// Minimal Blood and C tokenizer for token-level gateway checks (skips comments and whitespace).
 namespace tools
 
-@derive(Copy, Eq) pub enum TokKind { Ident, Dot, LParen, RParen, LBrace, RBrace, LBrack, RBrack, Eq, Colon, Str, Other }
+@derive(Copy, Eq) pub enum TokKind { Ident, Dot, Comma, LParen, RParen, LBrace, RBrace, LBrack, RBrack, Eq, Colon, Str, Other }
 pub struct Token { kind: TokKind, text: str, offset: u64 }
 
 fn skip_block_comment(s: str, start: u64) -> u64 {
@@ -67,6 +67,7 @@ fn read_char_lit(s: str, start: u64) -> (bool, u64) {
 fn single_tok(ch: u8, i: u64) -> Token {
     let kind: TokKind = match ch {
         46 => .Dot,
+        44 => .Comma,
         40 => .LParen,
         41 => .RParen,
         123 => .LBrace,
