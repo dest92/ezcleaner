@@ -33,7 +33,8 @@ All under `HKCU`. The table is `core/tweak.blood`; nothing outside it can be wri
 
 - **Turn on:** checks, read, `Open`, then write and read back each value, [`RegFlushKey`](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey), `On`. Any failure puts the values back in reverse order.
 - **Undo:** `Open`, put back in reverse order, read back, flush, `Closed`. A value that is neither ours nor the earlier one changes nothing: the user is asked whether to restore it or keep it, and the answer holds only for the values shown.
-- **Damaged:** the setting cannot be changed or undone until the user confirms `forget_setting`, which empties its two slots and leaves Windows and the other settings as they are. A file that is short for any other reason is refused.
+- **Damaged:** the setting cannot be changed or undone until the user confirms `forget_setting`, which empties its two slots and leaves Windows and the other settings as they are. A file that is longer is refused.
+- **Refused as a whole:** a short file that is no cut first write. No setting can be read, changed or undone. `SettingsReset` asks once, with a ticket that holds for one try. It then overwrites the short file with zeros, flushes, and only after that brings it to full size. So a cut leaves the file refused or damaged, and never makes an old record count again. Afterwards every setting is `Damaged`: its earlier value is unknown, also when the short file still held it. Windows stays as it is. A sound, new, longer or unreadable file is never reset, nor one of full size, where each setting has its own `forget_setting`.
 
 **Lock:** `SETTINGS_UNLOCKED` in `platform/registry.blood` is false. Every call that writes, flushes or announces checks it first. Only the Orchestrator turns it.
 

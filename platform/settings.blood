@@ -19,6 +19,8 @@ pub enum Why {
     Already, Unfinished,
     /// Another program changed the value while we worked.
     Changed,
+    /// Not the answer to the last question.
+    Ticket,
 }
 
 /// What the settings need from Windows. Only spots of the table can be named.
@@ -63,9 +65,13 @@ priv fn may_change(t: core.Tweak) -> Vec<u8> needs { Registry, Machine } fails {
     cleared(t)?
 }
 
-priv fn cleared(t: core.Tweak) -> Vec<u8> needs { Registry, Machine } fails { Why } {
+priv fn not_high() needs { Machine } fails { Why } {
     let high = try { Machine.elevated()? } catch { Unreadable { .. } => { fail Why.Unreadable } }
     if high { fail Why.Elevated }
+}
+
+priv fn cleared(t: core.Tweak) -> Vec<u8> needs { Registry, Machine } fails { Why } {
+    not_high()?
     if Registry.managed(t)? { fail Why.Policy }
     if t == .Dark && Registry.contrast()? { fail Why.Contrast }
     Registry.user()?
@@ -243,4 +249,35 @@ pub fn forget_setting(t: core.Tweak) needs { Store, Registry, Machine } fails { 
     let _ = may_change(t)?
     if !(find(t)? is .Damaged) { fail Why.Already }
     empty_slots(t)?
+}
+
+/// The way out of a file of records that is refused as a whole. Windows stays as it is.
+pub service SettingsReset {
+    /// The question to ask. Fails when the settings can be given up one by one, or not at all.
+    fn damaged() -> Reset fails { Why };
+    /// Leaves every setting damaged: what it was before is unknown. Uses up the question.
+    fn reset(r: Reset) fails { Why };
+}
+
+pub layer SettingsReset.Live: SettingsReset needs { Store, Registry, Machine, std.sys.Random } {
+    let desk: std.sync.Shared<std.sync.Mutex<Desk>> = std.sync.Shared.new_mutex<Desk>(Desk {})
+    defer forget(move desk)
+
+    fn damaged() -> Reset fails { Why } {
+        clear(desk)
+        if !Registry.unlocked() { fail Why.Locked }
+        not_high()?
+        let _ = refused_size()?
+        let r = match draw() { .Some(t) => Reset { ticket: t }, .None => fail Why.Ticket }
+        std.sync.Shared.with_mutex(desk, { mut d => d.reset = .Some(r) })
+        r
+    }
+
+    fn reset(r: Reset) fails { Why } {
+        let ours = std.sync.Shared.with_mutex(desk, { mut d => d.reset == .Some(r) })
+        clear(desk)
+        if !ours { fail Why.Ticket }
+        not_high()?
+        empty_file()?
+    }
 }
