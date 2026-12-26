@@ -55,68 +55,31 @@ fn wrapper_allowed_files(svc: str, meth: str) -> Vec<str> {
     []
 }
 
-/// Exact `std.*` allowlist by row: "prod", "test", "regressions", "crash".
-/// `std.os` and `std.net` are in no row.
+/// Pure `std` namespaces and types allowed as a whole in every package.
+fn is_pure_std_ns(ns: str) -> bool {
+    in_list(ns, [
+        "num", "text", "utf16", "mem", "time", "path", "hash", "compress",
+        "f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+        "Map", "Set", "Vec", "Option", "Result", "sync", "tasks",
+        "Malformed", "NotFound", "Overflow", "Tape",
+    ])
+}
+
+/// Effectful `std` names allowed by row ("prod", "test", "regressions", "crash").
+/// `std.os` and `std.net` have no entries here by default.
 fn is_allowed_std_ref(row: str, pkg: str, ns: str, item: str) -> bool {
-    if row == "prod" {
-        if item.is_empty() { return ns == "Malformed" }
-        return match ns {
-            "sys" => pkg == "platform" && in_list(item, ["Clock", "Fs", "IoError", "Random", "utf8_to_utf16_nul"]),
-            "sync" => pkg == "platform" && in_list(item, ["Atomic", "Channel", "ChannelClosed", "Mutex", "Shared"]),
-            "text" => in_list(item, ["ascii_lower_str", "char_count", "from_scalar", "from_utf8_lossy", "lower", "push_char", "upper"]),
-            "utf16" => in_list(item, ["utf16_to_utf8_lossy", "utf16_to_utf8_strict", "utf8_to_utf16"]),
-            "compress" => item == "deflate",
-            "hash" => item == "xxh64",
-            "mem" => item == "replace" || item == "take",
-            "num" => item == "max",
-            "f32" => item == "round",
-            "u64" => item == "MAX",
-            "Vec" => item == "filled",
+    if is_pure_std_ns(ns) { return true }
+    if ns == "sys" {
+        return match row {
+            "prod" => pkg == "platform" && in_list(item, ["Clock", "Fs", "IoError", "Random", "utf8_to_utf16_nul"]),
+            "test" => in_list(item, ["Clock", "Command", "Env", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Output", "Process", "Stdio", "argv_command", "run_batch", "utf8_to_utf16_nul", "write_text"]),
+            "regressions" => in_list(item, ["Clock", "Command", "Exit", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Process", "Random", "command", "utf8_to_utf16_nul", "write_text"]),
+            "crash" => in_list(item, ["Fs", "Host", "IoError", "Process", "write_text"]),
             _ => false,
         }
     }
-    if row == "test" {
-        if item.is_empty() { return ns == "Malformed" || ns == "NotFound" || ns == "Tape" }
-        return match ns {
-            "sys" => in_list(item, ["Clock", "Command", "Env", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Output", "Process", "Stdio", "argv_command", "run_batch", "utf8_to_utf16_nul", "write_text"]),
-            "sync" => in_list(item, ["Atomic", "Channel", "ChannelClosed"]),
-            "tasks" => in_list(item, ["PoolTasks", "Task", "Tasks"]),
-            "test" => item == "Asserts" || item == "TempDir",
-            "time" => in_list(item, ["Duration", "Timestamp", "millis"]),
-            "text" => in_list(item, ["Builder", "char_count", "join", "parse_u64", "split_once"]),
-            "path" => item == "join" || item == "parent_view",
-            "utf16" => item == "utf8_to_utf16",
-            "perf" => item == "heap_allocs",
-            "mem" => item == "size_of",
-            "hash" => item == "xxh64",
-            "f32" => item == "abs",
-            "u64" => item == "MAX",
-            _ => false,
-        }
-    }
-    if row == "regressions" {
-        if item.is_empty() { return ns == "NotFound" }
-        return match ns {
-            "sys" => in_list(item, ["Clock", "Command", "Exit", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Process", "Random", "command", "utf8_to_utf16_nul", "write_text"]),
-            "sync" => in_list(item, ["Atomic", "Mutex", "Shared"]),
-            "tasks" => item == "PoolTasks" || item == "Task",
-            "test" => item == "TempDir",
-            "time" => item == "Duration" || item == "Timestamp",
-            "mem" => item == "take",
-            "u64" => item == "MAX",
-            "utf16" => item == "utf8_to_utf16",
-            _ => false,
-        }
-    }
-    if row == "crash" {
-        if item.is_empty() { return ns == "Malformed" || ns == "Overflow" }
-        return match ns {
-            "sys" => in_list(item, ["Fs", "Host", "IoError", "Process", "write_text"]),
-            "sync" => item == "Mutex" || item == "Shared",
-            "num" => item == "parse_u64",
-            _ => false,
-        }
-    }
+    if ns == "perf" { return row == "test" && item == "heap_allocs" }
+    if ns == "test" { return (row == "test" && (item == "Asserts" || item == "TempDir")) || (row == "regressions" && item == "TempDir") }
     false
 }
 

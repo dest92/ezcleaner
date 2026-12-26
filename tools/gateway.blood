@@ -208,7 +208,7 @@ fn check_std_allowlist(row: str, pkg: str, rel: str, text: str, toks: [Token], m
         let item = if ns_idx + 2 < toks.len() && toks[ns_idx + 1].kind == .Dot && toks[ns_idx + 2].kind == .Ident { toks[ns_idx + 2].text } else { "" }
         if !is_allowed_std_ref(row, pkg, ns, item) {
             let shown = if item.is_empty() { "std.${ns}" } else { "std.${ns}.${item}" }
-            out.push("${rel}:${line_of(text, tok.offset)}: '${shown}' not in reviewed std allowlist (${row}).")
+            out.push("${rel}:${line_of(text, tok.offset)}: '${shown}' not allowed; extend the '${row}' row in tools/allowlist.blood.")
         }
     }
 }

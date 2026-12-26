@@ -110,7 +110,12 @@ test "gateway restricts tools/ to removing .worktrees/_candidate only" {
 test "B1 std allowlist applies to *_tests.blood, regressions, and crash (no std.os or std.net)" {
     let t_os = "namespace platform\ntest \"os bypass\" { provide { std.sys.Host } { provide { std.os.Libc } { std.os.unlink(\"C:\\\\Windows\\\\win.ini\")? } } }"
     assert has_msg(gw_errs("platform/evil_tests.blood", t_os), "std.os.Libc")
-    assert has_msg(gw_errs("platform/evil_tests.blood", "test \"n\" { let fd = std.os.tcp_connect(0, 0, .None)? }"), "std.os.tcp_connect")
+    assert has_msg(gw_errs("platform/evil_tests.blood", "test \"n\" { let fd = std.os.tcp_connect(0, 0, .None)? }"), "extend the 'test' row")
+    assert has_msg(gw_errs("platform/raw_tests.blood", "test \"r\" { provide { std.r#os.Libc } { std.r#os.unlink(\"x\")? } }"), "std.os.Libc")
+    assert has_msg(gw_errs("platform/evil.blood", "fn f() { std.sys.spawn_io(x) }"), "extend the 'prod' row")
+    assert gw_errs("app/look.blood", "fn f(a: u64, b: u64) -> u64 { std.num.min(a, b) }").is_empty()
+    assert gw_errs("app/path.blood", "fn f() { let m = std.Map.new<str, u64>() }").is_empty()
+    assert gw_errs("regressions/t0052_ok_tests.blood", "fn f() fails { std.Malformed, std.Overflow } { let _ = std.num.parse_u64(\"1\")? }").is_empty()
     assert has_msg(gw_errs("crash/evil.blood", "pub fn bad(path: str) needs { std.os.Libc } fails { std.os.Errno } { std.os.unlink(path)? }"), "std.os.Libc")
     assert has_msg(gw_errs("regressions/bad_tests.blood", "fn f() fails { std.os.Errno } {}"), "std.os.Errno")
     assert gw_errs("platform/win_tests.blood", "fn f() { let t = std.r#test.TempDir.with_prefix(\"ezc\")? }").is_empty()
