@@ -1,0 +1,50 @@
+namespace win
+
+/// SHQUERYRBINFO on x64: 24 bytes, naturally aligned.
+@repr(C) @derive(Copy)
+pub struct RbInfo {
+    pub cb: u32 = 24
+    pub bytes: i64 = 0
+    pub items: i64 = 0
+}
+
+pub extern service Shell32 {
+    fn query_recycle_bin(@ptr root: Option<[u16]>, mut info: RbInfo) -> i32 = "SHQueryRecycleBinW";
+}
+
+@derive(Copy)
+pub struct ShellError { pub hresult: i32 }
+
+@derive(Copy)
+pub struct RecycleBin { pub bytes: u64, pub items: u64 }
+
+fn read(root: Option<[u16]>) -> RecycleBin needs { Shell32 } fails { ShellError } {
+    let info = RbInfo {}
+    let hr = Shell32.query_recycle_bin(root, mut info)
+    if hr < 0 { fail ShellError { hresult: hr } }
+    RecycleBin { bytes: info.bytes.to_u64(), items: info.items.to_u64() }
+}
+
+/// Totals for every drive (NULL root).
+pub fn recycle_bin_all() -> RecycleBin needs { Shell32 } fails { ShellError } {
+    read(.None)?
+}
+
+/// Totals for the drive holding `root`, for example `C:\`.
+pub fn recycle_bin_of(root: str) -> RecycleBin needs { Shell32 } fails { ShellError } {
+    let wide: Vec<u16> = std.sys.utf8_to_utf16_nul(root)
+    read(.Some(wide.view_of()))?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { Shell32 } {
+        try {
+            let r = recycle_bin_all()?
+            std.sys.Stdio.write_out("items=${r.items} bytes=${r.bytes}\n")?
+            0
+        } catch {
+            ShellError { hresult } => { std.sys.Stdio.eprintln("shell error ${hresult}"); 1 }
+            std.sys.IoError { .. } => 1
+        }
+    }
+}
