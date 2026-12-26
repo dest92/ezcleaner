@@ -1,0 +1,259 @@
+/// The visual pieces every screen shares: colors, fonts, worn textures and controls.
+namespace app
+
+pub const WINDOW_W: f32 = 560.0
+pub const WINDOW_H: f32 = 700.0
+/// Side margin of every screen, and the width left between both.
+pub const MARGIN: f32 = 32.0
+pub const CONTENT_W: f32 = 496.0
+
+/// Body characters that fit in a line, and title characters before it needs a second line.
+pub const LINE_CHARS: u64 = 59
+pub const TITLE_CHARS: u64 = 22
+
+/// How far the ink of the main button spreads past it.
+pub const BLEED_X: f32 = 5.0
+pub const BLEED_Y: f32 = 3.0
+
+pub const FACE_TITLE: u8 = 16
+pub const FACE_BODY: u8 = 17
+pub const FACE_BOLD: u8 = 18
+
+pub const BG: u32 = 0x090909
+pub const INK: u32 = 0xE3E1DD
+pub const SOFT: u32 = 0x959390
+pub const RED: u32 = 0xE8304A
+/// Dust and scratches; assets/pack.py computes their opacity for this shade.
+pub const DUST: u32 = 0x484848
+pub const RULE: u32 = 0x2B2926
+priv const TAB_OFF: u32 = 0x4A4744
+priv const HATCH: u32 = 0x45423E
+priv const BOX_EDGE: u32 = 0x8A8784
+priv const LINK_LINE: u32 = 0x6B6865
+
+/// pkg/ui blends in linear light and the design in sRGB. This is the linear opacity that
+/// shows red or ink over the background as the design's 40% does.
+priv const DIMMED: f32 = 0.15
+/// OpenMono is 0.6 em wide per character, and capitals are spaced 0.04 em further.
+priv const ADVANCE_EM: f32 = 0.6
+priv const SPACING_EM: f32 = 0.04
+
+/// Uploaded textures. An empty id draws nothing, so the screens also work without them.
+@derive(Copy)
+pub struct Textures {
+    pub bar: ui.ImageId = ui.ImageId.none()
+    pub chip: ui.ImageId = ui.ImageId.none()
+    pub grime: ui.ImageId = ui.ImageId.none()
+    pub splat: ui.ImageId = ui.ImageId.none()
+    pub stamp_red: ui.ImageId = ui.ImageId.none()
+    pub stamp_ink: ui.ImageId = ui.ImageId.none()
+    pub wear: ui.ImageId = ui.ImageId.none()
+}
+
+pub fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn fixed(w: f32, h: f32) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } } }
+
+pub fn font(face: u8, size_pt: f32, line_pt: f32) -> ui.Font {
+    ui.Font { face, size_pt, line_height: line_pt, trim_line_height: false, explicit_face: true }
+}
+
+pub fn text_width(chars: u64, size_pt: f32) -> f32 { chars.to_f32() * size_pt * ADVANCE_EM }
+
+pub fn spaced_width(text: str, size_pt: f32) -> f32 { std.text.char_count(text).to_f32() * size_pt * (ADVANCE_EM + SPACING_EM) }
+
+/// Splits `text` at the last space that leaves at most `room` characters before it.
+pub fn wrap_at(text: str, room: u64) -> (str, str) {
+    if std.text.char_count(text) <= room { return (text.clone(), "") }
+    let first = ""
+    let rest = ""
+    for word in text.split(" ") {
+        let joined = if first.is_empty() { word.clone() } else { "${first} ${word}" }
+        if rest.is_empty() && std.text.char_count(joined) <= room {
+            first = joined
+        } else {
+            rest = if rest.is_empty() { word.clone() } else { "${rest} ${word}" }
+        }
+    }
+    (first, rest)
+}
+
+/// Text in a box `h` tall, as wide as its container.
+pub fn write(mut v: ui.View<app.Msg>, key: str, text: str, rgb: u32, h: f32 = 22.0, size_pt: f32 = 14.0, face: u8 = FACE_BODY) {
+    let style = v.style(ui.Style { color: .Some(color(rgb)), font: font(face, size_pt, if h < 22.0 { h } else { 22.0 }) })
+    v.text_box(key, text, .Fill, .Fixed { pt: h }, style)
+}
+
+/// Text only as wide as itself, for rows that mix colors.
+pub fn write_inline(mut v: ui.View<app.Msg>, key: str, text: str, rgb: u32) {
+    let style = v.style(ui.Style { color: .Some(color(rgb)), font: font(FACE_BODY, 14.0, 22.0) })
+    v.text_box(key, text, .Fixed { pt: text_width(std.text.char_count(text), 14.0) + 1.0 }, .Fixed { pt: 22.0 }, style)
+}
+
+/// Capitals spaced as in the design. pkg/ui ignores letter spacing on Windows, so each letter is
+/// placed on its own; `write` or the control behind them carries the text for screen readers.
+pub fn spaced(mut v: ui.View<app.Msg>, key: str, text: str, rgb: u32, size_pt: f32, face: u8) {
+    let advance = size_pt * (ADVANCE_EM + SPACING_EM)
+    let style = v.style(ui.Style { color: .Some(color(rgb)), font: font(face, size_pt, 20.0) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 20.0 } }) { mut v =>
+        v.decorative()
+        let ix: u64 = 0
+        for ch in text.chars() {
+            v.col_ix(ix, app.fixed(advance, 20.0)) { mut v => v.text("c", std.text.from_scalar(ch), style) }
+            ix += 1
+        }
+    }
+}
+
+/// Up to two lines of body text. pkg/ui ignores line height on Windows, so each line is placed.
+pub fn paragraph(mut v: ui.View<app.Msg>, key: str, text: str, rgb: u32) {
+    let (first, second) = app.wrap_at(text, LINE_CHARS)
+    v.col(key, ui.Box {}) { mut v =>
+        app.write(mut v, "first", first, rgb)
+        app.write(mut v, "second", second, rgb)
+    }
+}
+
+/// Large title, `line_pt` tall per line and broken after `room` characters, with the dry-ink
+/// texture over it. Worn holes show the background color.
+pub fn headline(mut v: ui.View<app.Msg>, tex: app.Textures, key: str, text: str, rgb: u32, size_pt: f32, line_pt: f32, room: u64 = TITLE_CHARS) {
+    let (first, second) = app.wrap_at(text, room)
+    let style = v.style(ui.Style { color: .Some(color(rgb)), font: font(FACE_TITLE, size_pt, line_pt) })
+    app.worn(mut v, tex, key, if second.is_empty() { line_pt } else { 2.0 * line_pt }) { mut v =>
+        v.col("lines", ui.Box {}) { mut v =>
+            v.text_box("first", first, .Fill, .Fixed { pt: line_pt }, style)
+            v.describe_heading()
+            if !second.is_empty() {
+                v.text_box("second", second, .Fill, .Fixed { pt: line_pt }, style)
+                v.describe_heading()
+            }
+        }
+    }
+}
+
+/// Draws `text` in a box `h` tall and wears it out.
+pub fn worn(mut v: ui.View<app.Msg>, tex: app.Textures, key: str, h: f32, text: |mut ui.View<app.Msg>| -> ()) {
+    v.stack(key, ui.Box { h: .Fixed { pt: h }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        text(mut v)
+        v.image("wear", ui.Size { w: 560.0, h: 110.0 }, tex.wear)
+        v.decorative()
+    }
+}
+
+/// Style for the face of a control: pkg/ui draws the keyboard focus ring around the node that
+/// names the focused one. Call it inside the control, next to its "action".
+pub fn ring(mut v: ui.View<app.Msg>) -> ui.StyleId {
+    let action = v.scope_id().child("action")
+    v.style(ui.Style { focus_for: action })
+}
+
+/// The main button, `w` wide and 46 tall, inside a torn block of ink that bleeds around it.
+pub fn stamp_button(mut v: ui.View<app.Msg>, image: ui.ImageId, key: str, label: str, w: f32, enabled: bool, msg: app.Msg) {
+    let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), font: font(FACE_BOLD, 15.0, 20.0) })
+    let dim = v.style(ui.Style { opacity: if enabled { 1.0 } else { DIMMED } })
+    let ink = ui.Size { w: w + 2.0 * BLEED_X, h: 46.0 + 2.0 * BLEED_Y }
+    v.stack(key, app.fixed(ink.w, ink.h)) { mut v =>
+        v.image_styled("ink", ink, image, dim)
+        v.decorative()
+        if enabled {
+            v.button_box("action", label, .Fill, .Fill, hidden, msg)
+        } else {
+            v.text_box("action", label, .Fill, .Fill, hidden)
+            v.describe(ui.DISABLED, "")
+        }
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center, style: app.ring(mut v) }) { mut v =>
+            v.decorative()
+            app.spaced(mut v, "label", label.upper(), BG, 15.0, FACE_BOLD)
+        }
+    }
+}
+
+/// Width of `link` for `text`.
+pub fn link_width(text: str) -> f32 { text_width(std.text.char_count(text), 14.0) + 8.0 }
+
+/// An underlined text button. `label` is what a screen reader says.
+pub fn link(mut v: ui.View<app.Msg>, key: str, text: str, label: str, enabled: bool, msg: app.Msg) {
+    let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), font: font(FACE_BODY, 14.0, 20.0) })
+    let line = v.style(ui.Style { bg: .Some(color(LINK_LINE)) })
+    let dim = v.style(ui.Style { opacity: if enabled { 1.0 } else { DIMMED } })
+    let w = link_width(text)
+    v.stack(key, app.fixed(w, 46.0)) { mut v =>
+        if enabled {
+            v.button_box("action", label, .Fill, .Fill, hidden, msg)
+        } else {
+            v.text_box("action", label, .Fill, .Fill, hidden)
+            v.describe(ui.DISABLED, "")
+        }
+        v.col("face", ui.Box { h: .Fill, pad: ui.Insets { left: 4.0, top: 12.0 }, style: app.ring(mut v) }) { mut v =>
+            v.decorative()
+            v.col("ink", ui.Box { style: dim }) { mut v =>
+                app.write(mut v, "text", text, INK)
+                v.rect("line", ui.Box { w: .Fixed { pt: w - 8.0 }, h: .Fixed { pt: 1.0 }, style: line })
+            }
+        }
+    }
+}
+
+/// The 14 pt square of a checkbox.
+pub fn tick_box(mut v: ui.View<app.Msg>, checked: bool) {
+    let style = v.style(ui.Style {
+        bg: .Some(if checked { color(RED) } else { ui.Color.clear() })
+        border: .Some(color(if checked { RED } else { BOX_EDGE }))
+        border_w: 1.0
+    })
+    v.rect("tick", ui.Box { style, ..app.fixed(14.0, 14.0) })
+}
+
+/// A whole-row switch `h` tall. The caller draws its face on top.
+pub fn row_switch(mut v: ui.View<app.Msg>, label: str, checked: bool, msg: app.Msg) {
+    let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), font: font(FACE_BODY, 14.0, 22.0) })
+    v.button_box("action", label, .Fill, .Fill, hidden, msg)
+    v.describe_switch(checked)
+}
+
+/// Hatched track `w` wide with an ink bar over its first `percent`.
+pub fn track(mut v: ui.View<app.Msg>, tex: app.Textures, w: f32, percent: f32) {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("track", app.fixed(w, 18.0)) { mut v =>
+        v.col("hatch", ui.Box { h: .Fill, pad: ui.Insets { top: 2.0 } }) { mut v =>
+            v.canvas_static("lines", ui.Size { w, h: 14.0 }) { mut c => app.hatch(mut c, w, 14.0) }
+        }
+        v.row("bar", ui.Box { style: clip, ..app.fixed(w * percent / 100.0, 18.0) }) { mut v =>
+            v.image("ink", ui.Size { w: 200.0, h: 18.0 }, tex.bar)
+        }
+    }
+}
+
+/// Lines 1 pt thick every 5 pt at 45 degrees, cut to the box.
+priv fn hatch(mut c: ui.canvas.Ctx, w: f32, h: f32) {
+    let step: f32 = 5.0 * 1.41421356
+    let ink = ui.canvas.StrokeStyle.plain(color(HATCH))
+    let x: f32 = 0.0
+    while x < w + h {
+        let top = if x > w { x - w } else { 0.0 }
+        let bottom = if x < h { x } else { h }
+        c.line(ui.canvas.Pt.new(x - top, top), ui.canvas.Pt.new(x - bottom, bottom), ink)
+        x += step
+    }
+}
+
+/// The mark under a tab: a rough brush stroke when selected, a thin rule otherwise.
+pub fn tab_mark(mut v: ui.View<app.Msg>, w: f32, selected: bool) {
+    v.canvas_static("mark", ui.Size { w, h: 3.0 }) { mut c =>
+        if selected {
+            let top: [f32; 4] = [0.6, 0.0, 0.75, 0.0]
+            let low: [f32; 4] = [3.0, 2.25, 3.0, 2.4]
+            let at: [f32; 4] = [0.0, 0.32, 0.61, 1.0]
+            for i in 0..3u64 {
+                let a = ui.canvas.Pt.new(at[i] * w, top[i])
+                let b = ui.canvas.Pt.new(at[i + 1] * w, top[i + 1])
+                let d = ui.canvas.Pt.new(at[i] * w, low[i])
+                let e = ui.canvas.Pt.new(at[i + 1] * w, low[i + 1])
+                c.tri_solid(a, b, d, color(RED), 0)
+                c.tri_solid(b, e, d, color(RED), 0)
+            }
+        } else {
+            c.line(ui.canvas.Pt.new(0.0, 2.5), ui.canvas.Pt.new(w, 2.5), ui.canvas.StrokeStyle.plain(color(TAB_OFF)))
+        }
+    }
+}

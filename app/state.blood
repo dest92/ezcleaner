@@ -1,0 +1,134 @@
+/// What the window shows and how each message changes it. Pure: it never touches the machine.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Tab {
+    Clean
+    Tune
+    Advanced
+}
+
+@derive(Copy, Eq, Show)
+pub enum Screen {
+    Clean
+    Confirm
+    Done
+    Tune
+    Advanced
+    /// Warning before deleting `EXTRAS[extra]`; `agreed` is its checkbox.
+    Warn { extra: u64, agreed: bool }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Open(app.Tab)
+    /// Selects or skips a category.
+    Pick(u64)
+    AskClean
+    Clean
+    /// Leaves a confirmation, result or warning without doing anything.
+    Back
+    /// Changes a tweak.
+    Flip(u64)
+    UndoAll
+    AskExtra(u64)
+    Agree
+    DeleteExtra
+    /// A control whose screen is not designed yet.
+    NotDesigned
+}
+
+@derive(Copy)
+pub struct State {
+    pub screen: app.Screen = .Clean
+    pub picked: [bool; 6] = [false; 6]
+    pub flipped: [bool; 9] = [false; 9]
+}
+
+/// The state the app opens with.
+pub fn State.sample() -> app.State {
+    let s = app.State {}
+    for i in 0..CATEGORY_COUNT { s.picked[i] = CATEGORIES[i].selected }
+    for i in 0..TWEAK_COUNT { s.flipped[i] = TWEAKS[i].flipped }
+    s
+}
+
+pub fn State.total_mb(s: app.State) -> u64 {
+    let sum: u64 = 0
+    for i in 0..CATEGORY_COUNT {
+        if s.picked[i] { sum += CATEGORIES[i].mb }
+    }
+    sum
+}
+
+pub fn State.change_count(s: app.State) -> u64 {
+    let count: u64 = 0
+    for i in 0..TWEAK_COUNT {
+        if s.flipped[i] { count += 1 }
+    }
+    count
+}
+
+pub fn State.tweak_on(s: app.State, ix: u64) -> bool { TWEAKS[ix].enabled != s.flipped[ix] }
+
+/// Applies one message. A message that its screen does not offer changes nothing, so the result
+/// is reachable only from the confirmation, and an extra only from an accepted warning.
+pub fn update(mut s: app.State, msg: app.Msg) {
+    match msg {
+        .Open(tab) => open(mut s, tab)
+        .Pick(ix) => if s.screen is .Clean && ix < CATEGORY_COUNT { s.picked[ix] = !s.picked[ix] }
+        .AskClean => if s.screen is .Clean && s.total_mb() > 0 { s.screen = .Confirm }
+        .Clean => if s.screen is .Confirm { s.screen = .Done }
+        .Back => back(mut s)
+        .Flip(ix) => if s.screen is .Tune && ix < TWEAK_COUNT { s.flipped[ix] = !s.flipped[ix] }
+        .UndoAll => if s.screen is .Tune { s.flipped = [false; 9] }
+        .AskExtra(ix) => if s.screen is .Advanced && ix < EXTRAS.len() { s.screen = .Warn { extra: ix, agreed: false } }
+        .Agree => if s.screen is .Warn { extra, agreed } { s.screen = .Warn { extra, agreed: !agreed } }
+        .DeleteExtra => if s.screen is .Warn { agreed: true, .. } { s.screen = .Advanced }
+        .NotDesigned => {}
+    }
+}
+
+priv fn open(mut s: app.State, tab: app.Tab) {
+    if tab_of(s.screen) is .None { return }
+    s.screen = match tab {
+        .Clean => .Clean
+        .Tune => .Tune
+        .Advanced => .Advanced
+    }
+}
+
+priv fn back(mut s: app.State) {
+    s.screen = match s.screen {
+        .Confirm | .Done => .Clean
+        .Warn { .. } => .Advanced
+        .Clean => .Clean
+        .Tune => .Tune
+        .Advanced => .Advanced
+    }
+}
+
+/// The selected tab, or none on the screens that hide the tabs.
+pub fn tab_of(screen: app.Screen) -> Option<app.Tab> {
+    match screen {
+        .Clean => .Some(.Clean)
+        .Tune => .Some(.Tune)
+        .Advanced => .Some(.Advanced)
+        .Confirm | .Done | .Warn { .. } => .None
+    }
+}
+
+/// `1640` is `1,6 GB` and `920` is `920 MB`.
+pub fn size_text(mb: u64) -> str {
+    if mb < 1000 { return "${mb} MB" }
+    let tenths = (mb + 50) / 100
+    "${tenths / 10},${tenths % 10} GB"
+}
+
+pub fn changes_text(count: u64) -> str {
+    match count {
+        0 => "sin cambios."
+        1 => "1 cambio."
+        _ => "${count} cambios."
+    }
+}

@@ -1,15 +1,108 @@
-/// Composition root and window.
+/// Composition root: opens the window and runs the loop.
 namespace app
 
-@derive(Copy, Eq) pub enum Msg { Noop }
-@derive(Copy) pub struct State { ready: bool = false }
-
-fn draw(_s: State, mut v: ui.View<Msg>) {
-    v.col("root", ui.Box { gap: 8.0 }) { mut v => v.label(core.product()) }
+priv extern service Native {
+    fn mask(ix: u64, mut out: [u8]) -> u64 = "ez_mask"
+    fn font(ix: u64, mut out: [u8]) -> u64 = "ez_font"
+    fn render_in_software() -> u64 = "ez_render_in_software"
 }
 
-fn on(mut s: State, move _msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.ready = true }
+/// Order of the masks in native.c; sizes in pixels as packed by assets/pack.py.
+priv const BAR: app.Mask = app.Mask { ix: 0, w: 400, h: 36 }
+priv const CHIP: app.Mask = app.Mask { ix: 1, w: 96, h: 52 }
+priv const GRIME: app.Mask = app.Mask { ix: 2, w: 560, h: 700 }
+priv const SPLAT: app.Mask = app.Mask { ix: 3, w: 620, h: 460 }
+priv const STAMP: app.Mask = app.Mask { ix: 4, w: 960, h: 104 }
+priv const WEAR: app.Mask = app.Mask { ix: 5, w: 1120, h: 220 }
+priv const PACKED_MAX_BYTES: u64 = 128 * 1024
+priv const PATH_MAX_BYTES: u64 = 4096
+
+@derive(Copy)
+priv struct Mask {
+    ix: u64
+    w: u64
+    h: u64
+}
+
+/// Whether the ink stays where the mask is opaque or where it is transparent.
+@derive(Copy, Eq)
+priv enum Keep {
+    Ink
+    Holes
+}
+
+priv fn upload(mut w: ui.Window, mask: app.Mask, rgb: u32, keep: app.Keep) -> ui.ImageId needs { ui.WindowHost, app.Native } {
+    let packed: Vec<u8> = std.Vec.filled(PACKED_MAX_BYTES, 0u8)
+    let len = app.Native.mask(mask.ix, mut packed)
+    // A mask that does not unpack leaves its texture out; the screens work without it.
+    let alpha = std.compress.deflate.inflate_zlib(packed[0..len], .{}) catch {
+        std.compress.deflate.Error.Malformed | std.compress.deflate.Error.Truncated | std.compress.deflate.Error.OutputTooLarge
+        | std.compress.deflate.Error.ChecksumMismatch | std.compress.deflate.Error.BlockLimit | std.compress.deflate.Error.UnsupportedDictionary => return ui.ImageId.none()
+    }
+    if alpha.len() != mask.w * mask.h { return ui.ImageId.none() }
+    let rgba: Vec<u8> = Vec.with_capacity(alpha.len() * 4)
+    for a in alpha {
+        rgba.push((rgb >> 16).to_u8())
+        rgba.push((rgb >> 8).to_u8())
+        rgba.push(rgb.to_u8())
+        rgba.push(if keep is .Ink { a } else { 255 - a })
+    }
+    w.upload_image(rgba, mask.w, mask.h)
+}
+
+priv fn load_textures(mut w: ui.Window) -> app.Textures needs { ui.WindowHost, app.Native } {
+    app.Textures {
+        bar: upload(mut w, BAR, RED, .Ink)
+        chip: upload(mut w, CHIP, INK, .Ink)
+        grime: upload(mut w, GRIME, DUST, .Ink)
+        splat: upload(mut w, SPLAT, RED, .Ink)
+        stamp_red: upload(mut w, STAMP, RED, .Ink)
+        stamp_ink: upload(mut w, STAMP, INK, .Ink)
+        wear: upload(mut w, WEAR, BG, .Holes)
+    }
+}
+
+priv fn load_fonts(mut r: ui.app.Runner<ui.app.Main, app.Msg>) needs { ui.WindowHost, app.Native } {
+    let faces: [u8; 3] = [FACE_TITLE, FACE_BODY, FACE_BOLD]
+    for i in 0..faces.len() {
+        let path: Vec<u8> = std.Vec.filled(PATH_MAX_BYTES, 0u8)
+        let len = app.Native.font(i, mut path)
+        // Without the file, pkg/ui keeps its default face: plainer, still readable.
+        if len > 0 { r.font(faces[i], std.text.from_utf8_lossy(path[0..len])) }
+    }
+}
+
+priv fn declare(mut shell: ui.app.Shell<ui.app.Main, app.Msg>) {
+    shell.window_with(ui.app.MAIN, core.product(), ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size.new(WINDOW_W, WINDOW_H)
+            min: .Some(ui.app.Size.new(WINDOW_W, WINDOW_H))
+        }
+        capacity: 1024
+    })
+}
+
+/// Runs until the window closes. Returns 0, or 2 if the window could not open.
+priv fn run() -> u8 needs { ui.WindowHost, app.Native } {
+    if app.Native.render_in_software() == 0 { return 2 }
+    let r = ui.app.Runner.open<ui.app.Main, app.Msg>()
+    defer r.close()
+    app.load_fonts(mut r)
+    app.declare(mut r.sh)
+    r.reconcile_windows()
+    if !r.is_open(ui.app.MAIN) { return 2 }
+    let tex = app.Textures {}
+    let _ = r.with_window(ui.app.MAIN) { mut w => tex = app.load_textures(mut w) }
+    let state = app.State.sample()
+    while r.next(
+        mut state,
+        { _, mut shell => app.declare(mut shell) },
+        { _, s, mut v => app.draw(s, tex, mut v) },
+        { mut s, move msg, mut _cmds => app.update(mut s, msg) },
+    ) {}
+    0
+}
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost } { ui.app.run(core.product(), 480.0, 640.0, State {}, draw, on) }
+    provide { ui.WindowHost, app.Native } { app.run() }
 }

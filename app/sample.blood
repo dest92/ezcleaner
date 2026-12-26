@@ -1,0 +1,60 @@
+/// SAMPLE DATA. Every name, size and switch here is invented for the design: nothing in this
+/// file was read from the machine. Replace it when `platform` reports real values.
+namespace app
+
+pub struct Category {
+    pub name: str
+    pub mb: u64
+    pub selected: bool
+}
+
+pub struct Extra {
+    pub name: str
+    pub mb: u64
+    pub loss: str
+}
+
+pub struct Tweak {
+    pub name: str
+    pub enabled: bool
+    /// Already flipped when the app opens, so the footer has changes to show.
+    pub flipped: bool
+}
+
+pub const CATEGORY_COUNT: u64 = 6
+pub const TWEAK_COUNT: u64 = 9
+/// The first tweaks are the programs that start with Windows; the rest are settings.
+pub const STARTUP_COUNT: u64 = 4
+
+pub const CATEGORIES: [app.Category; 6] = [
+    app.Category { name: "navegadores", mb: 1640, selected: true },
+    app.Category { name: "temporales", mb: 920, selected: true },
+    app.Category { name: "caché de gráficos", mb: 610, selected: true },
+    app.Category { name: "npm, pip, cargo", mb: 480, selected: false },
+    app.Category { name: "discord, slack, code", mb: 170, selected: true },
+    app.Category { name: "miniaturas", mb: 60, selected: true },
+]
+
+pub const EXTRAS: [app.Extra; 5] = [
+    app.Extra { name: "windows anterior", mb: 18200, loss: "no vas a poder volver a esa versión." },
+    app.Extra { name: "restos de actualizaciones", mb: 2900, loss: "quizás no puedas desinstalar las ya instaladas." },
+    app.Extra { name: "papelera", mb: 740, loss: "esos archivos no se recuperan." },
+    app.Extra { name: "volcados de memoria", mb: 510, loss: "se pierden datos para diagnosticar errores." },
+    app.Extra { name: "prefetch", mb: 30, loss: "las apps pueden abrir más lento unos días." },
+]
+
+pub const TWEAKS: [app.Tweak; 9] = [
+    app.Tweak { name: "discord", enabled: true, flipped: false },
+    app.Tweak { name: "spotify", enabled: true, flipped: true },
+    app.Tweak { name: "steam", enabled: true, flipped: false },
+    app.Tweak { name: "teams", enabled: true, flipped: false },
+    app.Tweak { name: "mostrar extensiones de archivo", enabled: false, flipped: true },
+    app.Tweak { name: "buscar en bing desde el menú inicio", enabled: true, flipped: true },
+    app.Tweak { name: "aceleración del mouse", enabled: true, flipped: false },
+    app.Tweak { name: "finalizar tarea desde la barra", enabled: false, flipped: false },
+    app.Tweak { name: "teclas especiales con shift x5", enabled: true, flipped: false },
+]
+
+pub const OPEN_APP_NOTE: str = "discord está abierto. se omite hasta que lo cierres."
+pub const KEPT: str = "14 archivos quedaron como estaban."
+pub const KEPT_WHY: str = "11 en uso. 3 cambiaron desde el análisis."

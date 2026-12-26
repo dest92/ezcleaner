@@ -1,0 +1,82 @@
+/// Keyboard and layout checks on the real screens, without a window.
+namespace app
+
+priv fn paint(s: app.State, mut v: ui.View<app.Msg>) { app.draw(s, app.Textures {}, mut v) }
+
+priv fn handle(mut s: app.State, move msg: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.update(mut s, msg)
+    move cmds
+}
+
+priv fn showing(screen: app.Screen) -> app.State { app.State { screen, ..app.State.sample() } }
+
+priv fn opened(s: app.State) -> ui.Scene<app.Msg> {
+    let w = ui.Scene.open<app.Msg>(1024, WINDOW_W, WINDOW_H)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, paint)
+    w
+}
+
+/// Presses `key`, then paints the frame that follows.
+priv fn press(mut w: ui.Scene<app.Msg>, mut s: app.State, key: ui.KeyIn) {
+    w.input_with(mut s, .Key { key }, paint, handle)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, paint)
+}
+
+priv fn tab_stops(screen: app.Screen) -> u64 {
+    let s = showing(screen)
+    let w = opened(s)
+    let seen: Vec<ui.Id> = []
+    for _ in 0..40u64 {
+        press(mut w, mut s, .Tab)
+        let id = w.focused()
+        if id == ui.NO_KEY { continue }
+        assert w.focus_visible()
+        assert w.slab.shown.focus_anchor != ui.NO_NODE
+        if !seen.contains(id) { seen.push(id) }
+    }
+    seen.len()
+}
+
+priv fn tab_to(mut w: ui.Scene<app.Msg>, mut s: app.State, stop: u64) {
+    for _ in 0..stop { press(mut w, mut s, .Tab) }
+}
+
+test "tab reaches every control of every screen" {
+    assert tab_stops(.Clean) == 3 + CATEGORY_COUNT + 2
+    assert tab_stops(.Confirm) == 2
+    assert tab_stops(.Done) == 2
+    assert tab_stops(.Tune) == 3 + TWEAK_COUNT + 1
+    assert tab_stops(.Advanced) == 3 + EXTRAS.len()
+}
+
+test "the disabled delete button is not a tab stop until the box is ticked" {
+    assert tab_stops(.Warn { extra: 0, agreed: false }) == 2
+    assert tab_stops(.Warn { extra: 0, agreed: true }) == 3
+}
+
+test "space ticks the box and enter then deletes" {
+    let s = showing(.Warn { extra: 0, agreed: false })
+    let w = opened(s)
+    tab_to(mut w, mut s, 1)
+    press(mut w, mut s, .Space)
+    assert s.screen == app.Screen.Warn { extra: 0, agreed: true }
+    tab_to(mut w, mut s, 1)
+    press(mut w, mut s, .Enter)
+    assert s.screen is .Advanced
+}
+
+test "holding enter stops at the confirmation" {
+    let s = showing(.Clean)
+    let w = opened(s)
+    tab_to(mut w, mut s, 3 + CATEGORY_COUNT + 1)
+    for _ in 0..5u64 { press(mut w, mut s, .Enter) }
+    assert s.screen is .Confirm
+}
+
+test "text breaks at the last space that fits" {
+    assert app.wrap_at("uno dos tres", 12) == ("uno dos tres", "")
+    assert app.wrap_at("uno dos tres", 11) == ("uno dos", "tres")
+    assert app.wrap_at("¿BORRAR WINDOWS ANTERIOR?", TITLE_CHARS) == ("¿BORRAR WINDOWS", "ANTERIOR?")
+}

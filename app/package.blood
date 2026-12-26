@@ -1,10 +1,14 @@
 Package {
     name: "app"
     entry: "app.main"
+    caps: []
     deps: [
         Dep { name: "core" }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
-    ffi: Ffi { windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
+    ffi: Ffi {
+        symbols: ["ez_*"]
+        windows: Link { c_sources: ["native.c"], c_flags: ["-std=c23"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
 }

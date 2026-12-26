@@ -1,0 +1,285 @@
+/// The six screens of the approved design. Reads the state and never changes it.
+namespace app
+
+/// Linear opacities that look like the design's 30% and 34% (see DIMMED in look.blood).
+priv const SPLAT_SOFT: f32 = 0.087
+priv const SPLAT_WARN: f32 = 0.110
+
+pub fn draw(s: app.State, tex: app.Textures, mut v: ui.View<app.Msg>) {
+    let page = v.style(ui.Style { bg: .Some(app.color(BG)), clip_children: true })
+    v.stack("root", ui.Box { h: .Fill, style: page }) { mut v =>
+        v.image("grime", ui.Size { w: WINDOW_W, h: WINDOW_H }, tex.grime)
+        v.decorative()
+        app.splatter(mut v, s.screen, tex)
+        v.col("page", app.fixed(WINDOW_W, WINDOW_H)) { mut v =>
+            v.spacer("chrome", .Fill, .Fixed { pt: 24.0 })
+            app.header(mut v, s.screen, tex)
+            // A key per screen, so keyboard focus never carries over: holding Enter on "borrar"
+            // must not also press the button that takes its place in the confirmation.
+            v.col(app.screen_key(s.screen), ui.Box { h: .Fill }) { mut v =>
+                match s.screen {
+                    .Clean => app.clean(mut v, s, tex)
+                    .Confirm => app.confirm(mut v, s, tex)
+                    .Done => app.done(mut v, s, tex)
+                    .Tune => app.tune(mut v, s, tex)
+                    .Advanced => app.advanced(mut v)
+                    .Warn { extra, agreed } => app.warn(mut v, extra, agreed, tex)
+                }
+            }
+        }
+    }
+}
+
+pub fn screen_key(screen: app.Screen) -> str {
+    match screen {
+        .Clean => "clean"
+        .Confirm => "confirm"
+        .Done => "done"
+        .Tune => "tune"
+        .Advanced => "advanced"
+        .Warn { .. } => "warn"
+    }
+}
+
+priv fn splatter(mut v: ui.View<app.Msg>, screen: app.Screen, tex: app.Textures) {
+    let (x, y, opacity): (f32, f32, f32) = match screen {
+        .Clean => (105.0, -25.0, SPLAT_SOFT)
+        .Confirm | .Done => (90.0, 375.0, SPLAT_SOFT)
+        .Warn { .. } => (90.0, 290.0, SPLAT_WARN)
+        .Tune | .Advanced => return
+    }
+    let style = v.style(ui.Style { opacity })
+    // Padding cannot be negative, so a splatter that starts above the window is pushed up from below.
+    v.col("splat", ui.Box { h: .Fixed { pt: y + 460.0 }, justify: .End, pad: ui.Insets { left: x } }) { mut v =>
+        v.decorative()
+        v.image_styled("ink", ui.Size { w: 620.0, h: 460.0 }, tex.splat, style)
+    }
+}
+
+priv fn header(mut v: ui.View<app.Msg>, screen: app.Screen, tex: app.Textures) {
+    v.row("header", ui.Box { h: .Fixed { pt: 52.0 }, pad: ui.Insets { left: MARGIN, top: 4.0, right: MARGIN }, align: .Center }) { mut v =>
+        v.row("brand", app.fixed(180.0, 36.0)) { mut v =>
+            app.headline(mut v, tex, "name", "EZCLEANER", INK, 30.0, 36.0)
+        }
+        v.space()
+        if app.tab_of(screen) is .Some(selected) {
+            v.row("tabs", ui.Box { w: .Hug, gap: 22.0 }) { mut v =>
+                app.tab(mut v, "limpiar", .Clean, selected)
+                app.tab(mut v, "optimizar", .Tune, selected)
+                app.tab(mut v, "avanzado", .Advanced, selected)
+            }
+        }
+    }
+}
+
+priv fn tab(mut v: ui.View<app.Msg>, name: str, target: app.Tab, selected: app.Tab) {
+    let is_selected = target == selected
+    let w = app.spaced_width(name, 13.0)
+    let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), font: app.font(FACE_BODY, 13.0, 20.0) })
+    v.stack(name, app.fixed(w, 44.0)) { mut v =>
+        v.button_box("action", name, .Fill, .Fill, hidden, .Open(target))
+        v.describe(if is_selected { ui.SELECTED } else { 0u8 }, "")
+        v.col("face", ui.Box { style: app.ring(mut v), h: .Fill, gap: 4.0, justify: .Center }) { mut v =>
+            v.decorative()
+            app.spaced(mut v, "text", name.upper(), if is_selected { INK } else { SOFT }, 13.0, FACE_BODY)
+            app.tab_mark(mut v, w, is_selected)
+        }
+    }
+}
+
+/// The area between the header and the footer.
+priv fn body(top: f32) -> ui.Box {
+    ui.Box { h: .Fill, pad: ui.Insets { left: MARGIN, top, right: MARGIN } }
+}
+
+priv fn footer(gap: f32) -> ui.Box {
+    ui.Box { h: .Fixed { pt: 90.0 }, gap, align: .Center, pad: ui.Insets { left: MARGIN, top: 16.0, right: MARGIN, bottom: 28.0 } }
+}
+
+/// The two actions at the bottom: the main one fills what the link leaves. Its ink bleeds into
+/// the margins, so the paddings are smaller by that much.
+priv fn actions(mut v: ui.View<app.Msg>, stamp: ui.ImageId, main: str, enabled: bool, main_msg: app.Msg, other: str, other_msg: app.Msg) {
+    let pad = ui.Insets { left: MARGIN - BLEED_X, top: 16.0 - BLEED_Y, right: MARGIN, bottom: 28.0 - BLEED_Y }
+    v.row("footer", ui.Box { pad, ..app.footer(28.0 - BLEED_X) }) { mut v =>
+        app.stamp_button(mut v, stamp, "main", main, CONTENT_W - 28.0 - app.link_width(other), enabled, main_msg)
+        app.link(mut v, "other", other, other, true, other_msg)
+    }
+}
+
+priv fn clean(mut v: ui.View<app.Msg>, s: app.State, tex: app.Textures) {
+    let total = s.total_mb()
+    let total_text = app.size_text(total)
+    v.col("body", app.body(32.0)) { mut v =>
+        app.headline(mut v, tex, "total", total_text, if total == 0 { SOFT } else { RED }, 88.0, 92.0)
+        v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
+        v.row("promise", ui.Box { gap: 7.4 }) { mut v =>
+            app.write_inline(mut v, "what", "para borrar.", INK)
+            app.write_inline(mut v, "safe", "tus archivos personales no se tocan.", SOFT)
+        }
+        v.spacer("gap2", .Fill, .Fixed { pt: 24.0 })
+        for ix in 0..CATEGORY_COUNT { app.category(mut v, ix, s.picked[ix], tex) }
+        v.spacer("gap3", .Fill, .Fixed { pt: 8.0 })
+        app.write(mut v, "note", OPEN_APP_NOTE, SOFT, 22.0, 13.0)
+    }
+    app.actions(mut v, tex.stamp_red, "borrar ${total_text}", total > 0, .AskClean, "ver archivos", .NotDesigned)
+}
+
+priv fn category(mut v: ui.View<app.Msg>, ix: u64, picked: bool, tex: app.Textures) {
+    let name = CATEGORIES[ix].name
+    let size = app.size_text(CATEGORIES[ix].mb)
+    let ink = if picked { INK } else { SOFT }
+    // The bar compares sizes: 1640 MB, the largest sample, fills the track.
+    let percent = std.num.max(2, (CATEGORIES[ix].mb * 10 + 82) / 164)
+    v.stack_ix(ix, ui.Box { h: .Fixed { pt: 46.0 } }) { mut v =>
+        app.row_switch(mut v, "${name}, ${size}", picked, .Pick(ix))
+        v.row("face", ui.Box { style: app.ring(mut v), h: .Fill, gap: 14.0, align: .Center }) { mut v =>
+            v.decorative()
+            app.tick_box(mut v, picked)
+            v.row("name", app.fixed(180.0, 22.0)) { mut v => app.write(mut v, "text", name, ink) }
+            app.track(mut v, tex, 196.0, if picked { percent.to_f32() } else { 0.0 })
+            v.row("size", ui.Box { justify: .End, ..app.fixed(64.0, 22.0) }) { mut v => app.write_inline(mut v, "text", size, ink) }
+        }
+    }
+}
+
+priv fn confirm(mut v: ui.View<app.Msg>, s: app.State, tex: app.Textures) {
+    let total = app.size_text(s.total_mb())
+    v.col("body", app.body(36.0)) { mut v =>
+        app.question(mut v, tex, total)
+        v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
+        app.paragraph(mut v, "warning", "no pasa por la papelera. las apps vuelven a crear estos archivos cuando los necesitan.", SOFT)
+        v.spacer("gap2", .Fill, .Fixed { pt: 24.0 })
+        for ix in 0..CATEGORY_COUNT {
+            if !s.picked[ix] { continue }
+            v.row_ix(ix, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center }) { mut v =>
+                app.write(mut v, "name", CATEGORIES[ix].name, INK)
+                app.write_inline(mut v, "size", app.size_text(CATEGORIES[ix].mb), INK)
+            }
+        }
+        v.spacer("gap3", .Fill, .Fixed { pt: 24.0 })
+        app.paragraph(mut v, "changed", "si algo cambió desde el análisis o está en uso, queda como está.", SOFT)
+    }
+    app.actions(mut v, tex.stamp_red, "borrar ${total}", true, .Clean, "cancelar", .Back)
+}
+
+/// "¿BORRAR 3,4 GB?" with the size in red. Mixed colors need one text per color.
+priv fn question(mut v: ui.View<app.Msg>, tex: app.Textures, total: str) {
+    let ink = v.style(ui.Style { color: .Some(app.color(INK)), font: app.font(FACE_TITLE, 44.0, 52.0) })
+    let red = v.style(ui.Style { color: .Some(app.color(RED)), font: app.font(FACE_TITLE, 44.0, 52.0) })
+    app.worn(mut v, tex, "question", 52.0) { mut v =>
+        v.row("words", ui.Box { h: .Fill }) { mut v =>
+            v.text_box("ask", "¿BORRAR ", .Hug, .Fixed { pt: 52.0 }, ink)
+            v.text_box("total", total, .Hug, .Fixed { pt: 52.0 }, red)
+            v.text_box("mark", "?", .Hug, .Fixed { pt: 52.0 }, ink)
+        }
+    }
+}
+
+priv fn done(mut v: ui.View<app.Msg>, s: app.State, tex: app.Textures) {
+    v.col("body", app.body(32.0)) { mut v =>
+        app.headline(mut v, tex, "total", app.size_text(s.total_mb()), INK, 88.0, 92.0)
+        v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
+        app.write(mut v, "what", "borrados.", INK)
+        v.spacer("gap2", .Fill, .Fixed { pt: 48.0 })
+        app.write(mut v, "kept", KEPT, INK)
+        app.write(mut v, "why", KEPT_WHY, SOFT)
+    }
+    app.actions(mut v, tex.stamp_ink, "listo", true, .Back, "ver detalle", .NotDesigned)
+}
+
+priv fn tune(mut v: ui.View<app.Msg>, s: app.State, tex: app.Textures) {
+    let count = s.change_count()
+    v.col("body", app.body(28.0)) { mut v =>
+        app.section(mut v, "startup", "se abren con windows")
+        for ix in 0..STARTUP_COUNT { app.tweak(mut v, ix, s.tweak_on(ix), tex) }
+        v.spacer("gap", .Fill, .Fixed { pt: 24.0 })
+        app.section(mut v, "settings", "ajustes")
+        for ix in STARTUP_COUNT..TWEAK_COUNT { app.tweak(mut v, ix, s.tweak_on(ix), tex) }
+    }
+    v.row("footer", app.footer(0.0)) { mut v =>
+        app.write(mut v, "changes", app.changes_text(count), SOFT)
+        app.link(mut v, "undo", "deshacer todo", "deshacer todo", count > 0, .UndoAll)
+    }
+}
+
+priv fn section(mut v: ui.View<app.Msg>, key: str, title: str) {
+    let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), font: app.font(FACE_BOLD, 14.0, 20.0) })
+    v.stack(key, ui.Box { h: .Fixed { pt: 20.0 } }) { mut v =>
+        v.text_box("title", title, .Fill, .Fill, hidden)
+        v.describe_heading()
+        app.spaced(mut v, "face", title.upper(), INK, 14.0, FACE_BOLD)
+    }
+}
+
+priv fn tweak(mut v: ui.View<app.Msg>, ix: u64, on: bool, tex: app.Textures) {
+    let name = TWEAKS[ix].name
+    v.stack_ix(ix, ui.Box { h: .Fixed { pt: 40.0 } }) { mut v =>
+        app.row_switch(mut v, name, on, .Flip(ix))
+        // Two points wider than the page: the ink of the chip bleeds that much.
+        v.row("face", ui.Box { style: app.ring(mut v), align: .Center, ..app.fixed(CONTENT_W + 2.0, 40.0) }) { mut v =>
+            v.decorative()
+            app.write(mut v, "name", name, INK)
+            app.chip(mut v, on, tex)
+        }
+    }
+}
+
+priv fn chip(mut v: ui.View<app.Msg>, on: bool, tex: app.Textures) {
+    let style = v.style(ui.Style { color: .Some(app.color(if on { BG } else { SOFT })), font: app.font(FACE_BOLD, 14.0, 22.0), text_align: .Some(.Center) })
+    v.stack("chip", app.fixed(48.0, 26.0)) { mut v =>
+        if on { v.image("ink", ui.Size { w: 48.0, h: 26.0 }, tex.chip) }
+        v.col("face", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+            v.text_box("word", if on { "sí" } else { "no" }, .Fill, .Fixed { pt: 22.0 }, style)
+        }
+    }
+}
+
+priv fn advanced(mut v: ui.View<app.Msg>) {
+    let rule = v.style(ui.Style { bg: .Some(app.color(RULE)) })
+    v.col("body", app.body(28.0)) { mut v =>
+        app.paragraph(mut v, "intro", "no entra en la limpieza normal. va de a uno, y windows te pide permiso.", SOFT)
+        v.spacer("gap", .Fill, .Fixed { pt: 16.0 })
+        for ix in 0..EXTRAS.len() {
+            let name = EXTRAS[ix].name
+            v.col_ix(ix, ui.Box { h: .Fixed { pt: 85.0 } }) { mut v =>
+                v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
+                v.row("item", ui.Box { h: .Fill, gap: 20.0, align: .Center }) { mut v =>
+                    v.col("text", ui.Box {}) { mut v =>
+                        v.row("what", ui.Box { gap: 7.4 }) { mut v =>
+                            app.write_inline(mut v, "name", name, INK)
+                            app.write_inline(mut v, "size", app.size_text(EXTRAS[ix].mb), SOFT)
+                        }
+                        app.write(mut v, "loss", EXTRAS[ix].loss, RED, 19.0, 13.0)
+                    }
+                    app.link(mut v, "delete", "borrar", "borrar ${name}", true, .AskExtra(ix))
+                }
+            }
+        }
+    }
+}
+
+priv fn warn(mut v: ui.View<app.Msg>, extra: u64, agreed: bool, tex: app.Textures) {
+    let loss = EXTRAS[extra].loss
+    let rest = "ocupa ${app.size_text(EXTRAS[extra].mb)}. no se puede deshacer."
+    let title = "¿BORRAR ${EXTRAS[extra].name.upper()}?"
+    let (same_line, next_line) = app.wrap_at(rest, LINE_CHARS - std.text.char_count(loss) - 1)
+    v.col("body", app.body(36.0)) { mut v =>
+        app.headline(mut v, tex, "question", title, INK, 44.0, 52.0)
+        v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
+        v.row("loss", ui.Box { gap: 7.4 }) { mut v =>
+            app.write_inline(mut v, "what", loss, RED)
+            app.write_inline(mut v, "size", same_line, SOFT)
+        }
+        app.write(mut v, "final", next_line, SOFT)
+        v.spacer("gap2", .Fill, .Fixed { pt: 28.0 })
+        v.stack("agree", ui.Box { h: .Fixed { pt: 46.0 } }) { mut v =>
+            app.row_switch(mut v, "lo entiendo, borralo igual", agreed, .Agree)
+            v.row("face", ui.Box { style: app.ring(mut v), h: .Fill, gap: 14.0, align: .Center }) { mut v =>
+                v.decorative()
+                app.tick_box(mut v, agreed)
+                app.write(mut v, "text", "lo entiendo, borralo igual", INK)
+            }
+        }
+    }
+    app.actions(mut v, tex.stamp_red, "borrar como administrador", agreed, .DeleteExtra, "cancelar", .Back)
+}
