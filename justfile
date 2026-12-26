@@ -49,8 +49,11 @@ regressions: tools-build
 links: tools-build
     ./target/tools/ezt.exe check links
 
+formal:
+    Set-Location formal/gate; blood test; exit $LASTEXITCODE
+
 integrate branch sha: tools-build
     ./target/tools/ezt.exe integrate {{branch}} {{sha}}
 
 [parallel]
-check-all: blood-gates size-check line-endings spec-names just-recipes toolchain architecture deletion-gateway features regressions links
+check-all: blood-gates size-check line-endings spec-names just-recipes toolchain architecture deletion-gateway features regressions links formal

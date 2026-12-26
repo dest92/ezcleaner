@@ -10,7 +10,7 @@ fn required_gates() -> Vec<str> {
         "check", "lint", "test",
         "size-check", "line-endings", "spec-names", "just-recipes",
         "toolchain", "architecture", "deletion-gateway", "features",
-        "regressions", "links",
+        "regressions", "links", "formal",
     ]
 }
 

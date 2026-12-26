@@ -62,11 +62,11 @@ test "just-recipes validates AGENTS mentions and check-all coverage" {
     let agents_ok = "Run `just check-all` or `just integrate <branch> <sha>`.\n"
     assert check_just_recipes(agents_ok, full_justfile("check-all: ${gates}")).is_empty()
 
-    let grp = "blood-gates: check lint test\n\n[parallel]\ncheck-all: blood-gates size-check line-endings spec-names just-recipes toolchain architecture deletion-gateway features regressions links"
+    let grp = "blood-gates: check lint test\n\n[parallel]\ncheck-all: blood-gates size-check line-endings spec-names just-recipes toolchain architecture deletion-gateway features regressions links formal"
     assert check_just_recipes("Run `just check-all`.\n", full_justfile(grp)).is_empty()
 
     assert has_msg(check_just_recipes("Run `just ghost-task`.\n", full_justfile("check-all: ${gates}")), "ghost-task")
-    let partial = "check-all: check lint test size-check line-endings spec-names just-recipes toolchain architecture deletion-gateway features links"
+    let partial = "check-all: check lint test size-check line-endings spec-names just-recipes toolchain architecture deletion-gateway features links formal"
     assert has_msg(check_just_recipes("Run `just check-all`.\n", full_justfile(partial)), "regressions")
 }
 

@@ -18,8 +18,9 @@ fn symbol_allowed_files(sym: str) -> Vec<str> {
         "RegGetValueW" | "RegOpenKeyExW" | "RegEnumKeyExW" | "RegEnumValueW" |
         "RegCloseKey" => ["platform/win.blood"],
         "ez_mask" | "ez_font" | "ez_render_in_software" | "ez_wait_for_input" |
-        "ez_wait_for_frame" | "ez_wait_plain" | "ez_release" | "ez_repeat_pointer" |
-        "ez_dress_window" | "ez_animations_enabled" => ["app/main.blood"],
+        "ez_wait_for_frame" | "ez_wait_plain" | "ez_release" | "ez_deny_timer" |
+        "ez_holds_timer" | "ez_repeat_pointer" | "ez_dress_window" |
+        "ez_animations_enabled" => ["app/main.blood"],
         _ => [],
     }
 }
@@ -115,7 +116,7 @@ fn allowed_c_calls(rel: str) -> Option<Vec<str>> {
             "CloseHandle", "CreateIconFromResourceEx", "CreateWaitableTimerExW",
             "DestroyIcon", "DwmSetWindowAttribute", "EnumThreadWindows",
             "GetCurrentProcess", "GetCurrentThreadId", "GetCursorPos",
-            "GetFileAttributesW", "GetModuleFileNameW", "GetProcessAffinityMask",
+            "GetFileAttributesW", "GetHandleInformation", "GetModuleFileNameW", "GetProcessAffinityMask",
             "GetWindowLongPtrW", "GetWindowThreadProcessId", "MAKELPARAM",
             "memcpy", "MsgWaitForMultipleObjectsEx", "PostMessageW", "RGB",
             "ScreenToClient", "SendMessageW", "SetEnvironmentVariableW",
