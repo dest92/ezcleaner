@@ -88,7 +88,7 @@ The app may offer to reset a damaged journal, with an explicit confirmation of i
 v1 changes four settings of the current user (file extensions, hidden items, dark mode, mouse acceleration). It may list startup entries read-only. Changing them is blocked until a VM proves the undocumented `StartupApproved` format and this contract is updated.
 
 - Before writing, save and flush the user's SID, the setting, and the existence, type and exact bytes both before and after, with a checksum. If that fails, write nothing. These records live in their own file until undone, and it must pass the same checks as the journal before every use.
-- Undo only while the live value still equals what we wrote. Restore the exact bytes and type, or the original absence, and verify. Otherwise change nothing and report the conflict.
+- Undo only while the live value still equals what we wrote. Restore the exact bytes and type, or the original absence, and verify. Otherwise change nothing and report the conflict. Only an explicit answer from the user, valid for exactly the values shown, may then restore the earlier state or keep the current one.
 - A change of several values that fails midway rolls back in reverse order. If that fails too, report it and never retry alone.
 - Skip a setting that a policy controls, or when that is unknown. Never restart Explorer.
 
