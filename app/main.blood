@@ -5,15 +5,20 @@ priv extern service Native {
     fn mask(ix: u64, mut out: [u8]) -> u64 = "ez_mask"
     fn font(ix: u64, mut out: [u8]) -> u64 = "ez_font"
     fn render_in_software() -> u64 = "ez_render_in_software"
+    fn wait_for_input(ns: u64) = "ez_wait_for_input"
+    fn dress_window() = "ez_dress_window"
+    fn animations_enabled() -> u64 = "ez_animations_enabled"
 }
 
 /// Order of the masks in native.c; sizes in pixels as packed by assets/pack.py.
-priv const BAR: app.Mask = app.Mask { ix: 0, w: 400, h: 36 }
-priv const CHIP: app.Mask = app.Mask { ix: 1, w: 96, h: 52 }
-priv const GRIME: app.Mask = app.Mask { ix: 2, w: 560, h: 700 }
-priv const SPLAT: app.Mask = app.Mask { ix: 3, w: 620, h: 460 }
-priv const STAMP: app.Mask = app.Mask { ix: 4, w: 960, h: 104 }
-priv const WEAR: app.Mask = app.Mask { ix: 5, w: 1120, h: 220 }
+priv const BAR_MASK: app.Mask = app.Mask { ix: 0, w: 400, h: 36 }
+priv const CHIP_MASK: app.Mask = app.Mask { ix: 1, w: 96, h: 52 }
+priv const GRIME_MASK: app.Mask = app.Mask { ix: 2, w: 560, h: 700 }
+priv const SPLAT_MASK: app.Mask = app.Mask { ix: 3, w: 620, h: 460 }
+priv const STAMP_MASK: app.Mask = app.Mask { ix: 4, w: 960, h: 104 }
+priv const WEAR_MASK: app.Mask = app.Mask { ix: 5, w: 1120, h: 220 }
+priv const HATCH_MASK: app.Mask = app.Mask { ix: 6, w: 392, h: 28 }
+priv const MARK_MASK: app.Mask = app.Mask { ix: 7, w: 150, h: 6 }
 priv const PACKED_MAX_BYTES: u64 = 128 * 1024
 priv const PATH_MAX_BYTES: u64 = 4096
 
@@ -24,11 +29,13 @@ priv struct Mask {
     h: u64
 }
 
-/// Whether the ink stays where the mask is opaque or where it is transparent.
+/// How a mask becomes an image: ink where it is opaque, ink where it is clear, or ink already
+/// blended over the page color.
 @derive(Copy, Eq)
 priv enum Keep {
     Ink
     Holes
+    Page
 }
 
 priv fn upload(mut w: ui.Window, mask: app.Mask, rgb: u32, keep: app.Keep) -> ui.ImageId needs { ui.WindowHost, app.Native } {
@@ -42,23 +49,34 @@ priv fn upload(mut w: ui.Window, mask: app.Mask, rgb: u32, keep: app.Keep) -> ui
     if alpha.len() != mask.w * mask.h { return ui.ImageId.none() }
     let rgba: Vec<u8> = Vec.with_capacity(alpha.len() * 4)
     for a in alpha {
-        rgba.push((rgb >> 16).to_u8())
-        rgba.push((rgb >> 8).to_u8())
-        rgba.push(rgb.to_u8())
-        rgba.push(if keep is .Ink { a } else { 255 - a })
+        for shift in [16u32, 8u32, 0u32] { rgba.push(if keep is .Page { channel(BG, rgb, a, shift) } else { (rgb >> shift).to_u8() }) }
+        rgba.push(match keep {
+            .Ink => a
+            .Holes => 255 - a
+            .Page => 255
+        })
     }
     w.upload_image(rgba, mask.w, mask.h)
 }
 
+/// One channel of `ink` laid over `paper` with opacity `alpha`, as a browser blends them.
+priv fn channel(paper: u32, ink: u32, alpha: u8, shift: u32) -> u8 {
+    let under = (paper >> shift) & 0xFF
+    let over = (ink >> shift) & 0xFF
+    ((under * (255 - alpha.to_u32()) + over * alpha.to_u32() + 127) / 255).to_u8()
+}
+
 priv fn load_textures(mut w: ui.Window) -> app.Textures needs { ui.WindowHost, app.Native } {
     app.Textures {
-        bar: upload(mut w, BAR, RED, .Ink)
-        chip: upload(mut w, CHIP, INK, .Ink)
-        grime: upload(mut w, GRIME, DUST, .Ink)
-        splat: upload(mut w, SPLAT, RED, .Ink)
-        stamp_red: upload(mut w, STAMP, RED, .Ink)
-        stamp_ink: upload(mut w, STAMP, INK, .Ink)
-        wear: upload(mut w, WEAR, BG, .Holes)
+        bar: upload(mut w, BAR_MASK, RED, .Ink)
+        chip: upload(mut w, CHIP_MASK, INK, .Ink)
+        page: upload(mut w, GRIME_MASK, INK, .Page)
+        splat: upload(mut w, SPLAT_MASK, RED, .Ink)
+        stamp_red: upload(mut w, STAMP_MASK, RED, .Ink)
+        stamp_ink: upload(mut w, STAMP_MASK, INK, .Ink)
+        wear: upload(mut w, WEAR_MASK, BG, .Holes)
+        hatch: upload(mut w, HATCH_MASK, HATCH_LIT, .Ink)
+        mark: upload(mut w, MARK_MASK, RED, .Ink)
     }
 }
 
@@ -78,8 +96,46 @@ priv fn declare(mut shell: ui.app.Shell<ui.app.Main, app.Msg>) {
             initial_size: ui.app.Size.new(WINDOW_W, WINDOW_H)
             min: .Some(ui.app.Size.new(WINDOW_W, WINDOW_H))
         }
-        capacity: 1024
     })
+}
+
+/// Where the pointer and the keyboard are, from the last frame on screen.
+priv fn touch_of(scene: ui.Scene<app.Msg>) -> app.Touch {
+    let hover = scene.eph.hover
+    app.Touch {
+        hover
+        focus: if scene.focus_visible() { scene.eph.focus } else { ui.NO_KEY }
+        press: if scene.eph.press == hover { hover } else { ui.NO_KEY }
+    }
+}
+
+/// Takes in the pointer and the keyboard, then draws a frame if one is due. At rest it does
+/// nothing, and while moving it waits for the next frame or for input, whichever is first.
+priv fn animate(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.App) needs { ui.WindowHost, app.Native } {
+    a.motion.enabled = app.Native.animations_enabled() == 1
+    let was_moving = a.motion.is_moving()
+    let touched = app.follow_pointer(mut r, mut a)
+    let is_due = a.motion.wait_ns(ui.WindowHost.now_ns()) == 0
+    if (was_moving && is_due) || (touched && !was_moving) {
+        a.motion.tick(ui.WindowHost.now_ns())
+        r.invalidate(ui.app.MAIN)
+    }
+    let wait_ns = a.motion.wait_ns(ui.WindowHost.now_ns())
+    if wait_ns > 0 { app.Native.wait_for_input(wait_ns) }
+}
+
+/// Lights what is touched and shows the hand over it. Returns whether something changed.
+priv fn follow_pointer(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.App) -> bool needs { ui.WindowHost } {
+    let .Some(slot) = r.find_slot(ui.app.MAIN) else { return false }
+    let leased = r.take_slot(slot)
+    let touched = false
+    if move leased is .Some(w) {
+        defer r.restore_slot(slot, move w)
+        let touch = app.touch_of(w.session.scene)
+        touched = a.motion.touch(touch)
+        let _ = w.sh.set_cursor(if touch.hover == ui.NO_KEY { .Default } else { .Pointer })
+    }
+    touched
 }
 
 /// Runs until the window closes. Returns 0, or 2 if the window could not open.
@@ -91,15 +147,23 @@ priv fn run() -> u8 needs { ui.WindowHost, app.Native } {
     app.declare(mut r.sh)
     r.reconcile_windows()
     if !r.is_open(ui.app.MAIN) { return 2 }
-    let tex = app.Textures {}
-    let _ = r.with_window(ui.app.MAIN) { mut w => tex = app.load_textures(mut w) }
+    app.Native.dress_window()
     let state = app.State.sample()
+    let a = app.App { state, motion: app.Motion.resting(state) }
+    let _ = r.with_window(ui.app.MAIN) { mut w => a.tex = app.load_textures(mut w) }
     while r.next(
-        mut state,
-        { _, mut shell => app.declare(mut shell) },
-        { _, s, mut v => app.draw(s, tex, mut v) },
-        { mut s, move msg, mut _cmds => app.update(mut s, msg) },
-    ) {}
+        mut a,
+        { a, mut shell =>
+            app.declare(mut shell)
+            if a.motion.is_moving() { shell.frame() }
+        },
+        { _, a, mut v => app.draw(a, mut v) },
+        { mut a, move msg, mut _cmds =>
+            let before = a.state
+            app.update(mut a.state, msg)
+            a.motion.react(before, a.state, msg)
+        },
+    ) { app.animate(mut r, mut a) }
     0
 }
 

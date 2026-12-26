@@ -1,8 +1,11 @@
-// The three things pkg/ui needs that Blood code without caps cannot provide: the embedded
-// textures, the path of the bundled fonts, and the switch to software rendering.
+// What the window needs from Windows and pkg/ui does not offer: embedded textures, the path of the
+// bundled fonts, software rendering with few threads, the title bar, and one setting it reads.
+// Nothing here changes the machine: every setter acts on this process or its window only.
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
 
 static const uint8_t BAR[] = {
 #embed "../assets/tex/bar.z"
@@ -23,9 +26,23 @@ static const uint8_t WEAR[] = {
 #embed "../assets/tex/wear.z"
 };
 
+static const uint8_t HATCH[] = {
+#embed "../assets/tex/hatch.z"
+};
+static const uint8_t MARK[] = {
+#embed "../assets/tex/mark.z"
+};
+static const uint8_t ICON_SMALL_PNG[] = {
+#embed "../assets/icon-16.png"
+};
+static const uint8_t ICON_BIG_PNG[] = {
+#embed "../assets/icon-48.png"
+};
+
 static const struct { const uint8_t *data; size_t len; } MASKS[] = {
     { BAR, sizeof BAR }, { CHIP, sizeof CHIP }, { GRIME, sizeof GRIME },
     { SPLAT, sizeof SPLAT }, { STAMP, sizeof STAMP }, { WEAR, sizeof WEAR },
+    { HATCH, sizeof HATCH }, { MARK, sizeof MARK },
 };
 
 // Copies packed mask `ix` and returns its length, or 0 if it does not exist or does not fit.
@@ -35,9 +52,62 @@ uint64_t ez_mask(uint64_t ix, uint8_t *out, size_t cap) {
     return MASKS[ix].len;
 }
 
+// WARP starts one worker per CPU it may use. Each keeps about half a megabyte, and they spin while
+// waiting, so a small animation on 32 CPUs burned a dozen of them. RENDER_CPUS is plenty for this
+// window and it bounds both. The limit is for this whole process and only for it.
+#define RENDER_CPUS 2
+
 // pkg/ui picks the WARP rasterizer when it reads this from the environment of this process.
 uint64_t ez_render_in_software(void) {
+    DWORD_PTR left = 0, system = 0, few = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &left, &system)) {
+        for (int i = 0; i < RENDER_CPUS && left != 0; i++) {
+            few |= left & (~left + 1);
+            left &= left - 1;
+        }
+        if (few != 0) (void)SetProcessAffinityMask(GetCurrentProcess(), few);
+    }
     return SetEnvironmentVariableW(L"BLOOD_UI_FORCE_WARP", L"1") ? 1 : 0;
+}
+
+// Sleeps for `ns` or until there is input, so pacing frames never delays a click. The plain
+// timeouts of Windows are only good to 16 ms, a whole frame, hence the precise timer.
+void ez_wait_for_input(uint64_t ns) {
+    static HANDLE timer;
+    if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    LARGE_INTEGER due = { .QuadPart = -(LONGLONG)(ns / 100) };
+    if (!timer || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) return;
+    (void)MsgWaitForMultipleObjectsEx(1, &timer, 100, QS_INPUT, MWMO_INPUTAVAILABLE);
+}
+
+// The Windows "animation effects" setting. Read only; on if it cannot be read.
+uint64_t ez_animations_enabled(void) {
+    BOOL on = TRUE;
+    return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0) || on ? 1 : 0;
+}
+
+static HICON icon(const uint8_t *png, size_t len, int size) {
+    return CreateIconFromResourceEx((PBYTE)png, (DWORD)len, TRUE, 0x00030000, size, size, 0);
+}
+
+static BOOL CALLBACK dress(HWND window, LPARAM unused) {
+    (void)unused;
+    // The input method keeps hidden windows of its own on this thread.
+    if ((GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) != WS_CAPTION) return TRUE;
+    COLORREF paper = RGB(9, 9, 9);
+    WTA_OPTIONS bare = { .dwFlags = WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON, .dwMask = WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON };
+    (void)DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &paper, sizeof paper);
+    (void)DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &paper, sizeof paper);
+    (void)SetWindowThemeAttribute(window, WTA_NONCLIENT, &bare, sizeof bare);
+    SendMessageW(window, WM_SETICON, ICON_SMALL, (LPARAM)icon(ICON_SMALL_PNG, sizeof ICON_SMALL_PNG, 16));
+    SendMessageW(window, WM_SETICON, ICON_BIG, (LPARAM)icon(ICON_BIG_PNG, sizeof ICON_BIG_PNG, 48));
+    return TRUE;
+}
+
+// Blends the title bar of this thread's windows into the page and sets their icon. The name still
+// shows in the taskbar. Before Windows 11 the bar keeps the system's dark color.
+void ez_dress_window(void) {
+    (void)EnumThreadWindows(GetCurrentThreadId(), dress, 0);
 }
 
 static const wchar_t *const FONTS[] = { L"Anton-Regular.ttf", L"OpenMono-Regular.ttf", L"OpenMono-Bold.ttf" };

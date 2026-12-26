@@ -1,0 +1,183 @@
+/// The controls of the design. Each is a transparent button that owns the click, the focus and the
+/// screen reader text, with its ink drawn on top. Ink moves inside a fixed box, never the layout.
+namespace app
+
+/// Id of the button inside the control being drawn.
+priv fn action_id(v: ui.View<app.Msg>) -> ui.Id { v.scope_id().child("action") }
+
+/// pkg/ui draws the keyboard focus ring around the node that names the focused button.
+priv fn ring(mut v: ui.View<app.Msg>) -> ui.StyleId {
+    let focus_for = action_id(v)
+    v.style(ui.Style { focus_for })
+}
+
+/// The clickable box. When disabled it is only text, so it takes neither clicks nor focus.
+priv fn action(mut v: ui.View<app.Msg>, label: str, enabled: bool, msg: app.Msg) {
+    let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), font: app.font(FACE_BODY, 13.0, 20.0) })
+    if enabled {
+        v.button_box("action", label, .Fill, .Fill, hidden, msg)
+    } else {
+        v.text_box("action", label, .Fill, .Fill, hidden)
+        v.describe(ui.DISABLED, "")
+    }
+}
+
+/// The main button, `w` wide and 46 tall, in a torn block of ink that reaches past it. The ink is
+/// dim where `fill` (0 to 1, from the left) has not arrived.
+pub fn stamp_button(mut v: ui.View<app.Msg>, a: app.App, image: ui.ImageId, label: str, w: f32, enabled: bool, fill: f32, msg: app.Msg) {
+    v.stack("main", app.fixed(w + 2.0 * REACH_X, 46.0 + 2.0 * REACH_Y)) { mut v =>
+        let lit = a.motion.lit(action_id(v))
+        let held = a.motion.held(action_id(v))
+        let drop = 1.5 * held
+        let inset = GROWTH * (1.0 - lit)
+        let size = ui.Size { w: w + 2.0 * (REACH_X - inset), h: 46.0 + 2.0 * (REACH_Y - inset) }
+        let at = ui.Insets { left: inset, top: inset + drop }
+        app.ink(mut v, "dim", at, size, if fill < 1.0 { 1.0 } else { 0.0 }, image, DIMMED)
+        app.ink(mut v, "full", at, size, fill, image, 1.0 - 0.35 * held)
+        app.ink(mut v, "light", at, size, fill, a.tex.stamp_ink, 0.03 * lit * (1.0 - held))
+        app.action(mut v, label, enabled, msg)
+        let pad = ui.Insets { left: REACH_X, top: REACH_Y + drop, right: REACH_X }
+        v.col("face", ui.Box { h: .Fill, pad }) { mut v =>
+            v.decorative()
+            v.row("text", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, justify: .Center }) { mut v =>
+                app.spaced(mut v, "label", label.upper(), app.color(BG), 15.0, FACE_BOLD)
+            }
+        }
+        v.col("ring", ui.Box { h: .Fill, style: app.ring(mut v) }) { mut v => v.decorative() }
+    }
+}
+
+/// `image` at `at`, showing only its first `part` from the left.
+priv fn ink(mut v: ui.View<app.Msg>, key: str, at: ui.Insets, size: ui.Size, part: f32, image: ui.ImageId, opacity: f32) {
+    if part <= 0.0 || opacity <= 0.0 { return }
+    let clip = v.style(ui.Style { clip_children: true })
+    let style = v.style(ui.Style { opacity })
+    v.col(key, ui.Box { h: .Fill, pad: at }) { mut v =>
+        v.decorative()
+        v.row("part", ui.Box { style: clip, ..app.fixed(size.w * part, size.h) }) { mut v => v.image_styled("ink", size, image, style) }
+    }
+}
+
+/// Width of `link` for `text`.
+pub fn link_width(text: str) -> f32 { app.text_width(std.text.char_count(text), 14.0) + 8.0 }
+
+/// An underlined text button. `label` is what a screen reader says.
+pub fn link(mut v: ui.View<app.Msg>, a: app.App, key: str, text: str, label: str, enabled: bool, msg: app.Msg) {
+    let w = app.link_width(text)
+    v.stack(key, app.fixed(w, 46.0)) { mut v =>
+        let lit = a.motion.lit(action_id(v))
+        let line = v.style(ui.Style { bg: .Some(app.blend(LINK_LINE, RED, lit)) })
+        let dim = v.style(ui.Style { opacity: if enabled { 1.0 } else { DIMMED } })
+        app.action(mut v, label, enabled, msg)
+        v.col("face", ui.Box { h: .Fill, pad: ui.Insets { left: 4.0, top: 12.0 }, style: app.ring(mut v) }) { mut v =>
+            v.decorative()
+            v.col("ink", ui.Box { style: dim }) { mut v =>
+                app.write(mut v, "text", text, app.color(INK))
+                v.rect("line", ui.Box { style: line, ..app.fixed(w - 8.0, 1.0 + lit) })
+            }
+        }
+    }
+}
+
+/// Id of `link` `key` inside the scope being drawn.
+pub fn link_id(v: ui.View<app.Msg>, key: str) -> ui.Id { v.scope_id().child(key).child("action") }
+
+/// A row that is one switch, `h` tall. `face` draws it and gets how lit it is.
+pub fn row_switch(mut v: ui.View<app.Msg>, a: app.App, key: str, h: f32, label: str, checked: bool, msg: app.Msg, face: |mut ui.View<app.Msg>, f32| -> ()) {
+    v.stack(key, ui.Box { h: .Fixed { pt: h } }) { mut v =>
+        let lit = a.motion.lit(action_id(v))
+        app.action(mut v, label, true, msg)
+        v.describe_switch(checked)
+        v.row("face", ui.Box { h: .Fill, gap: 14.0, align: .Center, style: app.ring(mut v) }) { mut v =>
+            v.decorative()
+            face(mut v, lit)
+        }
+    }
+}
+
+/// The 14 pt square of a checkbox. A new tick lands from `scale` times its size.
+pub fn tick_box(mut v: ui.View<app.Msg>, checked: bool, scale: f32) {
+    let style = v.style(ui.Style {
+        bg: .Some(if checked { app.color(RED) } else { ui.Color.clear() })
+        border: .Some(app.color(if checked { RED } else { BOX_EDGE }))
+        border_w: 1.0
+        scale
+    })
+    v.rect("tick", ui.Box { style, ..app.fixed(14.0, 14.0) })
+}
+
+/// Hatched track 196 wide with an ink bar over its first `part` (0 to 1).
+pub fn track(mut v: ui.View<app.Msg>, tex: app.Textures, part: f32, lit: f32) {
+    let clip = v.style(ui.Style { clip_children: true })
+    let hatch = v.style(ui.Style { opacity: HATCH_REST + (1.0 - HATCH_REST) * 0.5 * lit })
+    v.stack("track", app.fixed(196.0, 18.0)) { mut v =>
+        v.col("hatch", ui.Box { h: .Fill, pad: ui.Insets { top: 2.0 } }) { mut v =>
+            v.image_styled("lines", ui.Size { w: 196.0, h: 14.0 }, tex.hatch, hatch)
+        }
+        if part > 0.0 {
+            v.row("bar", ui.Box { style: clip, ..app.fixed(196.0 * part, 18.0) }) { mut v =>
+                v.image("ink", ui.Size { w: 200.0, h: 18.0 }, tex.bar)
+            }
+        }
+    }
+}
+
+/// "sí" on a chip of ink or "no" on paper. The chip stamps in and fades out with `shown`.
+pub fn chip(mut v: ui.View<app.Msg>, tex: app.Textures, on: bool, shown: f32, scale: f32) {
+    let ink = if on { app.color(BG) } else { app.color(SOFT) }
+    let word = v.style(ui.Style { color: .Some(ink), font: app.font(FACE_BOLD, 14.0, 22.0), text_align: .Some(.Center) })
+    let stamp = v.style(ui.Style { opacity: shown, scale })
+    v.stack("chip", app.fixed(48.0, 26.0)) { mut v =>
+        if shown > 0.0 { v.image_styled("ink", ui.Size { w: 48.0, h: 26.0 }, tex.chip, stamp) }
+        v.col("face", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+            v.text_box("word", if on { "sí" } else { "no" }, .Fill, .Fixed { pt: 22.0 }, word)
+        }
+    }
+}
+
+priv const TAB_NAMES: [str; 3] = ["limpiar", "optimizar", "avanzado"]
+priv const TAB_TARGETS: [app.Tab; 3] = [.Clean, .Tune, .Advanced]
+priv const TAB_GAP: f32 = 22.0
+
+/// The three tabs and the red stroke, which slides to the selected one.
+pub fn tabs(mut v: ui.View<app.Msg>, a: app.App, selected: app.Tab) {
+    v.stack("tabs", ui.Box { w: .Hug, h: .Fixed { pt: 44.0 } }) { mut v =>
+        v.row("names", ui.Box { w: .Hug, gap: TAB_GAP }) { mut v =>
+            for i in 0..3u64 { app.tab(mut v, a, TAB_NAMES[i], TAB_TARGETS[i], TAB_TARGETS[i] == selected) }
+        }
+        let (x, w) = app.stroke_place(a.motion.value(TAB))
+        v.col("stroke", ui.Box { w: .Fixed { pt: x + w }, pad: ui.Insets { left: x, top: 32.0 } }) { mut v =>
+            v.decorative()
+            v.image("ink", ui.Size { w, h: 3.0 }, a.tex.mark)
+        }
+    }
+}
+
+/// Left edge and width of the stroke at `place`, where 0, 1 and 2 are the tabs.
+pub fn stroke_place(place: f32) -> (f32, f32) {
+    let left: u64 = if place < 1.0 { 0 } else { 1 }
+    let part = place - left.to_f32()
+    let x: f32 = 0.0
+    for i in 0..left { x += app.spaced_width(TAB_NAMES[i], 13.0) + TAB_GAP }
+    let here = app.spaced_width(TAB_NAMES[left], 13.0)
+    let next = app.spaced_width(TAB_NAMES[left + 1], 13.0)
+    (x + (here + TAB_GAP) * part, here + (next - here) * part)
+}
+
+priv fn tab(mut v: ui.View<app.Msg>, a: app.App, name: str, target: app.Tab, is_selected: bool) {
+    let w = app.spaced_width(name, 13.0)
+    v.stack(name, app.fixed(w, 44.0)) { mut v =>
+        let lit = a.motion.lit(action_id(v))
+        app.action(mut v, name, true, .Open(target))
+        v.describe(if is_selected { ui.SELECTED } else { 0u8 }, "")
+        v.col("face", ui.Box { h: .Fill, pad: ui.Insets { top: 8.0 }, style: app.ring(mut v) }) { mut v =>
+            v.decorative()
+            app.spaced(mut v, "text", name.upper(), if is_selected { app.color(INK) } else { app.blend(SOFT, INK, lit) }, 13.0, FACE_BODY)
+            v.spacer("gap", .Fill, .Fixed { pt: 6.0 })
+            v.stack("line", app.fixed(w, 1.0)) { mut v =>
+                v.rect("rest", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(if is_selected { ui.Color.clear() } else { app.color(TAB_OFF) }) }) })
+                if !is_selected && lit > 0.0 { v.rect("drawn", ui.Box { style: v.style(ui.Style { bg: .Some(app.color(INK)) }), ..app.fixed(w * lit, 1.0) }) }
+            }
+        }
+    }
+}

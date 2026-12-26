@@ -1,7 +1,7 @@
 /// Keyboard and layout checks on the real screens, without a window.
 namespace app
 
-priv fn paint(s: app.State, mut v: ui.View<app.Msg>) { app.draw(s, app.Textures {}, mut v) }
+priv fn paint(s: app.State, mut v: ui.View<app.Msg>) { app.draw(app.App { state: s, motion: app.Motion.resting(s) }, mut v) }
 
 priv fn handle(mut s: app.State, move msg: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
     app.update(mut s, msg)
@@ -79,4 +79,52 @@ test "text breaks at the last space that fits" {
     assert app.wrap_at("uno dos tres", 12) == ("uno dos tres", "")
     assert app.wrap_at("uno dos tres", 11) == ("uno dos", "tres")
     assert app.wrap_at("¿BORRAR WINDOWS ANTERIOR?", TITLE_CHARS) == ("¿BORRAR WINDOWS", "ANTERIOR?")
+}
+
+priv fn point(mut w: ui.Scene<app.Msg>, mut s: app.State, ev: ui.Input) {
+    w.input_with(mut s, ev, paint, handle)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, paint)
+}
+
+test "the main button acts only when released on it" {
+    let s = showing(.Confirm)
+    let w = opened(s)
+    point(mut w, mut s, .Move { x: 200.0, y: 625.0 })
+    point(mut w, mut s, .Down { x: 200.0, y: 625.0 })
+    assert s.screen is .Confirm
+    point(mut w, mut s, .Move { x: 200.0, y: 300.0 })
+    point(mut w, mut s, .Up { x: 200.0, y: 300.0 })
+    assert s.screen is .Confirm
+    point(mut w, mut s, .Down { x: 200.0, y: 625.0 })
+    point(mut w, mut s, .Up { x: 200.0, y: 625.0 })
+    assert s.screen is .Done
+}
+
+test "the disabled delete button is not under the pointer and does nothing" {
+    let s = showing(.Warn { extra: 0, agreed: false })
+    let w = opened(s)
+    point(mut w, mut s, .Move { x: 200.0, y: 625.0 })
+    assert w.eph.hover == ui.NO_KEY
+    point(mut w, mut s, .Down { x: 200.0, y: 625.0 })
+    point(mut w, mut s, .Up { x: 200.0, y: 625.0 })
+    assert s.screen == app.Screen.Warn { extra: 0, agreed: false }
+}
+
+test "the whole category row is the target" {
+    for x in [34.0f32, 220.0f32, 350.0f32, 525.0f32] {
+        let s = showing(.Clean)
+        let w = opened(s)
+        point(mut w, mut s, .Down { x, y: 390.0 })
+        point(mut w, mut s, .Up { x, y: 390.0 })
+        assert s.picked[3]
+    }
+}
+
+test "the tab stroke starts and ends on its tabs" {
+    assert app.stroke_place(0.0) == (0.0, app.spaced_width("limpiar", 13.0))
+    let (x, w) = app.stroke_place(2.0)
+    assert w == app.spaced_width("avanzado", 13.0)
+    let before = app.spaced_width("limpiar", 13.0) + app.spaced_width("optimizar", 13.0) + 44.0
+    assert std.f32.abs(x - before) < 0.01
 }

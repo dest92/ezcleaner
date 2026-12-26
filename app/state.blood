@@ -42,7 +42,7 @@ pub enum Msg {
 pub struct State {
     pub screen: app.Screen = .Clean
     pub picked: [bool; 6] = [false; 6]
-    pub flipped: [bool; 9] = [false; 9]
+    pub flipped: [bool; 8] = [false; 8]
 }
 
 /// The state the app opens with.
@@ -81,7 +81,7 @@ pub fn update(mut s: app.State, msg: app.Msg) {
         .Clean => if s.screen is .Confirm { s.screen = .Done }
         .Back => back(mut s)
         .Flip(ix) => if s.screen is .Tune && ix < TWEAK_COUNT { s.flipped[ix] = !s.flipped[ix] }
-        .UndoAll => if s.screen is .Tune { s.flipped = [false; 9] }
+        .UndoAll => if s.screen is .Tune { s.flipped = [false; 8] }
         .AskExtra(ix) => if s.screen is .Advanced && ix < EXTRAS.len() { s.screen = .Warn { extra: ix, agreed: false } }
         .Agree => if s.screen is .Warn { extra, agreed } { s.screen = .Warn { extra, agreed: !agreed } }
         .DeleteExtra => if s.screen is .Warn { agreed: true, .. } { s.screen = .Advanced }

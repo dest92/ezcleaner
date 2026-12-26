@@ -1,0 +1,163 @@
+namespace app
+
+priv const MS: u64 = 1_000_000
+/// The app may have slept for long before an animation starts.
+priv const START: u64 = 5_000 * MS
+
+priv struct Rig {
+    state: app.State
+    motion: app.Motion
+}
+
+priv fn rig() -> app.Rig {
+    let state = app.State.sample()
+    let motion = app.Motion.resting(state)
+    motion.tick(START)
+    app.Rig { state, motion }
+}
+
+priv fn Rig.send(mut r: app.Rig, msg: app.Msg) {
+    let before = r.state
+    app.update(mut r.state, msg)
+    r.motion.react(before, r.state, msg)
+}
+
+test "at rest nothing moves and values mirror the state" {
+    let r = rig()
+    assert !r.motion.is_moving()
+    assert r.motion.value(TOTAL) == 3400.0
+    assert r.motion.value(BAR) == 1.0 && r.motion.value(BAR + 3) == 0.0
+    assert r.motion.value(CHIP) == 1.0 && r.motion.value(CHIP + 1) == 0.0
+}
+
+test "a wipe starts at the first tick, advances and ends exactly" {
+    let r = rig()
+    r.send(.Pick(3))
+    assert r.state.picked[3]
+    assert r.motion.value(BAR + 3) == 0.0 && r.motion.is_moving()
+    r.motion.tick(START + 900 * MS)
+    assert r.motion.value(BAR + 3) == 0.0
+    r.motion.tick(START + 990 * MS)
+    let halfway = r.motion.value(BAR + 3)
+    assert halfway > 0.0 && halfway < 1.0
+    r.motion.tick(START + 2_000 * MS)
+    assert r.motion.value(BAR + 3) == 1.0 && !r.motion.is_moving()
+}
+
+test "an interrupted animation turns back from where it is" {
+    let r = rig()
+    r.send(.Pick(0))
+    r.motion.tick(START)
+    r.motion.tick(START + 60 * MS)
+    let shown = r.motion.value(BAR)
+    assert shown > 0.0 && shown < 1.0
+    r.send(.Pick(0))
+    assert r.motion.value(BAR) == shown
+    r.motion.tick(START + 61 * MS)
+    r.motion.tick(START + 90 * MS)
+    assert r.motion.value(BAR) > shown
+    r.motion.tick(START + 900 * MS)
+    assert r.motion.value(BAR) == 1.0
+}
+
+test "the count passes between both totals and lands on the exact one" {
+    let r = rig()
+    r.send(.Pick(0))
+    r.motion.tick(START)
+    let last: f32 = 3400.0
+    for step in 1..25u64 {
+        r.motion.tick(START + step * 10 * MS)
+        let shown = r.motion.value(TOTAL)
+        assert shown <= last && shown >= 1760.0
+        last = shown
+    }
+    for i in 1..CATEGORY_COUNT { r.send(.Pick(i)) }
+    r.motion.tick(START + 251 * MS)
+    r.motion.tick(START + 501 * MS)
+    assert r.motion.value(TOTAL) == r.state.total_mb().to_f32()
+    assert r.motion.value(TOTAL) == 480.0
+}
+
+test "leaving a control halfway fades it back and then forgets it" {
+    let r = rig()
+    let id = ui.key("a")
+    assert r.motion.touch(app.Touch { hover: id })
+    r.motion.tick(START)
+    r.motion.tick(START + 30 * MS)
+    let shown = r.motion.lit(id)
+    assert shown > 0.0 && shown < 1.0
+    assert r.motion.touch(app.Touch {})
+    assert r.motion.lit(id) == shown
+    r.motion.tick(START + 31 * MS)
+    r.motion.tick(START + 60 * MS)
+    assert r.motion.lit(id) < shown
+    r.motion.tick(START + 500 * MS)
+    assert r.motion.lit(id) == 0.0 && !r.motion.is_moving()
+    assert !r.motion.touch(app.Touch {})
+    assert r.motion.lit.is_empty()
+}
+
+test "keyboard focus lights a control like hover and press is separate" {
+    let r = rig()
+    let id = ui.key("a")
+    let _ = r.motion.touch(app.Touch { focus: id })
+    r.motion.tick(START)
+    r.motion.tick(START + HOVER_MS * MS)
+    assert r.motion.lit(id) == 1.0 && r.motion.held(id) == 0.0
+    let _ = r.motion.touch(app.Touch { focus: id, press: id })
+    r.motion.tick(START + 200 * MS)
+    r.motion.tick(START + 300 * MS)
+    assert r.motion.lit(id) == 1.0 && r.motion.held(id) == 1.0
+}
+
+test "without animation effects every change is instant and hover still lights" {
+    let r = rig()
+    r.motion.enabled = false
+    let id = ui.key("a")
+    r.send(.Pick(0))
+    r.send(.AskClean)
+    r.send(.Clean)
+    let _ = r.motion.touch(app.Touch { hover: id })
+    assert !r.motion.is_moving()
+    assert r.motion.value(BAR) == 0.0 && r.motion.value(TOTAL) == 1760.0
+    assert r.motion.value(SCREEN) == 1.0 && r.motion.value(NUMBER) == 1.0 && r.motion.value(BURST) == 1.0
+    assert r.motion.lit(id) == 1.0
+}
+
+test "only a main action leaves a burst and a warning opens unfilled" {
+    let r = rig()
+    r.send(.Open(.Advanced))
+    assert r.motion.value(BURST) == 1.0
+    r.send(.AskExtra(0))
+    assert r.motion.value(BURST) == 1.0
+    r.send(.Agree)
+    r.motion.tick(START)
+    r.motion.tick(START + 500 * MS)
+    assert r.motion.value(AGREE) == 1.0
+    r.send(.Back)
+    r.send(.AskExtra(1))
+    assert r.motion.value(AGREE) == 0.0
+    r.send(.Agree)
+    r.send(.DeleteExtra)
+    assert r.motion.value(BURST) == 0.0
+}
+
+test "a click during an animation takes effect at once" {
+    let r = rig()
+    r.send(.Open(.Tune))
+    r.send(.Flip(0))
+    r.send(.Flip(0))
+    r.send(.Flip(0))
+    assert !r.state.tweak_on(0)
+    r.send(.Open(.Advanced))
+    assert r.state.screen is .Advanced
+}
+
+test "frames come 60 times a second while moving and none are due at rest" {
+    let r = rig()
+    assert r.motion.wait_ns(START) == 0
+    r.send(.Pick(0))
+    assert r.motion.wait_ns(START) == FRAME_NS
+    assert r.motion.wait_ns(START + 6 * MS) == FRAME_NS - 6 * MS
+    assert r.motion.wait_ns(START + 20 * MS) == 0
+}

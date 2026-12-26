@@ -22,7 +22,7 @@ pub struct Tweak {
 }
 
 pub const CATEGORY_COUNT: u64 = 6
-pub const TWEAK_COUNT: u64 = 9
+pub const TWEAK_COUNT: u64 = 8
 /// The first tweaks are the programs that start with Windows; the rest are settings.
 pub const STARTUP_COUNT: u64 = 4
 
@@ -43,16 +43,15 @@ pub const EXTRAS: [app.Extra; 5] = [
     app.Extra { name: "prefetch", mb: 30, loss: "las apps pueden abrir más lento unos días." },
 ]
 
-pub const TWEAKS: [app.Tweak; 9] = [
+pub const TWEAKS: [app.Tweak; 8] = [
     app.Tweak { name: "discord", enabled: true, flipped: false },
     app.Tweak { name: "spotify", enabled: true, flipped: true },
     app.Tweak { name: "steam", enabled: true, flipped: false },
     app.Tweak { name: "teams", enabled: true, flipped: false },
     app.Tweak { name: "mostrar extensiones de archivo", enabled: false, flipped: true },
-    app.Tweak { name: "buscar en bing desde el menú inicio", enabled: true, flipped: true },
+    app.Tweak { name: "mostrar archivos ocultos", enabled: false, flipped: false },
+    app.Tweak { name: "modo oscuro", enabled: false, flipped: true },
     app.Tweak { name: "aceleración del mouse", enabled: true, flipped: false },
-    app.Tweak { name: "finalizar tarea desde la barra", enabled: false, flipped: false },
-    app.Tweak { name: "teclas especiales con shift x5", enabled: true, flipped: false },
 ]
 
 pub const OPEN_APP_NOTE: str = "discord está abierto. se omite hasta que lo cierres."

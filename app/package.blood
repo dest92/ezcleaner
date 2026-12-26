@@ -9,6 +9,6 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["ez_*"]
-        windows: Link { c_sources: ["native.c"], c_flags: ["-std=c23"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        windows: Link { c_sources: ["native.c"], c_flags: ["-std=c23"], libs: ["dwmapi", "uxtheme", "user32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
 }
