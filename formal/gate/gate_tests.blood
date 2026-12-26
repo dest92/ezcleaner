@@ -76,6 +76,7 @@ fn broken(file: str, out: str, model_lines: u64) -> str fails { Stop } {
     name
 }
 
+@timeout(secs: 180)
 test "model: proofs, axioms and vectors" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
@@ -123,6 +124,7 @@ fn prove(dir: std.r#test.TempDir) needs { std.sys.Fs, std.sys.Process, std.sys.E
     say("${wanted.len()} theorems proved, standard axioms only, vectors current")
 }
 
+@timeout(secs: 180)
 test "model: every weakened guard is caught twice" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
@@ -155,7 +157,8 @@ fn attack_model(dir: std.r#test.TempDir) needs { std.sys.Fs, std.sys.Process, st
             cmds.push(command([lean(), path], ".."))
         }
     }
-    let out = run_all(move cmds, 24)?
+    // 6 here and 2 in the proof test, which may run alongside: never more than 8 Lean processes.
+    let out = run_all(move cmds, 6)?
     let survived: u64 = 0
     let at: u64 = 0
     for x in model_mutants() {
@@ -217,6 +220,7 @@ fn replay(dir: std.r#test.TempDir, sources: Vec<Source>) needs { std.sys.Fs, std
     }
 }
 
+@timeout(secs: 180)
 test "policy: the example agrees with the model" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
@@ -232,6 +236,7 @@ test "policy: the example agrees with the model" {
     }
 }
 
+@timeout(secs: 180)
 test "core: production agrees with the model" {
     provide { std.sys.Host } {
         let list = run_all([command(["git", "ls-files", "-co", "--exclude-standard", "core"], "../..")], 1)?

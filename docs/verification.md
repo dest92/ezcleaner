@@ -18,7 +18,7 @@
 
 ## Run it
 
-Needs Lean 4.37.1 through elan and Blood 0.0.23. It takes about 20 seconds on a 32-thread PC and never runs a cleaner.
+Needs Lean 4.37.1 through elan and Blood 0.0.23. It takes about 20 seconds on a 32-thread PC, runs at most 8 Lean processes at a time, allows each test 180 seconds and never runs a cleaner.
 
 ```powershell
 cd formal/gate; blood test --show-output
