@@ -119,12 +119,15 @@ test "a clean can be cancelled at each row and says what was not tried" {
                 a.send(.Wake, OPENED + 5_000 * MS)
                 a.send(.Clean, OPENED + 5_000 * MS)
                 wait_until(w, mut a, wire, at)
+                // The window knows of every finished row but the last one, and of no other.
+                let _ = attend(mut a, wire, OPENED)
+                assert a.pace.rows + 1 >= at && a.pace.rows <= seen(w).reached
                 a.send(.Cancel, OPENED)
                 let _ = wait_for(mut a, wire)
                 assert a.state.screen is .Done
                 let done = a.report.tally
-                assert done.requested.files == seen(w).reached && done.requested.files >= at && done.requested.files < 34
-                assert done.unattempted == 34 - done.requested.files && done.unknown == 0
+                assert done.removed.files == seen(w).reached && done.removed.files >= at && done.removed.files < 34
+                assert done.unattempted == 34 - done.removed.files && done.unknown == 0
                 wire.hang_up()
                 t.join_ok()
             }

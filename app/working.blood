@@ -19,7 +19,7 @@ pub fn cleaning(mut v: ui.View<app.Msg>, a: app.App) {
             if a.report.is_locked { app.paragraph(mut v, "locked", LOCKED_BEFORE, app.color(INK), room) }
             app.paragraph(mut v, "what", "cada archivo se vuelve a comprobar. si algo cambió o está en uso, queda como está.", app.color(SOFT), room)
             v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
-            app.paragraph(mut v, "steps", if a.state.is_ending { "cancelando: lo que falta queda como está." } else { "comprobaciones hechas: ${a.pace.steps}." }, app.color(INK), room)
+            app.paragraph(mut v, "steps", if a.state.is_ending { "cancelando: lo que falta queda como está." } else { "${a.pace.rows} de ${app.files_text(a.state.total().files)}." }, app.color(INK), room)
         }
     }
     app.actions(mut v, a, a.tex.stamp_ink, "limpiando", false, .Cancel, "cancelar", .Cancel)

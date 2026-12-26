@@ -20,7 +20,7 @@ priv layer platform.Folders.Temp(home: str): platform.Folders needs { platform.F
 }
 
 test "the app's own stack, on real files in a TempDir, finds them, deletes nothing and says so" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("ezc")?
         defer std.r#test.TempDir.close_quiet(move t)
         let home = t.path().replace("/", "\\")
@@ -72,7 +72,7 @@ priv layer platform.Machine.Boss: platform.Machine needs { platform.Machine } {
 }
 
 test "opened as administrator it explains why it stops, and leaves no journal behind" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("ezc")?
         defer std.r#test.TempDir.close_quiet(move t)
         let home = t.path().replace("/", "\\")
@@ -94,7 +94,7 @@ test "opened as administrator it explains why it stops, and leaves no journal be
 }
 
 test "the notice of a build that cannot delete goes with the fence it provides" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.Host } {
         let main = std.sys.Fs.read_text("app/main.blood")?
         assert LOCKED == main.contains("platform.Fence.Shut, platform.Engine.Win") && !main.contains("platform.Native")
     }

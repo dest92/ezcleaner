@@ -17,6 +17,7 @@ test "with unknown rows the result never says that nothing was removed" {
         assert !all.contains("no se borró nada") && !all.contains("0 bytes") && !all.contains("borrados.")
         assert !all.contains("como estaba")
         assert all.contains("SIN CONFIRMAR") && all.contains("34 sin resultado")
+        assert shows(ended(.Removed), ["3,4 GB", "borrados."]) && !words(ended(.Removed)).contains("confirmar")
         for each in [platform.Outcome.Unattempted, .Skipped { reason: .Busy }] {
             assert shows(ended(each), ["0 bytes", "no se borró nada."])
         }
@@ -31,6 +32,15 @@ test "a file that was only requested is never called removed, nor its size freed
         assert all.contains("SIN CONFIRMAR") && all.contains("se pidió borrar 34 archivos")
         assert d.app.report.item(.Row(0)).right == "pedido" && d.app.report.item(.Row(0)).below.contains("sin confirmar")
         assert !d.app.report.summary.contains("borrado")
+    }
+}
+
+test "a clean under way says how many rows are finished, of those that were confirmed" {
+    provide { Still } {
+        let d = waiting(.Work)
+        assert shows(d, ["0 de 34 archivos."])
+        d.app.pace.rows = 12
+        assert shows(d, ["12 de 34 archivos."])
     }
 }
 

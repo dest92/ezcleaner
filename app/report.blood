@@ -126,6 +126,7 @@ pub fn Report.fate(r: app.Report, ix: u64) -> app.Fate {
     let .Some(done) = r.done else { return .Planned }
     if ix >= done.outcomes.len() { return .Unknown }
     match done.outcomes[ix] {
+        .Removed => .Removed
         .Requested => .Requested
         .Skipped { reason } => .Skipped(reason)
         .Unknown => .Unknown

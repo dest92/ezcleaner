@@ -60,7 +60,7 @@ priv layer std.sys.Clock.One: std.sys.Clock needs { std.sys.Clock } {
 /// Its journal is sound the first time it is asked and damaged after that.
 priv layer platform.Engine.One: platform.Engine {
     let asked: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
-    fn run(_c: platform.Confirmed, _go: () -> bool) -> platform.Done fails { platform.Stop } { fail platform.Stop.Journal }
+    fn run(_c: platform.Confirmed, _go: u64 -> bool) -> platform.Done fails { platform.Stop } { fail platform.Stop.Journal }
     fn past() -> platform.Past fails { platform.Stop } {
         if asked.fetch_add(1, .AcqRel) > 0 { fail platform.Stop.Journal }
         platform.Past { unknown: 0, gap: false }
@@ -129,16 +129,16 @@ pub layer platform.Cleaner.Script(move w: std.sync.Shared<std.sync.Mutex<World>>
         leave(w)
     }
 
-    fn clean(t: platform.Ticket, go: () -> bool) -> platform.Done fails { platform.Stop } {
+    fn clean(t: platform.Ticket, go: u64 -> bool) -> platform.Done fails { platform.Stop } {
         let stop = enter(w, if t == p.ticket { "clean" } else { "clean with a wrong ticket" })
         defer leave(w)
         if stop is .Some(why) { fail why }
         let outcomes: Vec<platform.Outcome> = []
         for _ in 0..std.sync.Shared.with_mutex(w, { mut s => s.steps }) {
-            if !go() { outcomes.push(.Unattempted); continue }
+            if !go(outcomes.len()) { outcomes.push(.Unattempted); continue }
             let _ = reach(w)
             std.sync.Shared.with_mutex(w, { mut s => s.reached += 1 })
-            outcomes.push(.Requested)
+            outcomes.push(.Removed)
         }
         platform.Done { outcomes, stopped: .None }
     }

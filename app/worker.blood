@@ -30,8 +30,8 @@ pub struct Pace {
     /// By place in `CATEGORIES`.
     pub sums: [app.Sum; 6] = [app.Sum {}; 6]
     pub place: Option<u64> = .None
-    /// Checks that a clean has made.
-    pub steps: u64 = 0
+    /// Rows that a clean has finished.
+    pub rows: u64 = 0
 }
 
 pub struct Wire {
@@ -102,8 +102,9 @@ priv fn Wire.watch(l: app.Wire, seen: platform.Progress) -> bool {
     !l.stops.load(.Acquire)
 }
 
-priv fn Wire.go(l: app.Wire) -> bool {
-    l.pace.with { mut p => p.steps += 1 }
+/// Notes the rows that a clean has finished. Answers false to cancel it.
+priv fn Wire.go(l: app.Wire, done: u64) -> bool {
+    l.pace.with { mut p => p.rows = done }
     !l.stops.load(.Acquire)
 }
 
@@ -125,7 +126,7 @@ priv fn obey(l: app.Wire, order: app.Order) needs { platform.Cleaner } {
                 for ix in 0..CATEGORY_COUNT { if places[ix] { wanted.push(CATEGORIES[ix]) } }
                 l.tell(.Scanned(platform.Cleaner.scan(wanted, { p => l.watch(p) })?))
             }
-            .Clean(t) => l.tell(.Cleaned(platform.Cleaner.clean(t, { => l.go() })?))
+            .Clean(t) => l.tell(.Cleaned(platform.Cleaner.clean(t, { done => l.go(done) })?))
             .Void => platform.Cleaner.cancel()
             .Mend => l.tell(app.examine())
             .Empty(r) => l.tell(app.empty(r))
