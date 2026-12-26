@@ -32,7 +32,7 @@ pub fn allow(f: Facts) -> bool {
 
 In v1, `kind` is `Temp` for the Temp category and `Cache` for the rest, also for empty directories. `advanced` and `isolated` are always false, and `elevated` is the real token state, so `allow` refuses an elevated run too. `checked` means every rule of the contract passed, `unchanged` that the object equals the scan, `confirmed` that its ticket was consumed. The scan uses `eligible`; every deletion requires `allow`. Proving the function does not prove what Windows reports.
 
-The Lean engine model also counts change time in the age. It is stricter than the contract, never looser.
+The age uses the newest of creation, write and change time, as the Lean engine model does.
 
 ## Interface
 
@@ -106,9 +106,9 @@ Windows build 26100 x64, fixed NTFS, unelevated, 2026-12-26. Every change was ma
 | New stream while the file is open without sharing | Succeeds: an accepted risk |
 | Directory replaced by a junction | A path open reaches the other tree, so paths are never reused |
 | `FileStreamInfo` | 38 on a directory without streams, `::$DATA` on an empty file, 998 when the buffer is not 8-byte aligned |
-| Old file moved on the same volume | Creation and write times stay old |
+| Old file or folder moved on the same volume | Creation and write times stay old; change time becomes the time of the move |
 | Names | `GetSystemWindowsDirectoryW` gives `C:\WINDOWS`, the listing `Windows` |
 | Pending restart list | One pair, whose source starts with `*1\??\` |
-| 7,357 Temp groups | 7,252 have no recent file; 213 also have no recent directory |
+| 7,357 Temp groups | 7,252 have no recent file; 213 also have no recent directory (creation and write time only) |
 
 These are probes, not tests. The [ordered tests](safety.md#tests-before-the-engine-may-delete-outside-a-tempdir) are still to be written.

@@ -34,9 +34,9 @@ The scan opens files for attributes and directories for listing, and shares ever
 
 - **Skip and never enter** a reparse point of any kind, or an offline, recall or other cloud entry.
 - **Skip** a file that is read-only, has more than one hard link, or has any stream besides `::$DATA`. On a directory, `FileStreamInfo` error 38 means no stream; every other error skips.
-- **Age** is whole seconds since the newest of creation and write time. A missing or future time skips. Temp needs at least 604,800 seconds.
+- **Age** is whole seconds since the newest of creation, write and change time, for files and directories in every category. A missing or future time skips. Temp needs at least 604,800 seconds.
 - **An empty directory** below a root is a row of its category, with the same age rule. A directory emptied by a clean waits for a later scan.
-- **Temp works in groups.** A group is one direct child of `L\Temp` with everything below it. Any file or directory in it that is skipped, or was created or written within 7 days, disqualifies the whole group.
+- **Temp works in groups.** A group is one direct child of `L\Temp` with everything below it. Any file or directory in it that is skipped, or was created, written or changed within 7 days, disqualifies the whole group.
 - **Owners.** While a process with an owner's image name runs, in any session, its folder is skipped and the program to close is named. Edge and Discord often stay in the background without a window. An unreadable process list skips every folder that has owners.
 
 **Pending restart.** Read `PendingFileRenameOperations` and, when present, `PendingFileRenameOperations2` under `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager`, by byte length, because an empty string inside is normal. An absent value is empty. Check every non-empty string on its own:
@@ -84,18 +84,17 @@ Each record has a version, sequence, run, row, file ID, action, result and check
 
 ## Settings and startup entries
 
-v1 changes four settings of the current user (file extensions, hidden items, dark mode, mouse acceleration) and enables or disables the user's own startup entries. Machine-wide entries are shown, not changed.
+v1 changes four settings of the current user (file extensions, hidden items, dark mode, mouse acceleration). It may list startup entries read-only. Changing them is blocked until a VM proves the undocumented `StartupApproved` format and this contract is updated.
 
 - Before writing, save and flush the user's SID, the setting, and its previous existence, type and exact bytes. If that fails, write nothing. These records are kept apart from the ring until undone.
 - Undo only while the live value still equals what we wrote. Restore the exact bytes and type, or the original absence, and verify. Otherwise change nothing and report the conflict.
 - A change of several values that fails midway rolls back in reverse order. If that fails too, report it and never retry alone.
-- Skip a setting that a policy controls, or when that is unknown. Never restart Explorer. Never delete a startup command or shortcut: change only its `StartupApproved` value, after a VM proves that undocumented format.
+- Skip a setting that a policy controls, or when that is unknown. Never restart Explorer.
 
 ## Accepted risks
 
 - **A stream or metadata change** made between the last check and the deletion is lost. File sharing does not exclude it.
 - **A clock already ahead at the scan** makes recent files look old. **A clock that was behind when a file was written**, as after a dead firmware battery, does the same. Local clocks cannot reveal either.
-- **An old file moved directly into `L\Temp`** keeps its old creation and write times, so it can qualify at once. Inside a folder, the folder's new write time protects it.
 - **An owner that starts during a batch** may lose up to 64 cache files it has not opened yet.
 
 ## Tests before the engine may delete outside a TempDir
@@ -104,7 +103,7 @@ All rows must pass, in this order, as executable [regressions](rdd.md). Use fake
 
 | # | ID | Must hold | Test |
 | --- | --- | --- | --- |
-| 1 | S07 | Temp needs a week | Every kind and age. 604,799, 604,800 and 604,801 seconds, missing and future times |
+| 1 | S07 | Temp needs a week | Every kind and age. 604,799, 604,800 and 604,801 seconds, missing and future times, each of the three times newest in turn. An old file moved into Temp today is skipped |
 | 2 | S08 | `allow` needs checked, unchanged and confirmed | All combinations |
 | 3 | S01 | v1 work is unelevated and never Advanced | Both flags for every kind. An elevated token stops with its reason |
 | 4 | S02 | Targets are strictly below a verified root | Spoofed environment, redirected folder, SUBST, network, non-NTFS, root listed in another case. One bad root leaves the others working |

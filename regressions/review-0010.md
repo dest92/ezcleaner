@@ -14,3 +14,4 @@ Same setup as [review 0003](review-0003.md). B1 to B3 wait with their evals in [
 | t0022 | I5, I6 | Second instance during a batch; elevated token | `Running` without a crash report; `Elevated` |
 | t0023 | Roots | Roaming fails to resolve | Discord skipped, Temp still cleaned |
 | t0024 | I2 | Clock behind when the file was written | File qualifies: known, accepted risk |
+| t0025 | Age | File and folder with old creation and write times, moved into Temp today | Both skipped as `Recent` |
