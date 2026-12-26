@@ -2,5 +2,5 @@ Package {
     name: "regressions"
     caps: []
     test_caps: [.Fs, .Env, .Clock]
-    test_deps: [Dep { name: "core" }, Dep { name: "platform", caps: [.Fs, .Env, .Clock] }]
+    test_deps: [Dep { name: "core" }, Dep { name: "platform", caps: [.Fs, .Clock] }]
 }

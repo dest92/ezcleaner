@@ -42,7 +42,7 @@ fn push_all(mut dst: Vec<str>, src: [str]) {
     for v in src { dst.push(v.clone()) }
 }
 
-fn run_single_gate(root: str, gate: str, files: [str]) -> Vec<str> needs { std.sys.Fs } {
+fn run_single_gate(root: str, gate: str, files: [str]) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } {
     let out = Vec.new<str>()
     let count: u64 = 0
     match gate {
@@ -55,9 +55,14 @@ fn run_single_gate(root: str, gate: str, files: [str]) -> Vec<str> needs { std.s
             push_all(mut out, require_scanned(gate, count).view_of())
         },
         "line-endings" => {
+            let attrs = if std.sys.Fs.exists(std.path.join(root, ".gitattributes")) catch { std.sys.IoError { .. } => false } {
+                read_text_strict(root, ".gitattributes", mut out) ?? ""
+            } else { "" }
             for rel in files {
                 count = count + 1
-                if read_bytes_strict(root, rel, mut out) is .Some(d) { push_all(mut out, check_line_endings(rel, d.view_of()).view_of()) }
+                if read_bytes_strict(root, rel, mut out) is .Some(d) {
+                    push_all(mut out, check_line_endings(rel, d.view_of(), attrs).view_of())
+                }
             }
             push_all(mut out, require_scanned(gate, count).view_of())
         },
@@ -83,13 +88,18 @@ fn run_single_gate(root: str, gate: str, files: [str]) -> Vec<str> needs { std.s
             let pp = read_text_strict(root, "platform/package.blood", mut out) ?? ""
             let ap = read_text_strict(root, "app/package.blood", mut out) ?? ""
             let tp = read_text_strict(root, "tools/package.blood", mut out) ?? ""
-            push_all(mut out, check_architecture(ArchInputs { ws, core_pkg: cp, plat_pkg: pp, app_pkg: ap, tools_pkg: tp }).view_of())
+            let rp = read_text_strict(root, "regressions/package.blood", mut out) ?? ""
+            push_all(mut out, check_architecture(ArchInputs { ws, core_pkg: cp, plat_pkg: pp, app_pkg: ap, tools_pkg: tp, reg_pkg: rp }).view_of())
         },
         "deletion-gateway" => {
             for rel in files {
                 if !(rel.ends_with(".blood") || rel.ends_with(".c") || rel.ends_with(".h")) { continue }
                 count = count + 1
-                if read_text_strict(root, rel, mut out) is .Some(t) { push_all(mut out, check_deletion_gateway(rel, t).view_of()) }
+                if read_text_strict(root, rel, mut out) is .Some(t) {
+                    let (errs, notes) = check_gateway_with_notes(rel, t)
+                    push_all(mut out, errs.view_of())
+                    for n in notes { std.sys.Stdio.eprintln(n) }
+                }
             }
             push_all(mut out, require_scanned(gate, count).view_of())
         },

@@ -77,7 +77,7 @@ just check-all
 - Work happens on a branch in its own worktree, with one owner per file.
 - Every bug and review finding becomes a deterministic eval in [regressions/](regressions/). Rules: [AGENTS.md](AGENTS.md) and [docs/rdd.md](docs/rdd.md).
 - Another agent reviews an exact commit (`Verdict: PASS` and `Reviewed-Commit:` in `docs/qa/`); any later code change needs a new review.
-- [scripts/integrate.py](scripts/integrate.py) checks the tip, the review, untouched evals and `just check-all` before merging. Roles: [docs/team.md](docs/team.md).
+- [tools/integrate.blood](tools/integrate.blood) checks the tip, the review, untouched evals and `just check-all` before merging. Roles: [docs/team.md](docs/team.md).
 
 ## Layout, license and credits
 

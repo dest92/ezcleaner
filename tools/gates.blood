@@ -1,7 +1,9 @@
-/// Pure repository checks: file-size, line-endings, spec-names, architecture, regressions.
+/// Pure repository checks: file-size, line-endings, spec-names, manifest caps/deps, regressions.
 namespace tools
 
 const MAX_LINES: u64 = 300
+
+struct ArchInputs { ws: str, core_pkg: str, plat_pkg: str, app_pkg: str, tools_pkg: str, reg_pkg: str }
 
 fn required_gates() -> Vec<str> {
     [
@@ -16,18 +18,41 @@ fn check_file_size(rel: str, text: str) -> Vec<str> {
     let out = Vec.new<str>()
     if !rel.ends_with(".blood") { return out }
     let lines: u64 = 0
-    for i in 0..text.len() {
-        if byte_at(text, i) == 10 { lines = lines + 1 }
-    }
+    for i in 0..text.len() { if byte_at(text, i) == 10 { lines = lines + 1 } }
     if !text.is_empty() && byte_at(text, text.len() - 1) != 10 { lines = lines + 1 }
-    if lines > MAX_LINES {
-        out.push("${rel}: ${lines} lines; split by responsibility (max ${MAX_LINES}).")
-    }
+    if lines > MAX_LINES { out.push("${rel}: ${lines} lines; split by responsibility (max ${MAX_LINES}).") }
     out
 }
 
-fn check_line_endings(rel: str, data: [u8]) -> Vec<str> {
+fn is_binary_ext(rel: str) -> bool {
+    let p = rel.replace("\\", "/")
+    p.ends_with(".z") || p.ends_with(".png") || p.ends_with(".jpg") || p.ends_with(".jpeg") ||
+    p.ends_with(".gif") || p.ends_with(".webp") || p.ends_with(".ico") || p.ends_with(".ttf") ||
+    p.ends_with(".otf") || p.ends_with(".woff") || p.ends_with(".woff2") || p.ends_with(".zip") ||
+    p.ends_with(".exe") || p.ends_with(".dll") || p.ends_with(".pdb") || p.ends_with(".lib") ||
+    p.ends_with(".obj") || p.ends_with(".bin")
+}
+
+fn gitattr_marks_binary(rel: str, gitattrs: str) -> bool {
+    let name = base_name(rel)
+    for line in gitattrs.lines() {
+        let t = std.text.trim(line)
+        if t.is_empty() || t.starts_with("#") { continue }
+        let parts = std.text.split_whitespace(t)
+        if parts.len() < 2 { continue }
+        let pat = parts[0]
+        let matched = pat == rel || pat == name || (pat.starts_with("*.") && name.ends_with(sub(pat, 1, pat.len())))
+        if !matched { continue }
+        for k in 1..parts.len() {
+            if parts[k] == "binary" || parts[k] == "-text" { return true }
+        }
+    }
+    false
+}
+
+fn check_line_endings(rel: str, data: [u8], gitattrs: str) -> Vec<str> {
     let out = Vec.new<str>()
+    if is_binary_ext(rel) || gitattr_marks_binary(rel, gitattrs) { return out }
     let has_cr = false
     let has_crlf = false
     for i in 0..data.len() {
@@ -44,19 +69,15 @@ fn check_line_endings(rel: str, data: [u8]) -> Vec<str> {
 
 fn is_spec_name(name: str) -> bool {
     if name == "TEMPLATE.md" { return true }
-    if name.len() < 9 || !name.ends_with(".md") { return false }
-    if byte_at(name, 0) != 102 { return false }
+    if name.len() < 9 || !name.ends_with(".md") || byte_at(name, 0) != 102 { return false }
     for i in 1..4 { if !is_digit(byte_at(name, i)) { return false } }
     if byte_at(name, 4) != 45 { return false }
-    let stem_end = name.len() - 3
-    for i in 5..stem_end {
+    for i in 5..(name.len() - 3) {
         let b = byte_at(name, i)
         if !(is_lower(b) || is_digit(b) || b == 45) { return false }
     }
     true
 }
-
-struct ArchInputs { ws: str, core_pkg: str, plat_pkg: str, app_pkg: str, tools_pkg: str }
 
 fn base_name(rel: str) -> str {
     let p = rel.replace("\\", "/")
@@ -90,29 +111,46 @@ fn check_spec_names(rels: [str]) -> Vec<str> {
     out
 }
 
-fn check_pkg_deps(pkg: str, manifest: str, allowed: [str], mut out: Vec<str>) {
-    let text = strip_blood(manifest, false)
-    if pkg == "core" {
-        match bracket_body(text, "caps") {
-            .Some(body) if std.text.trim(body).is_empty() => (),
-            _ => out.push("core/package.blood: core must declare caps: []."),
-        }
+fn cap_tokens(body: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for tok in std.text.split(body.replace(",", " "), " ") {
+        let c = std.text.trim(tok)
+        if !c.is_empty() { out.push(c) }
     }
-    if pkg == "tools" {
-        let caps_body = bracket_body(text, "caps") ?? ""
-        for tok in std.text.split(caps_body.replace(",", " "), " ") {
-            let c = std.text.trim(tok)
-            if c.is_empty() { continue }
-            if c != ".Fs" && c != ".Process" && c != ".Env" && c != ".Stdio" {
-                out.push("tools/package.blood: disallowed cap '${c}'.")
-            }
+    out
+}
+
+fn in_list(val: str, allowed: [str]) -> bool {
+    for a in allowed { if a == val { return true } }
+    false
+}
+
+fn check_manifest(pkg: str, manifest: str, allowed_caps: [str], allowed_deps: [str], mut out: Vec<str>) {
+    if std.text.trim(manifest).is_empty() {
+        out.push("${pkg}/package.blood: missing package manifest.")
+        return
+    }
+    let text = strip_blood(manifest, false)
+    if field_str(text, "name") != .Some(pkg.clone()) {
+        out.push("${pkg}/package.blood: unparsable or mismatched package name.")
+        return
+    }
+    let .Some(caps_body) = bracket_body(text, "caps") else {
+        out.push("${pkg}/package.blood: missing explicit caps: [...] (omitted means all).")
+        return
+    }
+    for c in cap_tokens(caps_body) {
+        if !in_list(c, allowed_caps) { out.push("${pkg}/package.blood: disallowed cap '${c}'.") }
+    }
+    if bracket_body(text, "test_caps") is .Some(tc_body) {
+        let ok_tc = [".Fs", ".Clock", ".Random", ".Env", ".Process", ".Scheduler", ".Stdio"]
+        for c in cap_tokens(tc_body) {
+            if !in_list(c, ok_tc) { out.push("${pkg}/package.blood: disallowed test_caps '${c}'.") }
         }
     }
     let deps_body = bracket_body(text, "deps") ?? ""
     for dep in dep_names(deps_body) {
-        let ok = false
-        for a in allowed { if a == dep { ok = true } }
-        if !ok { out.push("${pkg} -> ${dep}: forbidden dependency.") }
+        if !in_list(dep, allowed_deps) { out.push("${pkg} -> ${dep}: forbidden dependency.") }
     }
 }
 
@@ -139,24 +177,21 @@ fn check_architecture(a: ArchInputs) -> Vec<str> {
         out.push("workspace.blood: missing workspace manifest.")
         return out
     }
-    if std.text.trim(a.core_pkg).is_empty() { out.push("core/package.blood: missing package manifest.") }
-    if std.text.trim(a.plat_pkg).is_empty() { out.push("platform/package.blood: missing package manifest.") }
-    if std.text.trim(a.app_pkg).is_empty() { out.push("app/package.blood: missing package manifest.") }
-    if std.text.trim(a.tools_pkg).is_empty() { out.push("tools/package.blood: missing package manifest.") }
     let clean_ws = strip_blood(a.ws, false)
     let .Some(members_body) = bracket_body(clean_ws, "members") else {
         out.push("workspace.blood: missing members list.")
         return out
     }
     for m in quoted_values(members_body) {
-        if m != "core" && m != "platform" && m != "app" && m != "regressions" && m != "tools" {
+        if !in_list(m, ["core", "platform", "app", "regressions", "tools"]) {
             out.push("workspace.blood: unexpected member '${m}'; update architecture check.")
         }
     }
-    if !std.text.trim(a.core_pkg).is_empty() { check_pkg_deps("core", a.core_pkg, [], mut out) }
-    if !std.text.trim(a.plat_pkg).is_empty() { check_pkg_deps("platform", a.plat_pkg, ["core"], mut out) }
-    if !std.text.trim(a.app_pkg).is_empty() { check_pkg_deps("app", a.app_pkg, ["platform", "core", "ui", "ui.app"], mut out) }
-    if !std.text.trim(a.tools_pkg).is_empty() { check_pkg_deps("tools", a.tools_pkg, [], mut out) }
+    check_manifest("core", a.core_pkg, [], [], mut out)
+    check_manifest("platform", a.plat_pkg, [".Fs", ".Clock", ".Random"], ["core"], mut out)
+    check_manifest("app", a.app_pkg, [], ["platform", "core", "ui", "ui.app"], mut out)
+    check_manifest("tools", a.tools_pkg, [".Fs", ".Process", ".Env", ".Stdio"], [], mut out)
+    check_manifest("regressions", a.reg_pkg, [], [], mut out)
     out
 }
 
@@ -167,8 +202,7 @@ fn eval_id_of(name: str) -> Option<str> {
     let under = std.text.find(stem, "_") catch { std.NotFound { .. } => return .None }
     let id = sub(stem, 0, under)
     let slug = sub(stem, under + 1, stem.len())
-    if id.len() != 4 && id.len() != 5 { return .None }
-    if !is_lower(byte_at(id, 0)) { return .None }
+    if (id.len() != 4 && id.len() != 5) || !is_lower(byte_at(id, 0)) { return .None }
     for i in 1..id.len() { if !is_digit(byte_at(id, i)) { return .None } }
     if slug.is_empty() || byte_at(slug, 0) == 95 || byte_at(slug, slug.len() - 1) == 95 { return .None }
     for i in 0..slug.len() {
@@ -215,8 +249,7 @@ fn check_regression(rel: str, text: str) -> Vec<str> {
         out.push("${rel}: invalid eval filename; expected <id>_<slug>_tests.blood.")
         return out
     }
-    let code = strip_blood(text, false)
-    if !has_test_with_id(code, eval_id) {
+    if !has_test_with_id(strip_blood(text, false), eval_id) {
         out.push("${rel}: no test named with eval id '${eval_id}'.")
     }
     out

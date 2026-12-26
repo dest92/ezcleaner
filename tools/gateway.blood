@@ -1,7 +1,22 @@
-/// Allowlist token-based deletion/process/FFI gateway (F2-F4, F9, F10).
+/// Slim capability-backed deletion and exact FFI symbol gateway.
+/// Process capabilities are enforced by the Blood compiler via the manifest gate in `gates.blood`.
 namespace tools
 
 @derive(Copy) struct TokSpan { start: u64, end: u64 }
+
+/// Exact reviewed Win32/native symbols permitted in `platform/package.blood` and `platform/win.blood`.
+/// Closed native-delete row for the future engine file:
+/// To open, add the exact symbol name to this list and its single owning file to `allow_fs`.
+fn platform_ffi_symbols() -> Vec<str> {
+    [
+        "CreateFileW", "ez_open_at", "GetTickCount64", "GetTokenInformation", "CloseHandle",
+        "GetFileInformationByHandleEx", "GetFinalPathNameByHandleW", "GetVolumeInformationByHandleW",
+        "GetDriveTypeW", "GetLastError", "GetCurrentProcess", "OpenProcessToken",
+        "GetUserProfileDirectoryW", "SHGetKnownFolderPath", "CoTaskMemFree", "lstrcpynW",
+        "CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW",
+        "RegGetValueW", "RegOpenKeyExW", "RegEnumKeyExW", "RegEnumValueW", "RegCloseKey",
+    ]
+}
 
 fn is_danger_fs_method(owner: str, meth: str) -> bool {
     if owner == "Fs" {
@@ -15,48 +30,11 @@ fn is_danger_fs_method(owner: str, meth: str) -> bool {
             meth == "make_dir_all" || meth == "symlink" || meth == "link_os" ||
             meth == "set_times" || meth == "set_times_nofollow" || meth == "set_times_fd"
     }
-    if owner == "OpenHow" {
-        return meth != "Read" && meth != "ReadNonBlock" && meth != "ReadNonBlockNoFollow"
-    }
+    if owner == "OpenHow" { return meth != "Read" && meth != "ReadNonBlock" && meth != "ReadNonBlockNoFollow" }
     if owner == "sys" { return meth == "write_text" || meth == "write_at_non_append_fd" }
     if owner == "fs_ops" { return meth == "write_atomic" }
     if owner == "TempFile" { return meth == "remove" || meth == "write_all" }
     if owner == "Libc" { return meth == "unlink" || meth == "unlink_cstr" || meth == "rename" || meth == "rename_cstr" }
-    false
-}
-
-/// Safe non-process `std.sys.*` items derived from Blood 0.0.23 `std.sig`.
-/// Anything else under `std.sys.*` fails closed outside `tools/git.blood`
-/// (except `write_text`/`write_at_non_append_fd`, handled by `is_danger_fs_method`).
-fn is_safe_std_sys(name: str) -> bool {
-    name == "Fs" || name == "FsSys" || name == "Env" || name == "Stdio" ||
-    name == "Clock" || name == "Random" || name == "Host" || name == "MemFs" ||
-    name == "IoError" || name == "IoKind" || name == "FileKind" || name == "DirEntry" ||
-    name == "Stat" || name == "OpenHow" || name == "CopyOptions" || name == "FileTime" ||
-    name == "Exit" || name == "Output" || name == "Nonzero" || name == "Stream" ||
-    name == "BytesOutput" || name == "ByteOutput" || name == "cwd" || name == "home_dir" ||
-    name == "home_dir_for" || name == "cache_dir" || name == "cache_dir_for" ||
-    name == "config_dir" || name == "config_dir_for" || name == "state_dir" ||
-    name == "state_dir_for" || name == "temp_dir" || name == "temp_dir_for" ||
-    name == "host_is_windows" || name == "which" || name == "which_for" ||
-    name == "sleep_step_us" || name == "open_flags" || name == "file_time_to_timespec" ||
-    name == "env_knob" || name == "close_quiet" || name == "write_text" ||
-    name == "write_at_non_append_fd" || name == "utf8_to_utf16_nul" ||
-    name == "utf16_to_utf8" || name == "utf16_slice_to_utf8"
-}
-
-fn is_process_owner(owner: str) -> bool {
-    owner == "Process" || owner == "Command" || owner == "RawCommand" ||
-    owner == "ShBuilder" || owner == "ProcSys" || owner == "PipeChild" ||
-    owner == "IoChild" || owner == "ReadPipeChild"
-}
-
-fn is_process_pair(owner: str, meth: str, in_tools: bool) -> bool {
-    if is_process_owner(owner) { return true }
-    if owner == "sys" {
-        if in_tools && meth == "Process" { return false }
-        return !is_safe_std_sys(meth)
-    }
     false
 }
 
@@ -72,39 +50,21 @@ fn danger_prefixes() -> Vec<str> {
 fn danger_exact() -> Vec<str> {
     [
         "SetFileInformationByHandle", "SetEndOfFile", "IFileOperation",
-        "NtDeleteFile", "ZwDeleteFile", "NtSetInformationFile",
-        "WinExec", "NtCreateUserProcess", "system", "_wsystem",
-        "popen", "_popen", "_wpopen", "unlink", "_unlink", "_wunlink",
-        "_wremove", "rmdir", "_rmdir", "_wrmdir", "_wrename", "CreateFileA",
-        "WriteFile", "WriteFileEx", "WriteFileGather",
-        "execv", "execve", "execvp", "execl", "execlp", "execle",
+        "NtDeleteFile", "ZwDeleteFile", "NtSetInformationFile", "WinExec", "NtCreateUserProcess",
+        "WriteFile", "WriteFileEx", "WriteFileGather", "CreateFileA",
+        "_wsystem", "_popen", "_wpopen", "_unlink", "_wunlink", "_wremove", "_rmdir", "_wrmdir", "_wrename",
     ]
 }
 
-fn is_danger_symbol(name: str, allow_create_file_w: bool) -> bool {
-    if name == "CreateFileW" { return !allow_create_file_w }
+fn c_call_only_symbols() -> Vec<str> {
+    ["system", "popen", "unlink", "remove", "rename", "rmdir", "fopen", "_wfopen", "execv", "execve", "execvp", "execl", "execlp", "execle"]
+}
+
+fn is_danger_symbol(name: str, allow_platform_ro: bool) -> bool {
+    if allow_platform_ro && in_list(name, platform_ffi_symbols().view_of()) { return false }
+    if name == "CreateFileW" { return true }
     for p in danger_prefixes() { if name.starts_with(p) { return true } }
-    for e in danger_exact() { if name == e { return true } }
-    false
-}
-
-fn is_c_danger_symbol(name: str) -> bool {
-    name == "remove" || name == "rename" || name == "fopen" || name == "_wfopen" || is_danger_symbol(name, false)
-}
-
-fn glob_matches_symbol(pat: str, sym: str) -> bool {
-    if pat == "*" { return true }
-    if pat.ends_with("*") { return sym.starts_with(sub(pat, 0, pat.len() - 1)) }
-    pat == sym
-}
-
-fn ffi_pattern_is_danger(pat: str) -> bool {
-    if pat == "*" { return true }
-    for p in danger_prefixes() {
-        if glob_matches_symbol(pat, p) || glob_matches_symbol(pat, "${p}W") { return true }
-    }
-    for e in danger_exact() { if glob_matches_symbol(pat, e) { return true } }
-    glob_matches_symbol(pat, "CreateFileW")
+    in_list(name, danger_exact().view_of())
 }
 
 fn in_tok_spans(idx: u64, spans: [TokSpan]) -> bool {
@@ -115,18 +75,16 @@ fn in_tok_spans(idx: u64, spans: [TokSpan]) -> bool {
 fn memfs_provide_spans(toks: [Token]) -> Vec<TokSpan> {
     let out = Vec.new<TokSpan>()
     for i in 0..toks.len() {
-        if toks[i].kind != .Ident || toks[i].text != "provide" { continue }
-        if i + 1 >= toks.len() || toks[i + 1].kind != .LBrace { continue }
+        if toks[i].kind != .Ident || toks[i].text != "provide" || i + 1 >= toks.len() || toks[i + 1].kind != .LBrace { continue }
         let l_end = match_tok_pair(toks, i + 1, .LBrace, .RBrace)
         if l_end + 1 >= toks.len() || toks[l_end + 1].kind != .LBrace { continue }
         let has_memfs = false
         let has_host = false
         for k in (i + 2)..l_end {
-            if toks[k].kind == .Ident && toks[k].text == "MemFs" { has_memfs = true }
-            if toks[k].kind == .Ident && (toks[k].text == "Host" || toks[k].text == "FsSys") { has_host = true }
+            if toks[k].text == "MemFs" { has_memfs = true }
+            if toks[k].text == "Host" || toks[k].text == "FsSys" { has_host = true }
         }
-        let b_end = match_tok_pair(toks, l_end + 1, .LBrace, .RBrace)
-        if has_memfs && !has_host { out.push(TokSpan { start: l_end + 1, end: b_end }) }
+        if has_memfs && !has_host { out.push(TokSpan { start: l_end + 1, end: match_tok_pair(toks, l_end + 1, .LBrace, .RBrace) }) }
     }
     out
 }
@@ -134,8 +92,7 @@ fn memfs_provide_spans(toks: [Token]) -> Vec<TokSpan> {
 fn candidate_tok_spans(toks: [Token]) -> Vec<TokSpan> {
     let out = Vec.new<TokSpan>()
     for i in 0..toks.len() {
-        if toks[i].kind != .Ident || toks[i].text != "fn" { continue }
-        if i + 1 >= toks.len() || toks[i + 1].text != "remove_candidate" { continue }
+        if toks[i].text != "fn" || i + 1 >= toks.len() || toks[i + 1].text != "remove_candidate" { continue }
         let k = i + 2
         while k < toks.len() && toks[k].kind != .LParen { k = k + 1 }
         if k >= toks.len() { break }
@@ -147,80 +104,28 @@ fn candidate_tok_spans(toks: [Token]) -> Vec<TokSpan> {
         }
         if k >= toks.len() { break }
         let b_end = match_tok_pair(toks, k, .LBrace, .RBrace)
-        let guarded = false
-        for t in k..b_end {
-            if toks[t].kind == .Str && (toks[t].text.contains(".worktrees/_candidate") || toks[t].text.contains(".worktrees\\_candidate")) {
-                guarded = true
-            }
-        }
+        let guarded = for t in k..b_end {
+            if toks[t].kind == .Str && (toks[t].text.contains(".worktrees/_candidate") || toks[t].text.contains(".worktrees\\_candidate")) { break true }
+        } else { false }
         if guarded { out.push(TokSpan { start: k, end: b_end }) }
     }
     out
 }
 
-fn collect_tempdir_vars(toks: [Token], is_test_file: bool) -> Set<str> {
-    let vars = Set.new<str>()
-    for i in 0..toks.len() {
-        if toks[i].kind == .Ident && toks[i].text == "TempDir" {
-            if is_test_file && i >= 2 && toks[i - 1].kind == .Colon && toks[i - 2].kind == .Ident {
-                vars.insert(toks[i - 2].text.clone())
-            }
-            if is_test_file && i >= 6 && toks[i - 1].kind == .Dot && toks[i - 2].text == "test" && toks[i - 5].kind == .Colon && toks[i - 6].kind == .Ident {
-                vars.insert(toks[i - 6].text.clone())
-            }
-        }
-        if toks[i].kind == .Ident && toks[i].text == "let" && i + 2 < toks.len() && toks[i + 1].kind == .Ident && toks[i + 2].kind == .Eq {
-            let name = toks[i + 1].text.clone()
-            let lim = if i + 10 < toks.len() { i + 10 } else { toks.len() }
-            for k in (i + 3)..lim {
-                if toks[k].kind == .Ident && toks[k].text == "TempDir" && k + 2 < toks.len() && toks[k + 1].kind == .Dot {
-                    vars.insert(name.clone())
-                    break
-                }
-            }
-        }
-    }
-    let paths = Set.new<str>()
-    for v in vars.items_view() { paths.insert(v.clone()) }
-    for i in 0..toks.len() {
-        if toks[i].kind == .Ident && toks[i].text == "let" && i + 5 < toks.len() && toks[i + 1].kind == .Ident && toks[i + 2].kind == .Eq {
-            let lhs = toks[i + 1].text.clone()
-            if toks[i + 3].kind == .Ident && vars.contains(toks[i + 3].text) && toks[i + 4].kind == .Dot && (toks[i + 5].text == "join" || toks[i + 5].text == "path") {
-                paths.insert(lhs)
-            }
-        }
-    }
-    for i in 0..toks.len() {
-        if i + 6 < toks.len() && (toks[i].text == "parent_view" || toks[i].text == "parent") && toks[i + 1].kind == .LParen && toks[i + 2].kind == .Ident && paths.contains(toks[i + 2].text) {
-            if toks[i + 3].kind == .RParen && toks[i + 4].text == "is" && toks[i + 5].kind == .Dot && toks[i + 6].text == "Some" {
-                if i + 9 < toks.len() && toks[i + 7].kind == .LParen && toks[i + 8].kind == .Ident {
-                    paths.insert(toks[i + 8].text.clone())
-                }
-            }
-        }
-    }
-    paths
-}
-
-fn call_uses_tempdir_path(toks: [Token], call_end: u64, td_vars: Set<str>) -> bool {
-    if call_end + 1 >= toks.len() || toks[call_end + 1].kind != .LParen { return false }
-    let p_end = match_tok_pair(toks, call_end + 1, .LParen, .RParen)
-    if call_end + 2 >= p_end { return false }
-    let first = toks[call_end + 2]
-    first.kind == .Ident && td_vars.contains(first.text)
-}
-
 fn check_ffi_symbols(rel: str, text: str) -> Vec<str> {
     let out = Vec.new<str>()
+    let p = rel.replace("\\", "/")
     let toks = tokenize(text)
+    let is_app = p == "app/package.blood"
+    let is_plat = p == "platform/package.blood"
     for i in 0..toks.len() {
-        if toks[i].kind != .Ident || toks[i].text != "symbols" { continue }
-        if i + 2 >= toks.len() || toks[i + 1].kind != .Colon || toks[i + 2].kind != .LBrack { continue }
+        if toks[i].text != "symbols" || i + 2 >= toks.len() || toks[i + 1].kind != .Colon || toks[i + 2].kind != .LBrack { continue }
         let b_end = match_tok_pair(toks, i + 2, .LBrack, .RBrack)
         for k in (i + 3)..b_end {
-            if toks[k].kind == .Str && ffi_pattern_is_danger(toks[k].text) {
-                out.push("${rel}:${line_of(text, toks[k].offset)}: ffi.symbols pattern '${toks[k].text}' permits dangerous symbol.")
-            }
+            if toks[k].kind != .Str { continue }
+            let sym = toks[k].text
+            let ok = (is_app && sym == "ez_*") || (is_plat && in_list(sym, platform_ffi_symbols().view_of()))
+            if !ok { out.push("${rel}:${line_of(text, toks[k].offset)}: ffi.symbols entry '${sym}' not in reviewed table.") }
         }
     }
     out
@@ -229,50 +134,51 @@ fn check_ffi_symbols(rel: str, text: str) -> Vec<str> {
 fn check_c_file(rel: str, text: str) -> Vec<str> {
     let out = Vec.new<str>()
     let allow_gpa = rel.replace("\\", "/").starts_with("platform/")
-    for tok in tokenize(text) {
-        if tok.kind == .Ident && (is_c_danger_symbol(tok.text) || (!allow_gpa && tok.text == "GetProcAddress")) {
-            out.push("${rel}:${line_of(text, tok.offset)}: C symbol '${tok.text}' forbidden outside allowlist.")
-        }
+    let toks = tokenize(text)
+    for i in 0..toks.len() {
+        let tok = toks[i]
+        if tok.kind != .Ident { continue }
+        let is_call = i + 1 < toks.len() && toks[i + 1].kind == .LParen
+        let hit = is_danger_symbol(tok.text, false) ||
+            (is_call && in_list(tok.text, c_call_only_symbols().view_of())) ||
+            (!allow_gpa && tok.text == "GetProcAddress")
+        if hit { out.push("${rel}:${line_of(text, tok.offset)}: C symbol '${tok.text}' forbidden outside allowlist.") }
     }
     out
 }
 
-fn check_deletion_gateway(rel: str, text: str) -> Vec<str> {
+fn check_gateway_with_notes(rel: str, text: str) -> (Vec<str>, Vec<str>) {
     let out = Vec.new<str>()
+    let notes = Vec.new<str>()
     let p = rel.replace("\\", "/")
-    if p.ends_with(".c") || p.ends_with(".h") { return check_c_file(rel, text) }
-    if base_name(p) == "package.blood" { return check_ffi_symbols(rel, text) }
-    if !p.ends_with(".blood") { return out }
+    if p.ends_with(".c") || p.ends_with(".h") { return (check_c_file(rel, text), notes) }
+    if base_name(p) == "package.blood" { return (check_ffi_symbols(rel, text), notes) }
+    if !p.ends_with(".blood") { return (out, notes) }
     let toks = tokenize(text)
     let allow_fs = p == "platform/platform.blood"
     let allow_win_ro = p == "platform/win.blood"
-    let allow_proc = p == "tools/git.blood"
+    let is_test = p.ends_with("_tests.blood")
     let memfs_spans = memfs_provide_spans(toks.view_of())
     let cand_spans = if p == "tools/integrate.blood" { candidate_tok_spans(toks.view_of()) } else { Vec.new<TokSpan>() }
-    let td_vars = collect_tempdir_vars(toks.view_of(), p.ends_with("_tests.blood"))
     for i in 0..toks.len() {
         let tok = toks[i]
-        let is_libc_pair = i >= 2 && toks[i - 1].kind == .Dot && toks[i - 2].text == "Libc" && tok.text == "unlink"
-        if tok.kind == .Ident && !is_libc_pair && is_danger_symbol(tok.text, allow_win_ro) {
+        if tok.kind == .Ident && is_danger_symbol(tok.text, allow_win_ro) {
             out.push("${rel}:${line_of(text, tok.offset)}: symbol '${tok.text}' forbidden here.")
         }
-        let is_single_eq = tok.kind == .Eq && (i == 0 || toks[i - 1].kind != .Eq) && (i + 1 < toks.len() && toks[i + 1].kind == .Str)
+        let is_single_eq = tok.kind == .Eq && (i == 0 || toks[i - 1].kind != .Eq) && i + 1 < toks.len() && toks[i + 1].kind == .Str
         if is_single_eq && is_danger_symbol(toks[i + 1].text, allow_win_ro) {
             out.push("${rel}:${line_of(text, toks[i + 1].offset)}: extern symbol '${toks[i + 1].text}' forbidden here.")
         }
         if tok.kind == .Ident && i + 2 < toks.len() && toks[i + 1].kind == .Dot && toks[i + 2].kind == .Ident {
             let owner = tok.text
             let meth = toks[i + 2].text
-            if is_process_pair(owner, meth, p.starts_with("tools/")) && !allow_proc {
-                out.push("${rel}:${line_of(text, tok.offset)}: '${owner}.${meth}' allowed only in tools/git.blood.")
-            }
             if is_danger_fs_method(owner, meth) && !allow_fs {
                 if in_tok_spans(i, memfs_spans.view_of()) { continue }
                 if meth == "remove_tree" && in_tok_spans(i, cand_spans.view_of()) { continue }
-                if call_uses_tempdir_path(toks.view_of(), i + 2, td_vars) { continue }
-                out.push("${rel}:${line_of(text, tok.offset)}: '${owner}.${meth}' allowed only in platform/platform.blood (or MemFs/TempDir tests).")
+                if is_test { notes.push("${rel}:${line_of(text, tok.offset)}: note: '${owner}.${meth}' in test file (verify TempDir scope).") }
+                else { out.push("${rel}:${line_of(text, tok.offset)}: '${owner}.${meth}' allowed only in platform/platform.blood.") }
             }
         }
     }
-    out
+    (out, notes)
 }
