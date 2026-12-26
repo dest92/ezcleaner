@@ -33,7 +33,7 @@ These rules bind every agent, whatever its permission mode:
 
 ## Commands
 
-Blood 0.0.23, Clang 16+ with `lld-link`, the Windows SDK and `just` must be on PATH.
+Blood 0.0.23, Clang 16+ with `lld-link`, the Windows SDK, PowerShell 7 and `just` must be on PATH.
 
 - `blood check`, `blood lint`, `blood test`; `just check-all` runs every gate.
 - `just integrate <branch> <sha>` is for the Orchestrator only.
