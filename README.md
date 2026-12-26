@@ -39,11 +39,15 @@ The [full contract on `docs/safety`](https://github.com/dest92/ezcleaner/blob/do
 
 ## What Lean proves
 
-Lean checks the model, not the Blood code or Windows. After review 0007, the corrected model at `e231703` on `docs/verification` is being reviewed again. Its verification notes say the gate now catches every one of its 41 weakened rules twice and each of 14 policy weakenings fails the vectors; the product stays unchecked until production `core` has `allow`.
+[Lean](https://lean-lang.org/) is a proof checker. We use it on a small model of the deletion rules: whatever is on the disk, and whatever changes while cleaning, the model only removes an item you saw, confirmed and that has not changed since.
 
-| Proven | Tested | Assumed |
-| --- | --- | --- |
-| In the model, deletions match a confirmed, unchanged row and undo restores exact values. | Vectors match the model on an example policy, not production `core`. | Windows reports the truth and `platform` passes it on correctly. |
+It checks the model, not the Blood code or Windows. Tests have to cover that gap, and most are still to be written. The model lives on `docs/verification` and is under review.
+
+| | What it covers today |
+| --- | --- |
+| Proven | In the model, only confirmed and unchanged items are removed, and undo restores the exact old value. |
+| Tested | The same rules in an example written in Blood, not yet in the app. |
+| Assumed | Windows reports files truthfully, and the app passes that on correctly. |
 
 ## Build and test
 
