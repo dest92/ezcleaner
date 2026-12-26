@@ -63,6 +63,15 @@ pub fn Fit.path_chars(f: app.Fit) -> u64 { app.chars_in(f.content_w() - 137.0, 1
 pub fn Fit.name_w(f: app.Fit) -> f32 { if f.is_tight() { 152.0 } else { 180.0 } }
 pub fn Fit.track_w(f: app.Fit) -> f32 { f.content_w() - f.name_w() - 120.0 }
 
+/// How much a screen that `needs` this height has to be tightened: 0 when it fits and 1 when it
+/// has to give all that it `gives`.
+pub fn Fit.squeeze(f: app.Fit, needs: f32, gives: f32) -> f32 {
+    std.num.max(0.0, std.num.min(1.0, (needs - (f.h - HEADER_H - FOOTER_H)) / gives))
+}
+
+/// From `roomy` to `least` as `squeeze` goes from 0 to 1, in whole points.
+pub fn tighten(roomy: f32, least: f32, squeeze: f32) -> f32 { std.f32.floor(roomy - (roomy - least) * squeeze) }
+
 /// Height for a list and the full path under it, below a title and a summary of `lines`.
 pub fn Fit.browser_h(f: app.Fit, lines: u64) -> f32 { f.h - HEADER_H - FOOTER_H - LIST_TOP - 22.0 * lines.to_f32() }
 

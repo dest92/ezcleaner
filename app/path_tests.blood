@@ -36,6 +36,34 @@ test "a name cannot imitate a mark, and real letters stay" {
     for name in ["ñandú año.pdf", "שלום.txt", "ملف.log", "日本語.db", "Ωмега & (1)"] { assert app.visible(name) == name }
 }
 
+test "a look-alike of a separator or a colon, and an accent of its own, are written out" {
+    for ch in [0x2044u32, 0x2215, 0x29F5, 0x29F8, 0x29F9, 0xFE68, 0xFF0F, 0xFF3C, 0xA789, 0xFF1A, 0x301, 0x93F, 0x9BE, 0x1161, 0x20E0, 0x1F3FD] {
+        let text = app.visible(with(ch))
+        assert text.contains("a‹U+") && text.ends_with("›b")
+    }
+    assert app.visible(with(0x301)) == "C:\\x\\a‹U+0301›b" && app.visible("C:\\á") == "C:\\á"
+    // After a character that is written out it would sit on the mark.
+    assert app.visible("\u{7}\u{301}") == "‹U+0007›‹U+0301›"
+}
+
+priv fn pages_of(middle: str) -> str { "C:\\${"p".repeat(50)}${middle}${"p".repeat(50)}\\same.txt" }
+
+test "no name can imitate the number or the gap of a shortened path" {
+    let paths: Vec<str> = [pages_of("1"), pages_of("2")]
+    for gap in ["…(1)…", "…‹1›…", "…‹2›…", "…"] { paths.push(app.shorten(pages_of("1"), 46, gap)) }
+    let r = rows(paths)
+    for room in [46u64, 60] {
+        r.fit_paths(room)
+        let seen: Vec<str> = []
+        for ix in 1..r.lines.len() {
+            assert !seen.contains(r.path_in_line(ix))
+            seen.push(r.path_in_line(ix))
+        }
+    }
+    let two = rows([pages_of("1"), app.shorten(pages_of("1"), 46)])
+    assert two.path_in_line(1) != two.path_in_line(2)
+}
+
 test "rows, the full path and the screen reader show no raw control character" {
     let d = showing(.Files)
     d.app.report = rows([with(RLO), with(0x7)])
@@ -86,7 +114,7 @@ test "no two lines of a list read the same at any width" {
         }
     }
     r.fit_paths(46)
-    assert !r.path_in_line(3).contains("(") && r.path_in_line(1).contains("…(1)…")
+    assert !r.path_in_line(3).contains("‹") && r.path_in_line(1).contains("…‹1›…")
 }
 
 /// A folder of 300 characters and a name of 950 that differ only in the middle.

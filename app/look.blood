@@ -64,6 +64,8 @@ pub struct App {
     pub focus: ui.Id = ui.NO_KEY
     /// The screen or its size changed and the pointer may be over something else without having moved.
     pub is_new_screen: bool = false
+    /// Whether the part that scrolls goes on above and below what is in sight.
+    pub more: [bool; 2] = [false; 2]
     pub tex: app.Textures = app.Textures {}
 }
 
@@ -74,6 +76,7 @@ pub fn App.send(mut a: app.App, msg: app.Msg, now_ns: u64) {
     let is_new = app.screen_key(before.screen) != app.screen_key(a.state.screen)
     if is_new {
         a.is_new_screen = true
+        a.more = [false; 2]
         a.prepare(before.screen)
     }
     let current = a.browse.current()
@@ -133,8 +136,7 @@ pub fn App.resize(mut a: app.App, size: ui.Size, now_ns: u64) -> bool {
         a.motion.empty_main()
     }
     if a.state.screen is .Files || a.state.screen is .Detail { a.report.fit_paths(fit.path_chars()) }
-    a.browse.shown_h = a.list_h()
-    a.browse.scroll(0.0, a.report.lines.len())
+    a.browse.refit(a.list_h(), a.report.lines.len())
     a.motion.scroll_to(a.browse.top_pt, true)
     true
 }
