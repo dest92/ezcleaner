@@ -1,0 +1,8 @@
+namespace platform
+
+test "a regular file is not a link" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.txt", b"hi")?
+        assert !is_link("/a.txt")?
+    }
+}

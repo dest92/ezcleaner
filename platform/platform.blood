@@ -1,0 +1,7 @@
+/// Windows adapters. The only package allowed to modify the file system.
+namespace platform
+
+/// True when `path` is a link or junction. Callers must never descend into one.
+pub fn is_link(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.lstat(path)?.kind is .Symlink
+}

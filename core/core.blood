@@ -1,0 +1,5 @@
+/// Pure cleaning rules. This package has no host capabilities: it cannot touch the disk.
+namespace core
+
+/// Product name shown by every front end.
+pub fn product() -> str { "ezcleaner" }

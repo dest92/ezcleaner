@@ -1,0 +1,14 @@
+/.worktrees/
+.blood/
+/target/
+*.exe
+*.pdb
+*.log
+**/__pycache__/
+*.pyc
+.idea/
+.vscode/
+.env
+.env.local
+.claude/settings.local.json
+CLAUDE.local.md

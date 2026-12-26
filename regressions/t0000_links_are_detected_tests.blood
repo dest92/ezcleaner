@@ -1,0 +1,11 @@
+/// t0000: links must be reported as links, so a scan never walks out of its root.
+namespace regressions.t0000
+
+test "t0000 a symlink is detected, not followed" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.Fs.symlink("/outside", "/link")?
+        assert platform.is_link("/link")?
+        assert !platform.is_link("/outside")?
+    }
+}

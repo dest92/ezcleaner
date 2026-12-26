@@ -1,0 +1,9 @@
+#!/bin/sh
+# main is pushed only by scripts/integrate.py, after review and hash checks.
+while read -r _local _sha remote _old; do
+  if [ "$remote" = "refs/heads/main" ] && [ "$(git config --get ezcleaner.integrating)" != "true" ]; then
+    echo "refused: push main with 'just integrate <branch> <sha>' (docs/rdd.md)" >&2
+    exit 1
+  fi
+done
+exit 0

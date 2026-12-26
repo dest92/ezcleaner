@@ -1,0 +1,7 @@
+#!/bin/sh
+# Agents commit on their own branch; main only moves by verified fast-forward.
+if [ "$(git symbolic-ref --short -q HEAD)" = "main" ] && [ "$(git config --get ezcleaner.bootstrap)" != "true" ]; then
+  echo "refused: commit on a feature branch in .worktrees/ (docs/rdd.md)" >&2
+  exit 1
+fi
+exit 0

@@ -1,0 +1,5 @@
+{
+  "project": "ezcleaner",
+  "states": ["not_started", "active", "blocked", "passing"],
+  "features": []
+}
