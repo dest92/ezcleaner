@@ -58,6 +58,12 @@ priv fn registered(id: [u8]) -> bool needs { Advapi32 } {
     } catch { Unreadable { .. } => false }
 }
 
+/// 0x80070002 and 0x80070003 say there is no such folder for this user, and also answer for
+/// an ID nobody knows.
+priv fn absent(hr: i32, id: [u8]) -> bool needs { Advapi32 } {
+    (hr == -2147024894 || hr == -2147024893) && registered(id)
+}
+
 priv fn text(units: [u16]) -> str fails { NoFolder } {
     let end = loop (i: u64 = 0) {
         if i >= units.len() || units[i] == 0 { break i }
@@ -77,11 +83,7 @@ pub layer Folders.Win: Folders needs { Shell32, Kernel32, Userenv, Advapi32 } {
         let hr = Shell32.known_folder(id.view_of(), if fallback { KF_DEFAULT } else { KF_CURRENT }, 0, mut out)
         // The memory must be freed even when the call fails.
         defer Shell32.free(out.value)
-        // 0x80070002 and 0x80070003: the folder does not exist for this user.
-        if hr != 0 {
-            let absent = hr == -2147024894 || hr == -2147024893
-            fail NoFolder { missing: absent && registered(id.view_of()) }
-        }
+        if hr != 0 { fail NoFolder { missing: absent(hr, id.view_of()) } }
         if out.value == 0 { fail NoFolder { missing: false } }
         let buf: Vec<u16> = Vec.filled<u16>(PATH_UNITS, 0)
         let _ = Kernel32.copy_wide(mut buf, out.value, 32_768)

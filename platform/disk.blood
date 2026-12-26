@@ -76,19 +76,21 @@ pub layer Disk.Win: Disk needs { Kernel32, Volumes } {
     fn close(dir: Dir) { close_handle(dir.handle) }
 }
 
-/// The child of `parent` called `part`, checked to be the entry its listing shows.
+/// The child of `parent` called `part`.
 priv fn descend(parent: Dir, part: str) -> Dir needs { Kernel32 } fails { Fault } {
     let entries = read_entries(parent.handle)?
     let at = listed(entries, part)?
-    let name: str = entries[at].name.clone()
-    let h = open_at(parent.handle, name, false)?
+    open_listed(parent, entries[at])?
+}
+
+/// Opens the directory a listing of `parent` showed, and checks it is still that one.
+priv fn open_listed(parent: Dir, e: Entry) -> Dir needs { Kernel32 } fails { Fault } {
+    let h = open_at(parent.handle, e.name, false)?
     errdefer close_handle(h)
     if !bare_directory_attributes(attributes(h)?) { fail Fault.Refused(.Unsafe) }
     let id = identity(h)?
-    if id.low != entries[at].id_low || id.high != entries[at].id_high {
-        fail Fault.Refused(.Changed)
-    }
-    Dir { handle: h, path: "${parent.path}\\${name}" }
+    if id.low != e.id_low || id.high != e.id_high { fail Fault.Refused(.Changed) }
+    Dir { handle: h, path: "${parent.path}\\${e.name}" }
 }
 
 /// Where the one entry called `part`, ignoring case, is. Two of them are too many.

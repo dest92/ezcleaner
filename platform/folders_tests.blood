@@ -29,6 +29,9 @@ test "every folder ID is registered with Windows, and a wrong one is not" {
         let wrong = folder_id(.OneDrive)
         wrong[0] = 0x52
         assert !registered(wrong.view_of())
+        // "Not found" means absent only for a folder Windows knows.
+        assert absent(-2147024894, folder_id(.OneDrive).view_of())
+        assert !absent(-2147024894, wrong.view_of()) && !absent(-2147024891, folder_id(.OneDrive).view_of())
     }
 }
 

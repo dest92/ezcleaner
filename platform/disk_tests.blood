@@ -1,0 +1,21 @@
+/// Real NTFS, only inside a TempDir the test created.
+namespace platform
+
+@target(os: "windows")
+test "another folder under a listed name is not the one that was listed" {
+    provide { std.sys.Host, Kernel32, Volumes.Win, Disk.Win } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let top = t.join("top")?
+        std.sys.Fs.make_dir_all("${top}\\g")?
+        let dir = Disk.open_root(top)?
+        defer Disk.close(dir)
+        let seen = read_entries(dir.handle)?
+        // The old one is kept alive, so that its identity cannot be handed out again.
+        sh("ren \"${top}\\g\" old")?
+        std.sys.Fs.make_dir_all("${top}\\g")?
+        assert (try open_listed(dir, seen[listed(seen, "g")?])).is_err()
+        let now = read_entries(dir.handle)?
+        Disk.close(open_listed(dir, now[listed(now, "g")?])?)
+    }
+}

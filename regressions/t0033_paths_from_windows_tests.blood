@@ -9,7 +9,8 @@ priv fn form(text: str) -> bool {
 test "t0033 only a drive path is accepted as a final path" {
     assert form("\\\\?\\C:\\") && form("\\\\?\\c:\\a")
     for bad in ["", "C:\\", "\\\\?\\", "\\\\?\\C:", "\\\\?\\UNC\\host\\share",
-        "\\\\?\\Volume{0}\\", "\\\\host\\share\\x", "\\\\?\\1:\\a"] {
+        "\\\\?\\Volume{0}\\", "\\\\host\\share\\x", "\\\\?\\1:\\a",
+        "\\\\.\\C:\\a"] {
         assert !form(bad)
     }
 }
