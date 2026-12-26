@@ -1,0 +1,173 @@
+/// The main button on the real screens, without a window: its wait, its guard and its feedback.
+namespace app
+
+test "clicking again where the first button was never deletes" {
+    let d = showing(.Clean)
+    let w = opened(d)
+    click(mut w, mut d, MAIN_X, MAIN_Y)
+    assert d.app.state.screen is .Confirm
+    for ms in [120u64, 330u64, 560u64, 900u64] {
+        at(mut w, mut d, ms)
+        click(mut w, mut d, MAIN_X, MAIN_Y)
+        assert d.app.state.screen is .Confirm
+    }
+    at(mut w, mut d, 1_400)
+    click(mut w, mut d, MAIN_X, MAIN_Y)
+    assert d.app.state.screen is .Done
+}
+
+test "clicking again on a warning never deletes" {
+    let d = showing(.Advanced)
+    let w = opened(d)
+    d.app.send(.AskExtra(0), d.now_ns)
+    d.app.send(.Agree, d.now_ns)
+    step(mut w, d)
+    for ms in [120u64, 330u64, 560u64] {
+        at(mut w, mut d, ms)
+        click(mut w, mut d, MAIN_X, MAIN_Y)
+        assert d.app.state.screen == app.Screen.Warn { extra: 0, agreed: true }
+    }
+    send(mut w, mut d, .Move { x: MAIN_X, y: MAIN_Y })
+    assert w.eph.hover == app.delete_id(d.app.state.screen)
+    at(mut w, mut d, 1_060)
+    click(mut w, mut d, MAIN_X, MAIN_Y)
+    assert d.app.state.screen is .Advanced
+}
+
+test "enter and then enter, or holding it, stops at the confirmation" {
+    let d = showing(.Clean)
+    let w = opened(d)
+    tab_to(mut w, mut d, TAB_COUNT + CATEGORY_COUNT + 1)
+    for step in 0..40u64 {
+        at(mut w, mut d, step * 33)
+        press(mut w, mut d, .Enter)
+    }
+    assert d.app.state.screen is .Confirm
+    at(mut w, mut d, 4_000)
+    tab_to(mut w, mut d, 1)
+    let held = d.app.state
+    app.update(mut held, .Strike { at_ns: d.now_ns, repeat: true }, d.now_ns)
+    assert held.screen is .Confirm
+    press(mut w, mut d, .Enter)
+    assert d.app.state.screen is .Done
+}
+
+test "a press that began during the wait does not delete when released after it" {
+    let d = showing(.Clean)
+    let w = opened(d)
+    click(mut w, mut d, MAIN_X, MAIN_Y)
+    at(mut w, mut d, 450)
+    send(mut w, mut d, .Down { x: MAIN_X, y: MAIN_Y })
+    at(mut w, mut d, 1_600)
+    send(mut w, mut d, .Up { x: MAIN_X, y: MAIN_Y })
+    assert d.app.state.screen is .Confirm
+}
+
+test "the delete button tells its guard when a key is being held" {
+    for repeat in [false, true] {
+        for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {
+            let e = ui.InputEvent { kind: .Key { key, repeat }, x: 0.0, y: 0.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: OPENED }
+            assert guarded(move e) is .Send(msg) && msg == app.Msg.Strike { at_ns: OPENED, repeat }
+        }
+    }
+}
+
+test "during the wait the delete button is inactive and cancel works" {
+    let d = showing(.Clean)
+    let w = opened(d)
+    click(mut w, mut d, MAIN_X, MAIN_Y)
+    at(mut w, mut d, 100)
+    send(mut w, mut d, .Move { x: MAIN_X, y: MAIN_Y })
+    assert w.eph.hover == app.delete_id(.Confirm)
+    assert touch_of(w, d.app.state).hover == ui.NO_KEY
+    tab_to(mut w, mut d, 1)
+    press(mut w, mut d, .Enter)
+    assert d.app.state.screen is .Confirm
+    tab_to(mut w, mut d, 1)
+    press(mut w, mut d, .Enter)
+    assert d.app.state.screen is .Clean
+    click(mut w, mut d, MAIN_X, MAIN_Y)
+    click(mut w, mut d, 490.0, MAIN_Y)
+    assert d.app.state.screen is .Clean
+}
+
+priv fn luminance(rgb: u32) -> f32 {
+    let c = app.color(rgb)
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+test "the waiting delete button is readable and says that it is not available yet" {
+    let d = showing(.Clean)
+    let w = opened(d)
+    click(mut w, mut d, MAIN_X, MAIN_Y)
+    let id = app.delete_id(.Confirm)
+    // `speak` writes a question mark for each byte that is not ASCII.
+    assert w.a11y.speak(id).starts_with("borrar 3,4 GB, todav??a no disponible, button")
+    let button = app.screen_id(.Confirm).child("footer").child("main")
+    assert w.rect_of(button.child("light-face")) is .Some(_)
+    let dim = DIMMED * luminance(RED) + (1.0 - DIMMED) * luminance(BG)
+    assert (luminance(INK) + 0.05) / (dim + 0.05) >= 4.5
+    assert (luminance(RED) + 0.05) / (luminance(BG) + 0.05) >= 4.5
+    at(mut w, mut d, 600)
+    assert w.a11y.speak(id).starts_with("borrar 3,4 GB, button")
+}
+
+test "the main buttons that do not delete react to the pointer and the press" {
+    for screen in [app.Screen.Clean, app.Screen.Done] {
+        let d = showing(screen)
+        let w = opened(d)
+        send(mut w, mut d, .Move { x: MAIN_X, y: MAIN_Y })
+        let id = app.delete_id(screen)
+        let hover = touch_of(w, d.app.state)
+        assert hover.hover == id && hover.press == ui.NO_KEY
+        send(mut w, mut d, .Down { x: MAIN_X, y: MAIN_Y })
+        assert touch_of(w, d.app.state).press == id
+        let _ = d.app.motion.touch(touch_of(w, d.app.state))
+        assert d.app.motion.lit(id) == 1.0 && d.app.motion.held(id) == 1.0
+    }
+}
+
+test "the main button acts only when released on it" {
+    let d = showing(.Confirm)
+    let w = opened(d)
+    send(mut w, mut d, .Move { x: MAIN_X, y: MAIN_Y })
+    send(mut w, mut d, .Down { x: MAIN_X, y: MAIN_Y })
+    assert d.app.state.screen is .Confirm
+    send(mut w, mut d, .Move { x: MAIN_X, y: 300.0 })
+    send(mut w, mut d, .Up { x: MAIN_X, y: 300.0 })
+    assert d.app.state.screen is .Confirm
+    at(mut w, mut d, 600)
+    click(mut w, mut d, MAIN_X, MAIN_Y)
+    assert d.app.state.screen is .Done
+}
+
+test "the disabled delete button is not under the pointer and does nothing" {
+    let d = showing(.Warn { extra: 0, agreed: false })
+    let w = opened(d)
+    send(mut w, mut d, .Move { x: MAIN_X, y: MAIN_Y })
+    assert w.eph.hover == ui.NO_KEY
+    click(mut w, mut d, MAIN_X, MAIN_Y)
+    assert d.app.state.screen == app.Screen.Warn { extra: 0, agreed: false }
+}
+
+test "a new screen asks where the pointer is and the same screen does not" {
+    let d = showing(.Clean)
+    d.app.send(.Pick(0), d.now_ns)
+    assert !d.app.is_new_screen
+    d.app.send(.AskClean, d.now_ns)
+    assert d.app.is_new_screen
+}
+
+test "listo reacts under a pointer that has not moved since the screen before" {
+    let d = showing(.Confirm)
+    let w = opened(d)
+    click(mut w, mut d, MAIN_X, MAIN_Y)
+    assert d.app.state.screen is .Done && d.app.is_new_screen
+    let id = app.delete_id(.Done)
+    // pkg/ui does not look again by itself. `animate` repeats the position, which is this event.
+    assert touch_of(w, d.app.state).hover != id
+    send(mut w, mut d, .Move { x: MAIN_X, y: MAIN_Y })
+    assert touch_of(w, d.app.state).hover == id
+    send(mut w, mut d, .Down { x: MAIN_X, y: MAIN_Y })
+    assert touch_of(w, d.app.state).press == id
+}

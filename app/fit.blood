@@ -1,0 +1,96 @@
+/// Every measure that follows the size of the window. The other files take them from here, so no
+/// size of window has a layout of its own.
+namespace app
+
+/// The size the window opens with. The design is 700 tall with its window buttons; the system
+/// title bar takes their 24.
+pub const WINDOW_W: f32 = 560.0
+pub const WINDOW_H: f32 = 676.0
+/// The smallest the window can be made.
+pub const MIN_W: f32 = 420.0
+pub const MIN_H: f32 = 520.0
+/// Width between the margins in the window of the design, and the most it grows to.
+priv const DESIGN_W: f32 = 496.0
+priv const MOST_W: f32 = 960.0
+/// Below this width the margins and columns get tighter.
+priv const TIGHT_W: f32 = 480.0
+/// Header and footer.
+pub const HEADER_H: f32 = 52.0
+pub const FOOTER_H: f32 = 90.0
+
+@derive(Copy, Eq, Show)
+pub struct Fit {
+    pub w: f32 = WINDOW_W
+    pub h: f32 = WINDOW_H
+}
+
+/// Never smaller than the smallest window, whatever Windows says while it opens or minimizes one.
+pub fn Fit.of(size: ui.Size) -> app.Fit {
+    app.Fit { w: std.num.max(size.w, MIN_W), h: std.num.max(size.h, MIN_H) }
+}
+
+priv fn Fit.is_tight(f: app.Fit) -> bool { f.w < TIGHT_W }
+
+/// Side margin of every screen.
+pub fn Fit.margin(f: app.Fit) -> f32 { if f.is_tight() { 20.0 } else { 32.0 } }
+
+/// Width of the page. In a wider window it is centered, and takes up to 7 points more so that its
+/// left edge is a multiple of 4: whole pixels at every scale of Windows.
+pub fn Fit.page_w(f: app.Fit) -> f32 {
+    let most = MOST_W + 2.0 * f.margin()
+    if f.w <= most { f.w } else { f.w - 8.0 * std.f32.floor((f.w - most) / 8.0) }
+}
+
+/// Left edge of the page.
+pub fn Fit.left(f: app.Fit) -> f32 { (f.w - f.page_w()) / 2.0 }
+
+/// Width between the margins.
+pub fn Fit.content_w(f: app.Fit) -> f32 { f.page_w() - 2.0 * f.margin() }
+
+/// How much wider than in the design the content is; negative when narrower.
+pub fn Fit.grown(f: app.Fit) -> f32 { f.content_w() - DESIGN_W }
+
+/// Characters of body text, of small text and of a title that fit in a line. A longer title would
+/// leave its worn ink behind, so its lines do not grow.
+pub fn Fit.line_chars(f: app.Fit) -> u64 { app.chars_in(f.content_w(), 14.0) }
+pub fn Fit.small_chars(f: app.Fit) -> u64 { app.chars_in(f.content_w(), 13.0) }
+pub fn Fit.title_chars(f: app.Fit) -> u64 { std.num.min(22, (f.content_w() * 22.0 / DESIGN_W).to_u64()) }
+
+/// Characters of a path in a line of a list, beside its mark and its size or result.
+pub fn Fit.path_chars(f: app.Fit) -> u64 { app.chars_in(f.content_w() - 137.0, 13.0) }
+
+/// Column of the category names, and the track in what the name, the box and the size leave.
+pub fn Fit.name_w(f: app.Fit) -> f32 { if f.is_tight() { 152.0 } else { 180.0 } }
+pub fn Fit.track_w(f: app.Fit) -> f32 { f.content_w() - f.name_w() - 120.0 }
+
+/// How much a screen that `needs` this height has to be tightened: 0 when it fits and 1 when it
+/// has to give all that it `gives`.
+pub fn Fit.squeeze(f: app.Fit, needs: f32, gives: f32) -> f32 {
+    std.num.max(0.0, std.num.min(1.0, (needs - (f.h - HEADER_H - FOOTER_H)) / gives))
+}
+
+/// From `roomy` to `least` as `squeeze` goes from 0 to 1, in whole points.
+pub fn tighten(roomy: f32, least: f32, squeeze: f32) -> f32 { std.f32.floor(roomy - (roomy - least) * squeeze) }
+
+/// Height for a list and the full path under it, below a title and a summary of `lines`.
+pub fn Fit.browser_h(f: app.Fit, lines: u64) -> f32 { f.h - HEADER_H - FOOTER_H - LIST_TOP - 22.0 * lines.to_f32() }
+
+/// Height of that list. Only whole lines, so none is cut in half at rest.
+pub fn Fit.list_h(f: app.Fit, lines: u64) -> f32 { LINE_H * std.f32.floor((f.browser_h(lines) - PATH_ROOM) / LINE_H) }
+
+/// Above a list without its summary: padding, title and gaps. Below it: the full path and a gap.
+priv const LIST_TOP: f32 = 94.0
+priv const PATH_ROOM: f32 = 76.0
+
+/// `w` cut to a multiple of 4, which is whole pixels at every scale of Windows.
+pub fn whole(w: f32) -> f32 { 4.0 * std.f32.floor(w / 4.0) }
+
+/// The focus ring of a control and some air.
+priv const RING: f32 = 4.0
+
+/// How far to scroll `room` so that a control at `at` is whole in it, with its focus ring.
+pub fn scroll_to_show(at: ui.Rect, room: ui.Rect) -> f32 {
+    let above = at.y - RING - room.y
+    let below = at.y + at.h + RING - room.y - room.h
+    if above < 0.0 { above } else if below > 0.0 { std.num.min(below, above) } else { 0.0 }
+}

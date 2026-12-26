@@ -1,0 +1,97 @@
+/// SAMPLE DATA for the lists: an invented preview and the invented result of cleaning it. The
+/// rows that are cleaned add up to the sizes in sample.blood; the rest are small.
+namespace app
+
+priv const CHROME: str = "C:\\Users\\ana\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data"
+priv const TEMP: str = "C:\\Users\\ana\\AppData\\Local\\Temp"
+priv const SHADERS: str = "C:\\Users\\ana\\AppData\\Local\\D3DSCache\\b3f1c6a2d8e94705"
+priv const NUGET: str = "C:\\Users\\ana\\AppData\\Local\\NuGet\\v3-cache\\670c1461c29885f9$$api.nuget.org_v3_index.json"
+priv const DISCORD: str = "C:\\Users\\ana\\AppData\\Roaming\\Discord\\GPUCache"
+priv const EXPLORER: str = "C:\\Users\\ana\\AppData\\Local\\Microsoft\\Windows\\Explorer"
+
+priv struct SampleRow {
+    category: core.Category
+    folder: str
+    name: str
+    bytes: u64
+    /// Why the invented run leaves it alone.
+    kept: Option<core.Reason>
+}
+
+priv const SAMPLE_ROWS: [app.SampleRow; 36] = [
+    app.SampleRow { category: .Browser, folder: CHROME, name: "data_0", bytes: 45_000_000, kept: .None },
+    app.SampleRow { category: .Browser, folder: CHROME, name: "data_1", bytes: 270_000_000, kept: .None },
+    app.SampleRow { category: .Browser, folder: CHROME, name: "data_2", bytes: 410_000_000, kept: .None },
+    app.SampleRow { category: .Browser, folder: CHROME, name: "data_3", bytes: 590_000_000, kept: .None },
+    app.SampleRow { category: .Browser, folder: CHROME, name: "f_0018c4", bytes: 125_000_000, kept: .None },
+    app.SampleRow { category: .Browser, folder: CHROME, name: "f_0019a7", bytes: 110_000_000, kept: .None },
+    app.SampleRow { category: .Browser, folder: CHROME, name: "f_001b02", bytes: 90_000_000, kept: .None },
+    app.SampleRow { category: .Browser, folder: CHROME, name: "f_001b03", bytes: 48_000, kept: .Some(.Busy) },
+    app.SampleRow { category: .Browser, folder: CHROME, name: "f_001b04", bytes: 31_000, kept: .Some(.Busy) },
+    app.SampleRow { category: .Browser, folder: CHROME, name: "f_001b05", bytes: 27_000, kept: .Some(.Busy) },
+    app.SampleRow { category: .Browser, folder: CHROME, name: "f_001b06", bytes: 19_000, kept: .Some(.Busy) },
+    app.SampleRow { category: .Browser, folder: CHROME, name: "index", bytes: 262_000, kept: .Some(.Busy) },
+    app.SampleRow { category: .Temp, folder: TEMP, name: "vs_setup_8f21\\payload.cab", bytes: 520_000_000, kept: .None },
+    app.SampleRow { category: .Temp, folder: TEMP, name: "7zS4C1E\\setup.exe", bytes: 210_000_000, kept: .None },
+    app.SampleRow { category: .Temp, folder: TEMP, name: "nv_5521\\display.driver.cab", bytes: 140_000_000, kept: .None },
+    app.SampleRow { category: .Temp, folder: TEMP, name: "adjuntos\\copia del informe trimestral de ventas de la sucursal norte 2025.pdf", bytes: 50_000_000, kept: .None },
+    app.SampleRow { category: .Temp, folder: TEMP, name: "obs\\sesion_1.log", bytes: 22_000, kept: .Some(.Changed) },
+    app.SampleRow { category: .Temp, folder: TEMP, name: "obs\\sesion_2.log", bytes: 18_000, kept: .Some(.Changed) },
+    app.SampleRow { category: .Temp, folder: TEMP, name: "obs\\sesion_3.log", bytes: 9_000, kept: .Some(.Changed) },
+    app.SampleRow { category: .Shader, folder: SHADERS, name: "D3DSCache.val", bytes: 350_000_000, kept: .None },
+    app.SampleRow { category: .Shader, folder: SHADERS, name: "D3DSCache.idx", bytes: 260_000_000, kept: .None },
+    app.SampleRow { category: .Shader, folder: SHADERS, name: "D3DSCache.lock", bytes: 60, kept: .Some(.Busy) },
+    app.SampleRow { category: .Shader, folder: SHADERS, name: "F4EB2D6C.idx", bytes: 64_000, kept: .Some(.Busy) },
+    app.SampleRow { category: .Shader, folder: SHADERS, name: "F4EB2D6C.val", bytes: 128_000, kept: .Some(.Busy) },
+    app.SampleRow { category: .Shader, folder: SHADERS, name: "F4EB2D6C.lock", bytes: 60, kept: .Some(.Busy) },
+    app.SampleRow { category: .Nuget, folder: NUGET, name: "list_newtonsoft.json.dat", bytes: 300_000_000, kept: .None },
+    app.SampleRow { category: .Nuget, folder: NUGET, name: "list_serilog.dat", bytes: 180_000_000, kept: .None },
+    app.SampleRow { category: .App, folder: DISCORD, name: "data_2", bytes: 100_000_000, kept: .None },
+    app.SampleRow { category: .App, folder: DISCORD, name: "data_3", bytes: 70_000_000, kept: .None },
+    app.SampleRow { category: .App, folder: DISCORD, name: "data_0", bytes: 45_000, kept: .Some(.Busy) },
+    app.SampleRow { category: .App, folder: DISCORD, name: "index", bytes: 26_000, kept: .Some(.Busy) },
+    app.SampleRow { category: .Thumbnails, folder: EXPLORER, name: "thumbcache_256.db", bytes: 33_000_000, kept: .None },
+    app.SampleRow { category: .Thumbnails, folder: EXPLORER, name: "thumbcache_1280.db", bytes: 27_000_000, kept: .None },
+    app.SampleRow { category: .Thumbnails, folder: EXPLORER, name: "thumbcache_48.db", bytes: 512_000, kept: .None },
+    app.SampleRow { category: .Thumbnails, folder: EXPLORER, name: "thumbcache_16.db", bytes: 24_000, kept: .None },
+    app.SampleRow { category: .Thumbnails, folder: EXPLORER, name: "thumbcache_sr.db", bytes: 24, kept: .None },
+]
+/// Rows without a result: the invented run lost track of one and was cancelled before the rest.
+priv const LOST_ROW: u64 = 33
+priv const UNTRIED_FROM: u64 = 34
+
+/// What a scan would have found.
+pub fn sample_preview() -> app.Preview {
+    let rows: Vec<app.Row> = []
+    for r in SAMPLE_ROWS { rows.push(app.Row { category: r.category, path: "${r.folder}\\${r.name}", bytes: r.bytes }) }
+    let skipped: Vec<app.Skip> = []
+    skipped.push(app.Skip {
+        category: .Browser
+        path: .Some("C:\\Users\\ana\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Cache\\Cache_Data")
+        reason: .Active
+        close: .Some(.Edge)
+    })
+    skipped.push(app.Skip { category: .Temp, path: .Some("${TEMP}\\presupuesto"), reason: .Recent, close: .None })
+    skipped.push(app.Skip { category: .Temp, path: .Some("${TEMP}\\wct9A1.tmp"), reason: .Pending, close: .None })
+    skipped.push(app.Skip { category: .Temp, path: .Some("${TEMP}\\acceso-a-fotos"), reason: .Unsafe, close: .None })
+    skipped.push(app.Skip { category: .Temp, path: .Some("${TEMP}\\camara_2031"), reason: .Clock, close: .None })
+    skipped.push(app.Skip { category: .Shader, path: .Some("${SHADERS}\\viejo.val"), reason: .Denied, close: .None })
+    app.Preview { ticket: .None, rows, skipped, unknown: 0 }
+}
+
+/// What cleaning `sample_preview` would have answered.
+pub fn sample_done() -> app.Done {
+    let outcomes: Vec<app.Outcome> = []
+    for ix in 0..SAMPLE_ROWS.len() {
+        outcomes.push(if SAMPLE_ROWS[ix].kept is .Some(reason) {
+            .Skipped { reason }
+        } else if ix == LOST_ROW {
+            .Unknown
+        } else if ix >= UNTRIED_FROM {
+            .Unattempted
+        } else {
+            .Requested
+        })
+    }
+    app.Done { outcomes, stopped: .None }
+}
