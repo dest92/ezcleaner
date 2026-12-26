@@ -184,3 +184,14 @@ test "the loop takes one turn per frame for the pointer and never sleeps through
     assert pause(false, false, 0, .Some(5)) == app.Pause.Input(5)
     assert pause(false, false, 0, .None) is .None
 }
+
+test "hover alone is drawn at half the rate, and a press at once at the full one" {
+    let m = app.Motion.resting(app.State.sample())
+    m.tick(1_000)
+    let one = ui.key("one")
+    assert m.touch(app.Touch { hover: one })
+    m.tick(2_000)
+    assert m.wait_ns(2_000) == HOVER_FRAME_NS
+    assert m.touch(app.Touch { hover: one, press: one })
+    assert m.wait_ns(2_000) == FRAME_NS
+}

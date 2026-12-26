@@ -66,6 +66,7 @@ priv fn long(count: u64) -> Desk {
     let d = showing(.Files)
     d.app.report = app.Report.new(app.Preview { ticket: .None, rows, skipped: [], unknown: 0 })
     d.app.report.arrange(d.app.state.picked)
+    d.app.report.fit_paths(46)
     d
 }
 

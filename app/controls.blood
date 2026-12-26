@@ -26,12 +26,12 @@ priv fn action(mut v: ui.View<app.Msg>, label: str, enabled: bool, msg: app.Msg)
 /// Id of the delete button of `screen`. While its guard waits it is a real button that looks
 /// inactive: the guard has to see the presses it refuses, and pkg/ui gives none to disabled nodes.
 pub fn delete_id(screen: app.Screen) -> ui.Id {
-    ui.key("window").child("root").child("page").child(app.screen_key(screen)).child("footer").child("main").child("action")
+    app.screen_id(screen).child("footer").child("main").child("action")
 }
 
 /// Id of the link beside the main button of `screen`.
 pub fn other_id(screen: app.Screen) -> ui.Id {
-    ui.key("window").child("root").child("page").child(app.screen_key(screen)).child("footer").child("other").child("action")
+    app.screen_id(screen).child("footer").child("other").child("action")
 }
 
 /// What the guard has to know about one event on a delete button.
@@ -57,12 +57,12 @@ pub fn stamp_button(mut v: ui.View<app.Msg>, a: app.App, image: ui.ImageId, labe
         let inset = GROWTH * (1.0 - lit)
         let size = ui.Size { w: w + 2.0 * (REACH_X - inset), h: 46.0 + 2.0 * (REACH_Y - inset) }
         let at = ui.Insets { left: inset, top: inset + drop }
-        app.ink(mut v, "dim", at, size, if fill < 1.0 { 1.0 } else { 0.0 }, image, DIMMED)
+        app.ink(mut v, "dim", at, size, a.fit, if fill < 1.0 { 1.0 } else { 0.0 }, image, DIMMED)
         // Dark text is unreadable on dim ink, so until the ink arrives the text is light.
         let is_filling = enabled && fill < 1.0
         if is_filling { app.stamp_face(mut v, "light-face", label, INK, w, drop, w + 2.0 * REACH_X) }
-        app.ink(mut v, "full", at, size, fill, image, 1.0 - 0.35 * held)
-        app.ink(mut v, "light", at, size, fill, a.tex.stamp_ink, 0.03 * lit * (1.0 - held))
+        app.ink(mut v, "full", at, size, a.fit, fill, image, 1.0 - 0.35 * held)
+        app.ink(mut v, "light", at, size, a.fit, fill, a.tex.stamp_ink, 0.03 * lit * (1.0 - held))
         // Disabled for pkg/ui would hide its presses from the guard, so the name says it.
         app.action(mut v, if is_waiting { "${label}, todavía no disponible" } else { label }, enabled, msg)
         app.stamp_face(mut v, "face", label, BG, w, drop, if is_filling { inset + size.w * fill } else { w + 2.0 * REACH_X })
@@ -83,15 +83,21 @@ priv fn stamp_face(mut v: ui.View<app.Msg>, key: str, label: str, ink: u32, w: f
 }
 
 /// `image` at `at`, showing only its first `part` from the left.
-priv fn ink(mut v: ui.View<app.Msg>, key: str, at: ui.Insets, size: ui.Size, part: f32, image: ui.ImageId, opacity: f32) {
+priv fn ink(mut v: ui.View<app.Msg>, key: str, at: ui.Insets, size: ui.Size, fit: app.Fit, part: f32, image: ui.ImageId, opacity: f32) {
     if part <= 0.0 || opacity <= 0.0 { return }
     let clip = v.style(ui.Style { clip_children: true })
     let style = v.style(ui.Style { opacity })
     v.col(key, ui.Box { h: .Fill, pad: at }) { mut v =>
         v.decorative()
-        v.row("part", ui.Box { style: clip, ..app.fixed(size.w * part, size.h) }) { mut v => v.image_styled("ink", size, image, style) }
+        v.row("part", ui.Box { style: clip, ..app.fixed(size.w * part, size.h) }) { mut v =>
+            let from = REACH_X + TORN_W - at.left
+            let to = from + app.whole(size.w + 2.0 * (at.left - REACH_X) - 2.0 * TORN_W)
+            app.stretched(mut v, size, size.w - fit.grown(), from, to, image, style)
+        }
     }
 }
+/// The torn end of the ink that is never stretched.
+priv const TORN_W: f32 = 40.0
 
 /// Width of `link` for `text`.
 pub fn link_width(text: str) -> f32 { app.text_width(std.text.char_count(text), 14.0) + 8.0 }
@@ -141,17 +147,32 @@ pub fn tick_box(mut v: ui.View<app.Msg>, checked: bool, scale: f32) {
     v.rect("tick", ui.Box { style, ..app.fixed(14.0, 14.0) })
 }
 
-/// Hatched track 196 wide with an ink bar over its first `part` (0 to 1).
-pub fn track(mut v: ui.View<app.Msg>, tex: app.Textures, part: f32, lit: f32) {
+/// The hatch repeats every 27 lines, which are 5 points apart across them. The bar image is a
+/// little wider than the track of the design, and its ends are `BAR_TORN` wide.
+priv const HATCH_STEP: f32 = 190.9188
+/// More than the widest track needs.
+priv const HATCH_MOST: u64 = 6
+priv const BAR_W: f32 = 200.0
+priv const BAR_TORN: f32 = 38.0
+
+/// Hatched track `w` wide with an ink bar over its first `part` (0 to 1).
+pub fn track(mut v: ui.View<app.Msg>, tex: app.Textures, w: f32, part: f32, lit: f32) {
     let clip = v.style(ui.Style { clip_children: true })
     let hatch = v.style(ui.Style { opacity: HATCH_REST + (1.0 - HATCH_REST) * 0.5 * lit })
-    v.stack("track", app.fixed(196.0, 18.0)) { mut v =>
-        v.col("hatch", ui.Box { h: .Fill, pad: ui.Insets { top: 2.0 } }) { mut v =>
-            v.image_styled("lines", ui.Size { w: 196.0, h: 14.0 }, tex.hatch, hatch)
+    v.stack("track", app.fixed(w, 18.0)) { mut v =>
+        v.row("hatch", ui.Box { h: .Fill, pad: ui.Insets { top: 2.0 } }) { mut v =>
+            let left = w
+            for ix in 0..HATCH_MOST {
+                if left <= 0.0 { break }
+                let step = if left <= 196.0 { left } else { HATCH_STEP }
+                v.row_ix(ix, ui.Box { style: if step < 196.0 { clip } else { ui.StyleId.none() }, ..app.fixed(step, 14.0) }) { mut v => v.image_styled("lines", ui.Size { w: 196.0, h: 14.0 }, tex.hatch, hatch) }
+                left -= step
+            }
         }
         if part > 0.0 {
-            v.row("bar", ui.Box { style: clip, ..app.fixed(196.0 * part, 18.0) }) { mut v =>
-                v.image("ink", ui.Size { w: 200.0, h: 18.0 }, tex.bar)
+            v.row("bar", ui.Box { style: clip, ..app.fixed(w * part, 18.0) }) { mut v =>
+                let size = ui.Size { w: std.num.max(BAR_W, w + 4.0), h: 18.0 }
+                app.stretched(mut v, size, BAR_W, BAR_TORN, BAR_TORN + app.whole(size.w - 2.0 * BAR_TORN), tex.bar, ui.StyleId.none())
             }
         }
     }

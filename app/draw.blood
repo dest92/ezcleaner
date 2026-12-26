@@ -1,39 +1,35 @@
 /// The six screens of the approved design. Reads the state and never changes it.
 namespace app
 
-/// Linear opacities that look like the design's 30% and 34% (see DIMMED in look.blood).
-priv const SPLAT_SOFT: f32 = 0.087
-priv const SPLAT_WARN: f32 = 0.110
-
 pub fn draw(a: app.App, mut v: ui.View<app.Msg>) {
-    let s = a.state
-    // Filling the whole window costs a third of a frame in software, and the page image already
-    // covers it, so the fill is only for what a larger window or a missing image leaves bare.
-    let is_covered = !a.tex.page.is_none() && v.vp().w <= WINDOW_W && v.vp().h <= WINDOW_H
-    let bare = v.style(ui.Style { bg: if is_covered { .None } else { .Some(app.color(BG)) } })
-    let clip = v.style(ui.Style { clip_children: true })
-    v.col("window", ui.Box { h: .Fill, align: .Center, style: bare }) { mut v => v.stack("root", ui.Box { style: clip, ..app.fixed(WINDOW_W, WINDOW_H) }) { mut v =>
-        app.backdrop(mut v, "paper", 0.0, WINDOW_H, ui.Size { w: 560.0, h: 700.0 }, a.tex.page, 1.0)
-        app.splatter(mut v, s.screen, a.tex)
-        v.col("page", app.fixed(WINDOW_W, WINDOW_H)) { mut v =>
-            app.header(mut v, a)
-            // A key per screen, so keyboard focus never carries over: holding Enter on "borrar"
-            // must not also press the button that takes its place in the confirmation.
-            v.col(app.screen_key(s.screen), ui.Box { h: .Fill }) { mut v =>
-                match s.screen {
-                    .Clean => app.clean(mut v, a)
-                    .Confirm => app.confirm(mut v, a)
-                    .Done => app.done(mut v, a)
-                    .Files => app.files(mut v, a, "QUÉ SE BORRA")
-                    .Detail => app.files(mut v, a, "QUÉ PASÓ")
-                    .Tune => app.tune(mut v, a)
-                    .Advanced => app.advanced(mut v, a)
-                    .Warn { extra, agreed } => app.warn(mut v, a, extra, agreed)
-                }
-            }
+    // The page image covers the window, and filling it too costs a third of a frame in software.
+    let bare = v.style(ui.Style { bg: if a.tex.page.is_none() { .Some(app.color(BG)) } else { .None } })
+    v.stack("window", ui.Box { h: .Fill, style: bare }) { mut v =>
+        app.paper(mut v, a.fit, a.tex)
+        app.splatter(mut v, a.state.screen, a.tex)
+        v.col("middle", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.col("page", ui.Box { h: .Fill, max_w: a.fit.page_w() }) { mut v => app.page(mut v, a) }
         }
         app.burst(mut v, a)
-    } }
+    }
+}
+
+priv fn page(mut v: ui.View<app.Msg>, a: app.App) {
+    app.header(mut v, a)
+    // A key per screen, so keyboard focus never carries over: holding Enter on "borrar"
+    // must not also press the button that takes its place in the confirmation.
+    v.col(app.screen_key(a.state.screen), ui.Box { h: .Fill }) { mut v =>
+        match a.state.screen {
+            .Clean => app.clean(mut v, a)
+            .Confirm => app.confirm(mut v, a)
+            .Done => app.done(mut v, a)
+            .Files => app.files(mut v, a, "QUÉ SE BORRA")
+            .Detail => app.files(mut v, a, "QUÉ PASÓ")
+            .Tune => app.tune(mut v, a)
+            .Advanced => app.advanced(mut v, a)
+            .Warn { extra, agreed } => app.warn(mut v, a, extra, agreed)
+        }
+    }
 }
 
 pub fn screen_key(screen: app.Screen) -> str {
@@ -49,38 +45,15 @@ pub fn screen_key(screen: app.Screen) -> str {
     }
 }
 
-/// An image whose bottom left corner is at `x`, `bottom`. Padding cannot be negative, so one that
-/// starts above the window is pushed up from below.
-priv fn backdrop(mut v: ui.View<app.Msg>, key: str, x: f32, bottom: f32, size: ui.Size, image: ui.ImageId, opacity: f32, scale: f32 = 1.0) {
-    let style = v.style(ui.Style { opacity, scale })
-    v.col(key, ui.Box { h: .Fixed { pt: bottom }, justify: .End, pad: ui.Insets { left: x } }) { mut v =>
-        v.decorative()
-        v.image_styled("ink", size, image, style)
-    }
-}
+/// Id of what `draw` puts everything of `screen` in, except the header.
+pub fn screen_id(screen: app.Screen) -> ui.Id { ui.key("window").child("middle").child("page").child(app.screen_key(screen)) }
 
-priv fn splatter(mut v: ui.View<app.Msg>, screen: app.Screen, tex: app.Textures) {
-    let (x, bottom, opacity): (f32, f32, f32) = match screen {
-        .Clean => (105.0, 411.0, SPLAT_SOFT)
-        .Confirm | .Done => (90.0, 811.0, SPLAT_SOFT)
-        .Warn { .. } => (90.0, 726.0, SPLAT_WARN)
-        .Files | .Detail | .Tune | .Advanced => return
-    }
-    app.backdrop(mut v, "splat", x, bottom, ui.Size { w: 620.0, h: 460.0 }, tex.splat, opacity)
-}
-
-/// Marks a released main button leaves around itself while they fade.
-priv fn burst(mut v: ui.View<app.Msg>, a: app.App) {
-    let gone = a.motion.value(BURST)
-    if gone >= 1.0 { return }
-    let scale = 0.85 + 0.15 * gone
-    app.backdrop(mut v, "burst-right", 268.0, WINDOW_H + 6.0, ui.Size { w: 186.0, h: 138.0 }, a.tex.splat, 1.0 - gone, scale)
-    app.backdrop(mut v, "burst-left", 0.0, WINDOW_H - 4.0, ui.Size { w: 124.0, h: 92.0 }, a.tex.splat, 0.8 * (1.0 - gone), scale)
-}
+/// Id of the part of `screen` that scrolls when the window is too low for it.
+pub fn rest_id(screen: app.Screen) -> ui.Id { app.screen_id(screen).child("body").child("rest") }
 
 priv fn header(mut v: ui.View<app.Msg>, a: app.App) {
-    v.row("header", ui.Box { h: .Fixed { pt: 52.0 }, pad: ui.Insets { left: MARGIN, top: 4.0, right: MARGIN }, align: .Center }) { mut v =>
-        v.row("brand", app.fixed(180.0, 36.0)) { mut v => app.headline(mut v, a.tex, "name", "EZCLEANER", app.color(INK), 30.0, 36.0) }
+    v.row("header", ui.Box { h: .Fixed { pt: HEADER_H }, pad: ui.Insets { left: a.fit.margin(), top: 4.0, right: a.fit.margin() }, align: .Center }) { mut v =>
+        v.row("brand", app.fixed(120.0, 36.0)) { mut v => app.headline(mut v, a, "name", "EZCLEANER", app.color(INK), 30.0, 36.0) }
         v.space()
         if app.tab_of(a.state.screen) is .Some(selected) { app.tabs(mut v, a, selected) }
     }
@@ -88,25 +61,33 @@ priv fn header(mut v: ui.View<app.Msg>, a: app.App) {
 
 /// The area between the header and the footer. It fades in with its screen; the footer does not,
 /// so the main button never blinks. Never fully clear: pkg/ui takes no clicks on invisible controls.
-pub fn body(mut v: ui.View<app.Msg>, a: app.App, top: f32) -> ui.Box {
-    ui.Box {
-        h: .Fill
-        pad: ui.Insets { left: MARGIN, top, right: MARGIN }
-        style: v.style(ui.Style { opacity: 0.2 + 0.8 * a.motion.value(SCREEN) })
-    }
+pub fn body(mut v: ui.View<app.Msg>, a: app.App) -> ui.Box {
+    ui.Box { h: .Fill, style: v.style(ui.Style { opacity: 0.2 + 0.8 * a.motion.value(SCREEN) }) }
 }
 
-pub fn footer(gap: f32) -> ui.Box {
-    ui.Box { h: .Fixed { pt: 90.0 }, gap, align: .Center, pad: ui.Insets { left: MARGIN, top: 16.0, right: MARGIN, bottom: 28.0 } }
+/// Between the margins, `top` below what is above.
+pub fn side(a: app.App, top: f32) -> ui.Box {
+    ui.Box { pad: ui.Insets { left: a.fit.margin(), top, right: a.fit.margin() } }
+}
+
+/// The part below the title, `top` under it. It scrolls when the window is too low for it. The
+/// focus ring reaches past a control, so the last one keeps some room.
+priv fn rest(mut v: ui.View<app.Msg>, a: app.App, top: f32, content: |mut ui.View<app.Msg>| -> ()) {
+    let pad = ui.Insets { left: a.fit.margin(), top, right: a.fit.margin(), bottom: 4.0 }
+    v.scroll("rest", ui.Box { h: .Fill, pad }) { mut v => content(mut v) }
+}
+
+pub fn footer(a: app.App, gap: f32) -> ui.Box {
+    ui.Box { h: .Fixed { pt: FOOTER_H }, gap, align: .Center, pad: ui.Insets { left: a.fit.margin(), top: 16.0, right: a.fit.margin(), bottom: 28.0 } }
 }
 
 /// The two actions at the bottom: the main one fills what the link leaves. Its ink reaches into
 /// the margins, so the paddings are smaller by that much.
 priv fn actions(mut v: ui.View<app.Msg>, a: app.App, stamp: ui.ImageId, main: str, enabled: bool, main_msg: app.Msg, other: str, other_msg: app.Msg) {
-    let pad = ui.Insets { left: MARGIN - REACH_X, top: 16.0 - REACH_Y, right: MARGIN, bottom: 28.0 - REACH_Y }
+    let pad = ui.Insets { left: a.fit.margin() - REACH_X, top: 16.0 - REACH_Y, right: a.fit.margin(), bottom: 28.0 - REACH_Y }
     let fill: f32 = if main_msg is .Clean || main_msg is .DeleteExtra { a.motion.value(FILL) } else if enabled { 1.0 } else { 0.0 }
-    v.row("footer", ui.Box { pad, ..app.footer(28.0 - REACH_X) }) { mut v =>
-        app.stamp_button(mut v, a, stamp, main, CONTENT_W - 28.0 - app.link_width(other), enabled, fill, main_msg)
+    v.row("footer", ui.Box { pad, ..app.footer(a, 28.0 - REACH_X) }) { mut v =>
+        app.stamp_button(mut v, a, stamp, main, a.fit.content_w() - 28.0 - app.link_width(other), enabled, fill, main_msg)
         app.link(mut v, a, "other", other, other, true, other_msg)
     }
 }
@@ -115,17 +96,17 @@ priv fn clean(mut v: ui.View<app.Msg>, a: app.App) {
     let total = a.state.total_mb()
     // Only the large number counts. The button always names the amount it would delete.
     let counted = app.size_text(std.f32.round(a.motion.value(TOTAL)).to_u64())
-    v.col("body", app.body(mut v, a, 32.0)) { mut v =>
-        app.headline(mut v, a.tex, "total", counted, app.color(if total == 0 { SOFT } else { RED }), 88.0, 92.0)
-        v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
-        v.row("promise", ui.Box { gap: 7.4 }) { mut v =>
-            app.write_inline(mut v, "what", "para borrar.", app.color(INK))
-            app.write_inline(mut v, "safe", "tus archivos personales no se tocan.", app.color(SOFT))
+    v.col("body", app.body(mut v, a)) { mut v =>
+        v.col("top", app.side(a, 32.0)) { mut v =>
+            app.headline(mut v, a, "total", counted, app.color(if total == 0 { SOFT } else { RED }), 88.0, 92.0)
+            v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
+            app.passage(mut v, "promise", "para borrar.", app.color(INK), "tus archivos personales no se tocan.", app.color(SOFT), a.fit.line_chars())
         }
-        v.spacer("gap2", .Fill, .Fixed { pt: 24.0 })
-        for ix in 0..CATEGORY_COUNT { app.category(mut v, a, ix) }
-        v.spacer("gap3", .Fill, .Fixed { pt: 8.0 })
-        app.write(mut v, "note", a.report.note(a.state.picked), app.color(SOFT), 22.0, 13.0)
+        app.rest(mut v, a, 24.0) { mut v =>
+            for ix in 0..CATEGORY_COUNT { app.category(mut v, a, ix) }
+            v.spacer("gap3", .Fill, .Fixed { pt: 8.0 })
+            app.paragraph(mut v, "note", a.report.note(a.state.picked), app.color(SOFT), a.fit.small_chars(), 22.0, 13.0)
+        }
     }
     app.actions(mut v, a, a.tex.stamp_red, "borrar ${app.size_text(total)}", total > 0, .AskClean, "ver archivos", .ShowFiles)
 }
@@ -140,8 +121,8 @@ priv fn category(mut v: ui.View<app.Msg>, a: app.App, ix: u64) {
     app.row_switch(mut v, a, "category-${ix}", 46.0, "${name}, ${size}", picked, .Pick(ix)) { mut v, lit =>
         let ink = if picked { app.blend(INK, INK_LIT, lit) } else { app.blend(SOFT, INK, lit) }
         app.tick_box(mut v, picked, if picked { a.motion.stamp_scale(TICK + ix) } else { 1.0 })
-        v.row("name", app.fixed(180.0, 22.0)) { mut v => app.write(mut v, "text", name, ink) }
-        app.track(mut v, a.tex, part, lit)
+        v.row("name", app.fixed(a.fit.name_w(), 22.0)) { mut v => app.write(mut v, "text", name, ink) }
+        app.track(mut v, a.tex, a.fit.track_w(), part, lit)
         v.row("size", ui.Box { justify: .End, ..app.fixed(64.0, 22.0) }) { mut v => app.write_inline(mut v, "text", size, ink) }
     }
 }
@@ -149,20 +130,23 @@ priv fn category(mut v: ui.View<app.Msg>, a: app.App, ix: u64) {
 priv fn confirm(mut v: ui.View<app.Msg>, a: app.App) {
     let s = a.state
     let total = app.size_text(s.total_mb())
-    v.col("body", app.body(mut v, a, 36.0)) { mut v =>
-        app.question(mut v, a.tex, total)
-        v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
-        app.paragraph(mut v, "warning", "no pasa por la papelera. las apps vuelven a crear estos archivos cuando los necesitan.", app.color(SOFT))
-        v.spacer("gap2", .Fill, .Fixed { pt: 24.0 })
-        for ix in 0..CATEGORY_COUNT {
-            if !s.picked[ix] { continue }
-            v.row_ix(ix, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center }) { mut v =>
-                app.write(mut v, "name", app.category_name(CATEGORIES[ix].category), app.color(INK))
-                app.write_inline(mut v, "size", app.size_text(CATEGORIES[ix].mb), app.color(INK))
-            }
+    v.col("body", app.body(mut v, a)) { mut v =>
+        v.col("top", app.side(a, 36.0)) { mut v =>
+            app.question(mut v, a.tex, total)
+            v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
+            app.paragraph(mut v, "warning", "no pasa por la papelera. las apps vuelven a crear estos archivos cuando los necesitan.", app.color(SOFT), a.fit.line_chars())
         }
-        v.spacer("gap3", .Fill, .Fixed { pt: 24.0 })
-        app.paragraph(mut v, "changed", "si algo cambió desde el análisis o está en uso, queda como está.", app.color(SOFT))
+        app.rest(mut v, a, 24.0) { mut v =>
+            for ix in 0..CATEGORY_COUNT {
+                if !s.picked[ix] { continue }
+                v.row_ix(ix, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center }) { mut v =>
+                    app.write(mut v, "name", app.category_name(CATEGORIES[ix].category), app.color(INK))
+                    app.write_inline(mut v, "size", app.size_text(CATEGORIES[ix].mb), app.color(INK))
+                }
+            }
+            v.spacer("gap3", .Fill, .Fixed { pt: 24.0 })
+            app.paragraph(mut v, "changed", "si algo cambió desde el análisis o está en uso, queda como está.", app.color(SOFT), a.fit.line_chars())
+        }
     }
     app.actions(mut v, a, a.tex.stamp_red, "borrar ${total}", true, .Clean, "cancelar", .Back)
 }
@@ -171,7 +155,7 @@ priv fn confirm(mut v: ui.View<app.Msg>, a: app.App) {
 priv fn question(mut v: ui.View<app.Msg>, tex: app.Textures, total: str) {
     let ink = v.style(ui.Style { color: .Some(app.color(INK)), font: app.font(FACE_TITLE, 44.0, 52.0) })
     let red = v.style(ui.Style { color: .Some(app.color(RED)), font: app.font(FACE_TITLE, 44.0, 52.0) })
-    app.worn(mut v, tex, "question", 52.0, 1.0) { mut v =>
+    app.worn(mut v, tex, "question", 52.0, app.title_w(std.text.char_count(total) + 9, 44.0), 1.0) { mut v =>
         v.row("words", ui.Box { h: .Fill }) { mut v =>
             v.text_box("ask", "¿BORRAR ", .Hug, .Fixed { pt: 52.0 }, ink)
             v.text_box("total", total, .Hug, .Fixed { pt: 52.0 }, red)
@@ -181,22 +165,26 @@ priv fn question(mut v: ui.View<app.Msg>, tex: app.Textures, total: str) {
 }
 
 priv fn done(mut v: ui.View<app.Msg>, a: app.App) {
-    v.col("body", app.body(mut v, a, 32.0)) { mut v =>
-        app.headline(mut v, a.tex, "total", app.bytes_text(a.report.tally.requested.bytes), app.color(INK), 88.0, 92.0, a.motion.stamp_scale(NUMBER))
-        v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
-        app.write(mut v, "what", "borrados.", app.color(INK))
-        v.spacer("gap2", .Fill, .Fixed { pt: 48.0 })
-        let t = a.report.tally
-        app.write(mut v, "kept", if t.skipped == 1 { "1 archivo quedó como estaba." } else { "${t.skipped} archivos quedaron como estaban." }, app.color(INK))
-        app.paragraph(mut v, "why", t.why, app.color(SOFT))
-        if t.unknown + t.unattempted > 0 { app.write(mut v, "doubt", "${t.unknown} sin confirmar. ${t.unattempted} sin intentar.", app.color(SOFT)) }
+    let room = a.fit.line_chars()
+    v.col("body", app.body(mut v, a)) { mut v =>
+        v.col("top", app.side(a, 32.0)) { mut v =>
+            app.headline(mut v, a, "total", app.bytes_text(a.report.tally.requested.bytes), app.color(INK), 88.0, 92.0, a.motion.stamp_scale(NUMBER))
+            v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
+            app.write(mut v, "what", "borrados.", app.color(INK))
+        }
+        app.rest(mut v, a, 48.0) { mut v =>
+            let t = a.report.tally
+            app.paragraph(mut v, "kept", if t.skipped == 1 { "1 archivo quedó como estaba." } else { "${t.skipped} archivos quedaron como estaban." }, app.color(INK), room)
+            app.paragraph(mut v, "why", t.why, app.color(SOFT), room)
+            if t.unknown + t.unattempted > 0 { app.paragraph(mut v, "doubt", "${t.unknown} sin confirmar. ${t.unattempted} sin intentar.", app.color(SOFT), room) }
+        }
     }
     app.actions(mut v, a, a.tex.stamp_ink, "listo", true, .Back, "ver detalle", .ShowDetail)
 }
 
 priv fn tune(mut v: ui.View<app.Msg>, a: app.App) {
     let count = a.state.change_count()
-    v.col("body", app.body(mut v, a, 28.0)) { mut v =>
+    v.col("body", app.body(mut v, a)) { mut v => app.rest(mut v, a, 28.0) { mut v =>
         app.section(mut v, "startup", "se abren con windows")
         for ix in 0..STARTUP.len() {
             v.row_ix(ix, ui.Box { h: .Fixed { pt: 40.0 }, align: .Center }) { mut v => app.write(mut v, "name", STARTUP[ix], app.color(INK)) }
@@ -204,8 +192,8 @@ priv fn tune(mut v: ui.View<app.Msg>, a: app.App) {
         v.spacer("gap", .Fill, .Fixed { pt: 24.0 })
         app.section(mut v, "settings", "ajustes")
         for ix in 0..TWEAK_COUNT { app.tweak(mut v, a, ix) }
-    }
-    v.row("footer", app.footer(0.0)) { mut v =>
+    } }
+    v.row("footer", app.footer(a, 0.0)) { mut v =>
         app.write(mut v, "changes", app.changes_text(count), app.color(SOFT))
         app.link(mut v, a, "undo", "deshacer todo", "deshacer todo", count > 0, .UndoAll)
     }
@@ -224,7 +212,7 @@ priv fn tweak(mut v: ui.View<app.Msg>, a: app.App, ix: u64) {
     let on = a.state.tweak_on(ix)
     app.row_switch(mut v, a, "tweak-${ix}", 40.0, TWEAKS[ix].name, on, .Flip(ix)) { mut v, lit =>
         // Two points wider than the page: the ink of the chip reaches that far.
-        v.row("wide", ui.Box { align: .Center, ..app.fixed(CONTENT_W + 2.0, 40.0) }) { mut v =>
+        v.row("wide", ui.Box { align: .Center, ..app.fixed(a.fit.content_w() + 2.0, 40.0) }) { mut v =>
             app.write(mut v, "name", TWEAKS[ix].name, app.blend(INK, INK_LIT, lit))
             app.chip(mut v, a.tex, on, a.motion.value(CHIP + ix), a.motion.stamp_scale(CHIP + ix))
         }
@@ -233,8 +221,8 @@ priv fn tweak(mut v: ui.View<app.Msg>, a: app.App, ix: u64) {
 
 priv fn advanced(mut v: ui.View<app.Msg>, a: app.App) {
     let rule = v.style(ui.Style { bg: .Some(app.color(RULE)) })
-    v.col("body", app.body(mut v, a, 28.0)) { mut v =>
-        app.paragraph(mut v, "intro", "no entra en la limpieza normal. va de a uno, y windows te pide permiso.", app.color(SOFT))
+    v.col("body", app.body(mut v, a)) { mut v => app.rest(mut v, a, 28.0) { mut v =>
+        app.paragraph(mut v, "intro", "no entra en la limpieza normal. va de a uno, y windows te pide permiso.", app.color(SOFT), a.fit.line_chars())
         v.spacer("gap", .Fill, .Fixed { pt: 16.0 })
         for ix in 0..EXTRAS.len() {
             let name = EXTRAS[ix].name
@@ -247,32 +235,29 @@ priv fn advanced(mut v: ui.View<app.Msg>, a: app.App) {
                             app.write_inline(mut v, "name", name, app.color(INK))
                             app.write_inline(mut v, "size", app.size_text(EXTRAS[ix].mb), app.color(SOFT))
                         }
-                        app.write(mut v, "loss", EXTRAS[ix].loss, app.blend(RED, RED_LIT, lit), 19.0, 13.0)
+                        app.paragraph(mut v, "loss", EXTRAS[ix].loss, app.blend(RED, RED_LIT, lit), app.chars_in(a.fit.content_w() - 20.0 - app.link_width("borrar"), 13.0), 19.0, 13.0)
                     }
                     app.link(mut v, a, "delete", "borrar", "borrar ${name}", true, .AskExtra(ix))
                 }
             }
         }
-    }
+    } }
 }
 
 priv fn warn(mut v: ui.View<app.Msg>, a: app.App, extra: u64, agreed: bool) {
-    let loss = EXTRAS[extra].loss
-    let rest = "ocupa ${app.size_text(EXTRAS[extra].mb)}. no se puede deshacer."
-    let (same_line, next_line) = app.wrap_at(rest, LINE_CHARS - std.text.char_count(loss) - 1)
+    let more = "ocupa ${app.size_text(EXTRAS[extra].mb)}. no se puede deshacer."
     let consent = "lo entiendo, borralo igual"
-    v.col("body", app.body(mut v, a, 36.0)) { mut v =>
-        app.headline(mut v, a.tex, "question", "¿BORRAR ${EXTRAS[extra].name.upper()}?", app.color(INK), 44.0, 52.0)
-        v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
-        v.row("loss", ui.Box { gap: 7.4 }) { mut v =>
-            app.write_inline(mut v, "what", loss, app.color(RED))
-            app.write_inline(mut v, "size", same_line, app.color(SOFT))
+    v.col("body", app.body(mut v, a)) { mut v =>
+        v.col("top", app.side(a, 36.0)) { mut v =>
+            app.headline(mut v, a, "question", "¿BORRAR ${EXTRAS[extra].name.upper()}?", app.color(INK), 44.0, 52.0)
+            v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
+            app.passage(mut v, "loss", EXTRAS[extra].loss, app.color(RED), more, app.color(SOFT), a.fit.line_chars())
         }
-        app.write(mut v, "final", next_line, app.color(SOFT))
-        v.spacer("gap2", .Fill, .Fixed { pt: 28.0 })
-        app.row_switch(mut v, a, "agree", 46.0, consent, agreed, .Agree) { mut v, lit =>
-            app.tick_box(mut v, agreed, if agreed { a.motion.stamp_scale(TICK) } else { 1.0 })
-            app.write(mut v, "text", consent, app.blend(INK, INK_LIT, lit))
+        app.rest(mut v, a, 28.0) { mut v =>
+            app.row_switch(mut v, a, "agree", 46.0, consent, agreed, .Agree) { mut v, lit =>
+                app.tick_box(mut v, agreed, if agreed { a.motion.stamp_scale(TICK) } else { 1.0 })
+                app.write(mut v, "text", consent, app.blend(INK, INK_LIT, lit))
+            }
         }
     }
     app.actions(mut v, a, a.tex.stamp_red, "borrar como administrador", agreed, .DeleteExtra, "cancelar", .Back)

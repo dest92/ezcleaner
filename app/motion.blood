@@ -13,6 +13,8 @@ pub const SCREEN_MS: u64 = 100
 pub const BURST_MS: u64 = 250
 /// Time between frames, 60 per second whatever the display does.
 pub const FRAME_NS: u64 = 16_600_000
+/// The same while nothing but hover fades: 30 per second look alike and cost half.
+pub const HOVER_FRAME_NS: u64 = 2 * FRAME_NS
 /// A stamped mark lands from this much larger than its size.
 pub const STAMP_SCALE: f32 = 0.25
 
@@ -142,6 +144,9 @@ pub fn Motion.react(mut m: app.Motion, before: app.State, after: app.State, msg:
     if app.is_main_action(before.screen, msg) { m.set(BURST, 0.0, 1.0, BURST_MS) }
 }
 
+/// Takes the ink out of the main button, whose wait started again.
+pub fn Motion.empty_main(mut m: app.Motion) { m.set(FILL, 0.0, 0.0, 0) }
+
 /// Slides a list to `top_pt`. A list that just opened is already there.
 pub fn Motion.scroll_to(mut m: app.Motion, top_pt: f32, just_opened: bool) {
     if just_opened { m.set(SCROLL, top_pt, top_pt, 0) } else { m.go(SCROLL, top_pt, HOVER_MS) }
@@ -231,8 +236,18 @@ priv fn Tween.begin(mut t: app.Tween, now_ns: u64) {
 
 /// How long until the next frame is due. Nothing waits at rest.
 pub fn Motion.wait_ns(m: app.Motion, now_ns: u64) -> u64 {
-    let due_ns = m.now_ns + FRAME_NS
+    let due_ns = m.now_ns + if m.is_only_hover() { HOVER_FRAME_NS } else { FRAME_NS }
     if m.is_moving() && due_ns > now_ns { due_ns - now_ns } else { 0 }
+}
+
+priv fn Motion.is_only_hover(m: app.Motion) -> bool {
+    for t in m.tweens {
+        if !t.is_done(m.now_ns) { return false }
+    }
+    for g in m.pressed {
+        if !g.tween.is_done(m.now_ns) { return false }
+    }
+    true
 }
 
 /// What the loop may sleep through before its next turn.
@@ -257,13 +272,8 @@ priv fn pause(draws: bool, followed: bool, frame_ns: u64, guard_ns: Option<u64>)
 
 /// Whether another frame is needed. False at rest, so an idle window draws nothing.
 pub fn Motion.is_moving(m: app.Motion) -> bool {
-    for t in m.tweens {
-        if !t.is_done(m.now_ns) { return true }
-    }
+    if !m.is_only_hover() { return true }
     for g in m.lit {
-        if !g.tween.is_done(m.now_ns) { return true }
-    }
-    for g in m.pressed {
         if !g.tween.is_done(m.now_ns) { return true }
     }
     false

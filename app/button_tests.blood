@@ -103,7 +103,7 @@ test "the waiting delete button is readable and says that it is not available ye
     let id = app.delete_id(.Confirm)
     // `speak` writes a question mark for each byte that is not ASCII.
     assert w.a11y.speak(id).starts_with("borrar 3,4 GB, todav??a no disponible, button")
-    let button = ui.key("window").child("root").child("page").child("confirm").child("footer").child("main")
+    let button = app.screen_id(.Confirm).child("footer").child("main")
     assert w.rect_of(button.child("light-face")) is .Some(_)
     let dim = DIMMED * luminance(RED) + (1.0 - DIMMED) * luminance(BG)
     assert (luminance(INK) + 0.05) / (dim + 0.05) >= 4.5

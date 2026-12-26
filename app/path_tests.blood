@@ -14,6 +14,7 @@ priv fn rows(paths: [str]) -> app.Report {
     for path in paths { list.push(app.Row { category: .Browser, path: path.clone(), bytes: 1_000 }) }
     let r = app.Report.new(app.Preview { ticket: .None, rows: list, skipped: [], unknown: 0 })
     r.arrange([true; 6])
+    r.fit_paths(46)
     r
 }
 
@@ -38,7 +39,7 @@ test "a name cannot imitate a mark, and real letters stay" {
 test "rows, the full path and the screen reader show no raw control character" {
     let d = showing(.Files)
     d.app.report = rows([with(RLO), with(0x7)])
-    assert d.app.report.path_in_line(1, 46) == "C:\\x\\a‹U+202E›b" && d.app.report.path_at(2) == "C:\\x\\a‹U+0007›b"
+    assert d.app.report.path_in_line(1) == "C:\\x\\a‹U+202E›b" && d.app.report.path_at(2) == "C:\\x\\a‹U+0007›b"
     let w = opened(d)
     let text = std.text.from_utf8_lossy(w.slab.v.decl.bytes)
     assert text.contains("a‹U+202E›b") && !text.contains(with(RLO)) && !text.contains(with(0x7))
@@ -72,16 +73,20 @@ test "no two lines of a list read the same at any width" {
     let base = "C:\\Users\\ana\\AppData\\Local\\Temp\\verylongcommonfoldername\\"
     let paths: Vec<str> = ["${base}one\\same.txt", "${base}two\\same.txt", "${base}solo.txt", "${base}one\\deep\\same.txt", "C:\\corto\\same.txt"]
     for ix in 0..30u64 { paths.push("${base}n${ix}\\a very long file name that does not fit in any line of the list ${ix % 3}.txt") }
+    // Two pairs that differ from each other only where the number goes in a line of 46.
+    for pair in ["a", "b"] { for ix in 0..2u64 { paths.push("C:\\Users\\ana\\AppData\\Local\\12345${pair}filler${ix}filler\\other.txt") } }
     let r = rows(paths)
-    for room in [31u64, 40, 46, 60, 90, 105] {
+    for room in [31u64, 32, 33, 40, 46, 60, 90, 105] {
+        r.fit_paths(room)
         let seen: Vec<str> = []
         for ix in 1..r.lines.len() {
-            let text = r.path_in_line(ix, room)
+            let text = r.path_in_line(ix)
             assert app.cells(text) <= room && !seen.contains(text)
             seen.push(text)
         }
     }
-    assert !r.path_in_line(3, 46).contains("(") && r.path_in_line(1, 46).contains("…(1)…")
+    r.fit_paths(46)
+    assert !r.path_in_line(3).contains("(") && r.path_in_line(1).contains("…(1)…")
 }
 
 /// A folder of 300 characters and a name of 950 that differ only in the middle.

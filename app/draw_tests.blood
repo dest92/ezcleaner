@@ -25,6 +25,7 @@ priv fn showing(screen: app.Screen) -> app.Desk {
     let report = app.Report.new(app.sample_preview())
     if screen is .Done || screen is .Detail { report.done = .Some(app.sample_done()) }
     report.arrange(state.picked)
+    report.fit_paths(46)
     let motion = app.Motion.resting(state)
     motion.enabled = false
     app.Desk { app: app.App { state, motion, report } }
@@ -135,7 +136,7 @@ test "space ticks the box and enter then deletes" {
 test "text breaks at the last space that fits" {
     assert app.wrap_at("uno dos tres", 12) == ("uno dos tres", "")
     assert app.wrap_at("uno dos tres", 11) == ("uno dos", "tres")
-    assert app.wrap_at("¿BORRAR WINDOWS ANTERIOR?", TITLE_CHARS) == ("¿BORRAR WINDOWS", "ANTERIOR?")
+    assert app.wrap_at("¿BORRAR WINDOWS ANTERIOR?", 22) == ("¿BORRAR WINDOWS", "ANTERIOR?")
 }
 
 test "the whole category row is the target" {

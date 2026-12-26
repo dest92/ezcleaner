@@ -44,6 +44,8 @@ pub struct Report {
     priv closes: [Option<u64>; 6] = [.None; 6]
     /// One per line: its number among the lines whose path looks the same once shortened, or 0.
     priv numbers: Vec<u32> = []
+    /// Cells a path has in its line.
+    priv room: u64 = 0
 }
 
 pub fn Report.new(move preview: app.Preview) -> app.Report {
@@ -85,11 +87,17 @@ pub fn Report.arrange(mut r: app.Report, picked: [bool; 6]) {
         }
     }
     if r.skips == 0 { r.lines.truncate(head) }
-    let paths: Vec<str> = Vec.with_capacity(r.lines.len())
-    for line in r.lines { paths.push(r.path(line)) }
-    r.numbers = app.number_alike(paths)
     r.tally = r.count()
     r.summary = r.summarize()
+}
+
+/// Tells apart the lines that read the same in `room` cells. Call it after `arrange`, and when the
+/// room changes.
+pub fn Report.fit_paths(mut r: app.Report, room: u64) {
+    let paths: Vec<str> = Vec.with_capacity(r.lines.len())
+    for line in r.lines { paths.push(r.path(line)) }
+    r.numbers = app.number_alike(paths, room)
+    r.room = room
 }
 
 pub fn Report.total(r: app.Report) -> app.Sum {
@@ -188,8 +196,10 @@ pub fn Report.path(r: app.Report, line: app.Line) -> str {
 /// Full path of line `ix`, or nothing past the end.
 pub fn Report.path_at(r: app.Report, ix: u64) -> str { if ix < r.lines.len() { r.path(r.lines[ix]) } else { "" } }
 
-/// Path of line `ix` in at most `room` cells. No other line of the list reads the same.
-pub fn Report.path_in_line(r: app.Report, ix: u64, room: u64) -> str { app.in_line(r.path(r.lines[ix]), room, r.numbers[ix]) }
+/// Path of line `ix` as `fit_paths` left it. No other line of the list reads the same.
+pub fn Report.path_in_line(r: app.Report, ix: u64) -> str {
+    app.in_line(r.path(r.lines[ix]), r.room, if ix < r.numbers.len() { r.numbers[ix] } else { 0 })
+}
 
 /// What a line shows besides its path.
 pub struct Item {

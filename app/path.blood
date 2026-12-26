@@ -25,6 +25,10 @@ priv fn is_hidden(ch: u32) -> bool {
 
 /// `path` with each character that would not be seen written out, as in "‹U+202E›".
 pub fn visible(path: str) -> str {
+    let has_hidden = for ch in path.chars() {
+        if is_hidden(ch) { break true }
+    } else { false }
+    if !has_hidden { return path.clone() }
     let out = ""
     for ch in path.chars() {
         if is_hidden(ch) { write_code(mut out, ch) } else { std.text.push_char(mut out, ch) }
@@ -53,37 +57,63 @@ pub fn cells(text: str) -> u64 {
     sum
 }
 
+/// What `shorten` keeps of a path: up to `head` cells from its start and `tail` from its end.
+@derive(Copy)
+priv struct Ends {
+    whole: u64
+    head: u64
+    tail: u64
+}
+
+/// None when `path` fits, or there is no room to shorten it.
+priv fn ends(path: str, room: u64, gap_w: u64) -> Option<app.Ends> {
+    let name_at: u64 = 0
+    let whole: u64 = 0
+    for ch in path.chars() {
+        if ch == 92 { name_at = whole }
+        whole += cells_of(ch)
+    }
+    if whole <= room || room < gap_w + 8 { return .None }
+    let left = room - gap_w
+    let name = whole - name_at
+    let tail = if name + left / 4 <= left { name } else { left - left / 4 }
+    .Some(app.Ends { whole, head: left - tail, tail })
+}
+
 /// `path` in at most `room` cells. The middle goes first and `gap` takes its place: the start of
 /// the folder and the file name stay. Of a name that is too long itself, the end stays, with its
 /// extension. More room never hides what less room shows.
 pub fn shorten(path: str, room: u64, gap: str = "…") -> str {
-    let whole = cells(path)
-    let gap_w = cells(gap)
-    if whole <= room || room < gap_w + 8 { return path.clone() }
-    let name_at: u64 = 0
-    let at: u64 = 0
-    for ch in path.chars() {
-        if ch == 92 { name_at = at }
-        at += cells_of(ch)
-    }
-    let left = room - gap_w
-    let name = whole - name_at
-    let tail = if name + left / 4 <= left { name } else { left - left / 4 }
+    let .Some(e) = ends(path, room, cells(gap)) else { return path.clone() }
     let out = ""
     let has_gap = false
-    at = 0
+    let at: u64 = 0
     for ch in path.chars() {
         let end = at + cells_of(ch)
-        if end <= left - tail && !has_gap {
+        if end <= e.head && !has_gap {
             std.text.push_char(mut out, ch)
         } else {
             if !has_gap { out.push(gap) }
             has_gap = true
-            if at >= whole - tail { std.text.push_char(mut out, ch) }
+            if at >= e.whole - e.tail { std.text.push_char(mut out, ch) }
         }
         at = end
     }
     out
+}
+
+/// Equal for two paths that `shorten` makes equal. FNV-1a: in the rare case that it is equal for
+/// others, they get a number they did not need.
+priv fn look(path: str, room: u64) -> u64 {
+    let e = ends(path, room, 1) ?? app.Ends { whole: 0, head: std.u64.MAX, tail: 0 }
+    let hash: u64 = 0xCBF29CE484222325
+    let at: u64 = 0
+    for ch in path.chars() {
+        let end = at + cells_of(ch)
+        if end <= e.head || at >= e.whole - e.tail { hash = (hash ^ ch.to_u64()).wrapping_mul(0x100000001B3) }
+        at = end
+    }
+    hash
 }
 
 /// `text` cut every `room` cells, for paths that have nowhere else to break.
@@ -104,34 +134,26 @@ pub fn cut(text: str, room: u64) -> Vec<str> {
     lines
 }
 
-/// Paths that still differ in this many cells differ in every list; the rest get a number, for
-/// which any list has room besides.
-priv const ALIKE_ROOM: u64 = 20
+/// The most a number takes from a line, as in "…(50000)…".
+priv const NUMBER_CELLS: u64 = 9
 
-/// FNV-1a. Two texts with the same one only get a number they did not need.
-priv fn hash(text: str) -> u64 {
-    let h: u64 = 0xCBF29CE484222325
-    for ch in text.chars() { h = (h ^ ch.to_u64()).wrapping_mul(0x100000001B3) }
-    h
-}
-
-/// For each path, 0, or its number among those that look like it once shortened. Compares all of
-/// them, so call it when a list is made and not when it is drawn.
-pub fn number_alike(paths: [str]) -> Vec<u32> {
-    let keys: Vec<u64> = Vec.with_capacity(paths.len())
+/// For each path, 0, or a number if another one reads the same in `room` cells. Compares all of
+/// them, so call it when a list is made or its width changes, not when it is drawn.
+pub fn number_alike(paths: [str], room: u64) -> Vec<u32> {
     let seen: std.Map<u64, u32> = std.Map.new<u64, u32>()
     for path in paths {
-        let key = hash(app.shorten(path, ALIKE_ROOM))
-        keys.push(key)
+        let key = look(path, room)
         seen.insert(key, (seen.get(key) ?? 0) + 1)
     }
+    // The number takes room, and with less of it more paths may read the same.
     let given: std.Map<u64, u32> = std.Map.new<u64, u32>()
     let out: Vec<u32> = Vec.with_capacity(paths.len())
-    for key in keys {
-        if (seen.get(key) ?? 0) < 2 {
+    for path in paths {
+        if (seen.get(look(path, room)) ?? 0) < 2 {
             out.push(0)
             continue
         }
+        let key = look(path, room - NUMBER_CELLS)
         let number = (given.get(key) ?? 0) + 1
         given.insert(key, number)
         out.push(number)
