@@ -74,7 +74,7 @@ test "journal: in a full ring only a torn next write excuses the oldest records"
     for ahead in [1u64, 2, 63, 64, 65, 4_000] {
         let data: Vec<u8> = full.clone()
         data[(9 + ahead) * RECORD] = 7
-        assert read(data) == (if ahead <= BATCH { .Some((0, true)) } else { .None })
+        assert read(data) == (if ahead == 1 { .Some((0, true)) } else { .None })
         // A record that vanished is no torn write.
         for i in 0..RECORD { data[(9 + ahead) * RECORD + i] = 0 }
         assert read(data) is .None

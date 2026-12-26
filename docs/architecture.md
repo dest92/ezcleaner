@@ -75,7 +75,7 @@ pub service Cleaner {
 - `close` is set exactly when `reason` is `Active` and the program is known. With several owners, it names the first one found running.
 - `clean` takes no path. It fails only before the first deletion, with `Ticket` for one that is not live. Later stops go in `stopped`, with one outcome per row in order.
 - `cancel` voids the ticket, and a scan in progress gives none. During a run, `go` answers false: that takes effect after the current row, and the rest are `Unattempted`.
-- `damaged` gives the one-use `Reset` for a damaged journal, and nothing for a sound one. A `Reset` cannot clean.
+- `damaged` gives the one-use `Reset` for a damaged journal. It fails with `Ticket` for a sound one, and with the reason when the journal could not be judged. A `Reset` cannot clean.
 - `app` turns enums into text, sends the ticket only on confirmation and cancels on dismissal.
 
 | `Reason` | Used for |
@@ -86,7 +86,7 @@ pub service Cleaner {
 | `Pending`, `Active` | Pending restart; running owner or unreadable process list |
 | `Changed`, `Personal` | Differs from the scan; touches, or may touch, a personal or sync folder |
 
-Deletion has one lock and one call, both in `platform/delete.blood`. While `RELEASED` is false, nothing is even opened for deletion unless a directory held open above it is the `Yard` this process created.
+Deletion has one lock and one call, both in `platform/delete.blood`. While `RELEASED` is false, nothing is even opened for deletion unless a directory held open above it is the `Yard` this process created. Every `extern service` is private to `platform`: another package can provide them all with `platform.Native`, or with `platform.Windows`, but the compiler lets it call none.
 
 A disqualified Temp group is one `Skip` with the group's path and the first reason found.
 
@@ -115,6 +115,7 @@ Windows build 26100 x64, fixed NTFS, unelevated, 2026-12-26. Every change was ma
 | New stream while the file is open without sharing | Succeeds: an accepted risk |
 | Empty directory moved out, times restored, junction in its place | Without `FILE_OPEN_REPARSE_POINT` every check matches and the outside directory is deleted. With it the junction itself opens and is skipped |
 | `NtCreateFile` flags | `FILE_DIRECTORY_FILE` with `FILE_OPEN_NO_RECALL` always fails with `0xC000000D`; `FILE_NON_DIRECTORY_FILE` works with both flags |
+| Empty directory held open, then turned into a junction in place | It works, even with no sharing for writing. A create by path lands on the far side; one relative to the held handle fails with `0xC0000280` and creates nothing |
 | `FileStreamInfo` | 38 on a directory without streams, `::$DATA` on an empty file, 998 when the buffer is not 8-byte aligned |
 | Old file or folder moved on the same volume | Creation and write times stay old; change time becomes the time of the move |
 | Names | `GetSystemWindowsDirectoryW` gives `C:\WINDOWS`, the listing `Windows` |

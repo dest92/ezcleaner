@@ -21,7 +21,7 @@ pub fn work(requests: std.sync.Channel<Vec<core.Category>>, events: std.sync.Cha
             std.sync.ChannelClosed { .. } => break
         }
         let result: Event = try {
-            let report = scan(roots()?, categories.view_of(), { p =>
+            let report = scan(folders()?, categories.view_of(), { p =>
                 let _ = events.try_send(.Running(p))
                 !cancel.load(.Relaxed)
             })?

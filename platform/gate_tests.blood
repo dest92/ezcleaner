@@ -5,7 +5,7 @@
 namespace platform
 
 /// Every C function that may be imported. `ez_hold_at` and `SetFileInformationByHandle`
-/// belong to `delete.blood`, those of `journal_only` write, the rest only read.
+/// belong to `delete.blood`, with the folder for a yard, those of `journal_only` write, the rest only read.
 priv fn allowed() -> Vec<str> {
     ["CreateFileW", "CloseHandle", "GetFileInformationByHandleEx", "GetFinalPathNameByHandleW",
         "GetVolumeInformationByHandleW", "GetDriveTypeW", "GetLastError", "GetCurrentProcess",
@@ -14,11 +14,11 @@ priv fn allowed() -> Vec<str> {
         "RegGetValueW", "RegOpenKeyExW", "RegEnumKeyExW",
         "RegEnumValueW", "RegCloseKey", "ez_open_at", "GetTickCount64", "GetTokenInformation",
         "CreateDirectoryW", "ReadFile", "WriteFile", "FlushFileBuffers", "GetSecurityInfo",
-        "EqualSid", "LocalFree", "ez_hold_at", "SetFileInformationByHandle"]
+        "EqualSid", "LocalFree", "ez_journal_at", "ez_hold_at", "SetFileInformationByHandle"]
 }
 
 /// Imports able to create or write, allowed only in `platform/store.blood`.
-priv fn journal_only() -> Vec<str> { ["CreateDirectoryW", "WriteFile", "FlushFileBuffers"] }
+priv fn journal_only() -> Vec<str> { ["ez_journal_at", "WriteFile", "FlushFileBuffers"] }
 
 priv const BANNED: [str; 16] = ["Fs.write", "sys.write", "remove", "unlink", "rename",
     "truncate", "Fs.open", "set_perm", "set_attr", "set_len", "make_dir", "symlink(",
@@ -63,9 +63,8 @@ test "gate: no source deletes or changes a file by path" {
             for text in sources(pkg)? {
                 checked += 1
                 for bad in BANNED {
-                    // The journal's own folder, and the yard tests delete in. Pinned below.
-                    if bad == "make_dir" && (text.contains("extern service JournalApi")
-                        || text.contains("extern service DeleteApi")) { continue }
+                    // The yard tests delete in. Pinned below.
+                    if bad == "make_dir" && text.contains("extern service DeleteApi") { continue }
                     assert !text.contains(bad)
                 }
             }
@@ -117,7 +116,7 @@ test "gate: only the journal's file can write, only the journal, and it is never
         let using: u64 = 0
         for pkg in ["core", "platform"] {
             for text in sources(pkg)? {
-                if text.contains("JournalApi.open(") || text.contains("JournalApi.write(") { using += 1 }
+                if text.contains("JournalApi.open_in(") || text.contains("JournalApi.write(") { using += 1 }
                 for name in journal_only() {
                     if text.contains("\"${name}\"") { assert text.contains("extern service JournalApi") }
                 }
@@ -125,23 +124,30 @@ test "gate: only the journal's file can write, only the journal, and it is never
         }
         assert using == 1
         let store = std.sys.Fs.read_text("platform/store.blood")?.replace("\r\n", "\n")
-        for line in ["const JOURNAL_ACCESS: u32 = 0xC000_0000\n", "const JOURNAL_SHARE: u32 = 0\n",
-            "const JOURNAL_OPEN: u32 = 4\n", "const JOURNAL_FLAGS: u32 = 0x0020_0000\n",
-            "let path = \"$${dir}\\\\journal\"\n", "let dir = \"$${local}\\\\ezcleaner\"\n",
-            "JournalApi.open(wide.view_of(), JOURNAL_ACCESS, JOURNAL_SHARE, 0, JOURNAL_OPEN, JOURNAL_FLAGS, 0)"] {
-            assert store.contains(line)
-        }
-        // One call each.
-        for call in ["JournalApi.open(", "JournalApi.write(", "JournalApi.make_dir("] {
+        assert store.contains("let dir = \"$${local}\\\\ezcleaner\"\n")
+        // The folder in LocalAppData, the file in that folder, and one write.
+        for call in ["JournalApi.open_in(parent, 1)", "JournalApi.open_in(folder, 0)", "JournalApi.write("] {
             assert store.split(call).len() == 2
         }
+        assert store.split("JournalApi.open_in(").len() == 3
+        let c = std.sys.Fs.read_text("platform/native/journal.c")?.replace("\r\n", "\n")
+        assert c.split("NtCreateFile(").len() == 2 && c.split("access = ").len() == 3 && c.split("share = ").len() == 3
+        for line in ["ACCESS_MASK access = GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE;\n", "ULONG share = 0;\n",
+            "access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;\n",
+            "share = FILE_SHARE_READ | FILE_SHARE_WRITE;\n",
+            "ULONG options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;\n",
+            "folder ? L\"ezcleaner\" : L\"journal\");\n", "(HANDLE)(intptr_t)parent, NULL);\n",
+            "FILE_ATTRIBUTE_NORMAL, share, FILE_OPEN_IF,\n"] { assert c.contains(line) }
+        for bad in ["| DELETE", "= DELETE", "FILE_DELETE", "FILE_SHARE_DELETE", "FILE_OVERWRITE", "FILE_SUPERSEDE",
+            "MAXIMUM_ALLOWED", "WRITE_DAC", "WRITE_OWNER", "NtSet", "NtDelete", "NtWrite", "DeleteFile", "MoveFile",
+            "SetFile", "RemoveDirectory", "LoadLibrary", "GetProcAddress"] { assert !c.contains(bad) }
     }
 }
 
-test "gate: the one C file opens and only reads" {
+test "gate: the scan's C file opens and only reads" {
     provide { std.sys.Host } {
-        assert std.sys.Fs.list("platform/native")?.len() == 2
-        assert std.sys.Fs.read_text("platform/package.blood")?.contains("c_sources: [\"native/open.c\", \"native/clean.c\"]")
+        assert std.sys.Fs.list("platform/native")?.len() == 3
+        assert std.sys.Fs.read_text("platform/package.blood")?.contains("c_sources: [\"native/open.c\", \"native/clean.c\", \"native/journal.c\"]")
         let c = std.sys.Fs.read_text("platform/native/open.c")?.replace("\r\n", "\n")
         for line in ["ACCESS_MASK access = FILE_READ_ATTRIBUTES | SYNCHRONIZE;\n",
             "access |= FILE_LIST_DIRECTORY;\n", "FILE_SHARE_DELETE, FILE_OPEN, options, NULL, 0);\n"] {

@@ -20,7 +20,7 @@ priv layer platform.Volumes.No: platform.Volumes {
 
 @target(os: "windows")
 test "t0034 a root on a volume that is not fixed NTFS is refused" {
-    provide { std.sys.Host, platform.Kernel32, platform.Volumes.No, platform.Disk.Win } {
+    provide { std.sys.Host, platform.Native, platform.Volumes.No, platform.Disk.Win } {
         let t = std.r#test.TempDir.with_prefix("ezc")?
         defer std.r#test.TempDir.close_quiet(move t)
         assert (try platform.Disk.open_root(t.path())).is_err()

@@ -24,7 +24,7 @@ priv struct Left { gone: u64, unknown: u64, ended: bool }
 
 /// Runs the clean until boundary `step`, and compares the journal with the disk.
 priv fn killed(exe: str, folder: str, step: u64) -> Left
-    needs { std.sys.Fs, std.sys.Process, platform.Kernel32, platform.Userenv, platform.JournalApi }
+    needs { std.sys.Fs, std.sys.Process, platform.Native }
     fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, platform.Stop, platform.Lost } {
     let home = "${folder}\\yard"
     // Those inside the yard have to wait until the process has made it.
@@ -76,7 +76,7 @@ priv fn killed(exe: str, folder: str, step: u64) -> Left
 
 @target(os: "windows")
 test "t0052 killed at any boundary, the journal knows every file that went" {
-    provide { std.sys.Host, platform.Kernel32, platform.Userenv, platform.JournalApi } {
+    provide { std.sys.Host, platform.Native } {
         let t = std.r#test.TempDir.with_prefix("ezc")?
         defer std.r#test.TempDir.close_quiet(move t)
         let exe = "${t.path()}\\crash.exe".replace("/", "\\")

@@ -95,7 +95,7 @@ priv fn enter(mut walk: Walk, parent: Dir, sub: Sub, mut frames: Vec<Frame>,
     }
     let path = "${parent.path}\\${sub.name}"
     // It was listed a moment ago, so a missing one changed under us.
-    let dir: Dir = try { Disk.open_dir(parent, sub.name)? } catch {
+    let dir: Dir = try { Disk.open_dir(parent, sub.name, sub.seen.id)? } catch {
         Fault.Missing => return refuse(mut walk, mut total, .Changed, path, mut skips),
         Fault.Refused { why } => return refuse(mut walk, mut total, why, path, mut skips),
     }

@@ -14,6 +14,8 @@ pub struct World {
     /// The journal cannot be read until it is reset.
     pub damaged: bool = false
     pub resets: u64 = 0
+    /// Another instance has the journal.
+    pub held: bool = false
     pub unknown: u64 = 0
     pub ran: Vec<str> = []
     /// Calls of `Random`, so every ticket differs; `short` cuts its answer.
@@ -68,7 +70,7 @@ pub layer platform.Disk.Hand(move w: std.sync.Shared<std.sync.Mutex<World>>): pl
     defer release(move w)
 
     fn open_root(root: str) -> platform.Dir fails { platform.Fault } { platform.Dir { handle: 0, path: root.clone() } }
-    fn open_dir(_parent: platform.Dir, _name: str) -> platform.Dir fails { platform.Fault } { fail platform.Fault.Missing }
+    fn open_dir(_parent: platform.Dir, _name: str, _id: platform.FileId) -> platform.Dir fails { platform.Fault } { fail platform.Fault.Missing }
     fn list(_dir: platform.Dir) -> Vec<platform.Entry> fails { platform.Fault } {
         let rows = std.sync.Shared.with_mutex(w, { mut s =>
             s.ticks_ms += 3_000
@@ -100,6 +102,7 @@ pub layer platform.Engine.Spy(move w: std.sync.Shared<std.sync.Mutex<World>>): p
     }
 
     fn past() -> platform.Past fails { platform.Stop } {
+        if std.sync.Shared.with_mutex(w, { mut s => s.held }) { fail platform.Stop.Running }
         if std.sync.Shared.with_mutex(w, { mut s => s.damaged }) { fail platform.Stop.Journal }
         platform.Past { unknown: std.sync.Shared.with_mutex(w, { mut s => s.unknown }), gap: false }
     }

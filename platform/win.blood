@@ -11,7 +11,7 @@ pub struct Cell { pub value: u64 = 0 }
 pub struct Dword { pub value: u32 = 0 }
 
 /// Listing and path queries on handles opened for reading.
-pub shareable extern service Kernel32 {
+priv shareable extern service Kernel32 {
     fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64,
         disposition: u32, flags: u32, template: u64) -> i64 = "CreateFileW";
     fn close(handle: i64) -> i32 = "CloseHandle";
@@ -35,7 +35,7 @@ pub shareable extern service Kernel32 {
 }
 
 /// Reading the registry. There is no binding that writes.
-pub shareable extern service Advapi32 {
+priv shareable extern service Advapi32 {
     fn registry_value(key: i64, @ptr sub: [u16], @ptr name: [u16], flags: u32, kind: u64,
         @ptr mut data: [u8], mut size: Dword) -> i32 = "RegGetValueW";
     fn open_key(key: i64, @ptr sub: [u16], options: u32, access: u32, mut out: Cell) -> i32
@@ -48,19 +48,22 @@ pub shareable extern service Advapi32 {
 }
 
 /// Known folder lookup.
-pub shareable extern service Shell32 {
+priv shareable extern service Shell32 {
     fn known_folder(@ptr id: [u8], flags: u32, token: u64, mut out: Cell) -> i32 = "SHGetKnownFolderPath";
     fn free(memory: u64) = "CoTaskMemFree";
 }
 
 /// The profile directory of the process token.
-pub shareable extern service Userenv {
+priv shareable extern service Userenv {
     fn open_token(process: i64, access: u32, mut token: Cell) -> i32 = "OpenProcessToken";
     fn profile_dir(token: u64, @ptr mut out: [u16], mut units: Dword) -> i32 = "GetUserProfileDirectoryW";
     fn token_info(token: u64, class: u32, @ptr mut out: [u8], bytes: u32, mut size: Dword) -> i32
         = "GetTokenInformation";
 }
 
-/// Real Windows: provide this bundle once in `main`.
-pub bundle Windows = { Kernel32, Advapi32, Shell32, Userenv, Volumes.Win, Disk.Win, Folders.Win,
-    Machine.Win }
+/// Every call into Windows. Each service is private, so another package can provide them for the
+/// layers here that need them, and can call none of them itself: the lock has no way around it.
+pub bundle Native = { Kernel32, Advapi32, Shell32, Userenv, JournalApi, DeleteApi }
+
+/// Real Windows: provide this bundle once in `main`. The run also wants a `Store` and a `Fence`.
+pub bundle Windows = { Native, Volumes.Win, Disk.Win, Folders.Win, Machine.Win }

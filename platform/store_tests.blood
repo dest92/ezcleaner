@@ -71,7 +71,7 @@ test "store: a link, a second name, a second stream or a special file is refused
         defer std.r#test.TempDir.close_quiet(move t)
         provide { Kernel32, Userenv, JournalApi } {
             let root = real_dir(t.path())?
-            for bad in ["hard", "stream", "sparse", "compressed", "readonly", "case", "folder", "junction"] {
+            for bad in ["hard", "stream", "sparse", "compressed", "readonly", "case", "pinned", "folder", "junction"] {
                 let local = "${root}\\${bad}"
                 let dir = "${local}\\ezcleaner"
                 std.sys.Fs.make_dir_all(if bad == "junction" { "${root}\\elsewhere" } else { dir })?
@@ -91,6 +91,7 @@ test "store: a link, a second name, a second stream or a special file is refused
                     "sparse" => sh("fsutil sparse setflag \"${file}\"")?,
                     "compressed" => sh("compact /c \"${file}\"")?,
                     "case" => sh("ren \"${file}\" Journal")?,
+                    "pinned" => sh("attrib +P \"${dir}\"")?,
                     "readonly" => sh("attrib +r \"${file}\"")?,
                     _ => (),
                 }
@@ -120,28 +121,11 @@ test "store: nothing is created when a folder above is a junction" {
 }
 
 @target(os: "windows")
-test "store: the folder above stays in place while it is pinned" {
-    provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("ezc")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        provide { Kernel32 } {
-            let local = "${real_dir(t.path())?}\\local"
-            std.sys.Fs.make_dir_all(local)?
-            let h = pin_local(local)?
-            let moved = try { sh("move \"${local}\" \"${local}2\"")?; true } catch { std.sys.Nonzero { .. } => false, _ => ? }
-            assert !moved
-            close_handle(h)
-            sh("move \"${local}\" \"${local}2\"")?
-        }
-    }
-}
-
-@target(os: "windows")
 test "store: a file of Windows itself is not ours" {
     provide { Kernel32, Userenv, JournalApi } {
         // GENERIC_READ, all sharing, OPEN_EXISTING: only its owner is read.
         let wide = std.sys.utf8_to_utf16_nul("C:\\Windows\\System32\\ntdll.dll")
-        let h = JournalApi.open(wide.view_of(), 0x8000_0000, 7, 0, 3, 0, 0)
+        let h = Kernel32.create_file(wide.view_of(), 0x8000_0000, 7, 0, 3, 0, 0)
         assert h != -1
         defer close_handle(h)
         assert !owned(h)

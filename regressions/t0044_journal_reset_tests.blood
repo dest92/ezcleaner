@@ -105,7 +105,7 @@ test "t0044 the real file stays the same object of the same size" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("ezc")?
         defer std.r#test.TempDir.close_quiet(move t)
-        provide { platform.Kernel32, platform.Userenv, platform.JournalApi } {
+        provide { platform.Native } {
             let local = std.sys.Fs.resolve(t.path())?.replace("/", "\\").replace("\\\\?\\", "")
             provide { platform.Store.Win(local) } { let _ = platform.journal()? }
             let file = "${local}\\ezcleaner\\journal"

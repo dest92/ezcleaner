@@ -1,0 +1,62 @@
+/// t0063 (contract S01, review 0031 F2): an elevated app is told so before any folder is looked up.
+namespace regressions.t0063
+
+/// Windows does not know the folders. `asked` is `resets` of the world, which nothing else uses here.
+priv layer platform.Folders.Lost(move w: std.sync.Shared<std.sync.Mutex<regressions.cleaner.World>>): platform.Folders {
+    defer regressions.cleaner.release(move w)
+    fn known(_f: platform.Folder, _fallback: bool) -> str fails { platform.NoFolder } {
+        std.sync.Shared.with_mutex(w, { mut s => s.resets += 1 })
+        fail platform.NoFolder { missing: false }
+    }
+    fn profile() -> str fails { platform.NoFolder } { fail platform.NoFolder { missing: false } }
+}
+
+test "t0063 a scan says elevated, whatever the folders are" {
+    let w = regressions.cleaner.world(regressions.cleaner.World { elevated: true })
+    defer regressions.cleaner.release(move w)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Lost(w.share()), platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        assert regressions.cleaner.scan_refusal() == .Some(.Elevated)
+        assert std.sync.Shared.with_mutex(w, { mut s => s.resets }) == 0
+        // Not elevated, the same folders leave every category with its reason.
+        std.sync.Shared.with_mutex(w, { mut s => s.elevated = false })
+        let p = platform.Cleaner.scan([.Temp, .Shader], { _p => true })?
+        assert p.ticket is .None && p.skipped.len() == 2
+    }
+}
+
+test "t0063 the worker says it too" {
+    let w = regressions.cleaner.world(regressions.cleaner.World { elevated: true })
+    defer regressions.cleaner.release(move w)
+    let requests: std.sync.Channel<Vec<core.Category>> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move requests)
+    let events: std.sync.Channel<platform.Event> = std.sync.Channel.new(4)
+    defer std.sync.Channel.release(move events)
+    let cancel: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let _ = requests.send([.Temp])
+    std.sync.Channel.close(requests)
+    provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), platform.Disk.Hand(w.share()),
+        platform.Folders.Lost(w.share()) } { platform.work(requests, events, cancel) }
+    let told = match events.recv()? { .Blocked { why } => why == .Elevated, _ => false }
+    assert told
+}
+
+/// A journal that must not be touched.
+priv layer platform.Store.Untouched: platform.Store {
+    fn load() -> Vec<u8> fails { platform.Lost } { assert false; [] }
+    fn put(_at: u64, _bytes: [u8]) fails { platform.Lost } { assert false }
+    fn flush() fails { platform.Lost } { assert false }
+}
+
+test "t0063 the engine reads and empties no journal while elevated" {
+    let w = regressions.cleaner.world(regressions.cleaner.World { elevated: true })
+    defer regressions.cleaner.release(move w)
+    provide { regressions.run.Native, platform.Store.Untouched, platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()),
+        std.sys.Random.Count(w.share()), platform.Disk.Hand(w.share()), platform.Folders.Lost(w.share()),
+        platform.Fence.Shut, platform.Engine.Win, platform.Cleaner.Live } {
+        let past = try { let _ = platform.Engine.past()?; platform.Stop.Ticket } catch { why => why }
+        let reset = try { platform.Engine.reset()?; platform.Stop.Ticket } catch { why => why }
+        let damaged = try { let _ = platform.Cleaner.damaged()?; platform.Stop.Ticket } catch { why => why }
+        assert past == .Elevated && reset == .Elevated && damaged == .Elevated
+    }
+}

@@ -2,7 +2,7 @@
 namespace regressions.t0061
 
 /// One record with a correct checksum and these words, in the slot its sequence asks for.
-priv fn place(mut data: Vec<u8>, step: u64, seq: u64, run: u64, row: u64) {
+pub fn place(mut data: Vec<u8>, step: u64, seq: u64, run: u64, row: u64) {
     let raw: Vec<u8> = []
     for v in [0x014A_5A45u64, step, seq, run, row, row, row, row] {
         for i in 0..8u64 { raw.push((v >> (8 * i) & 0xFF).to_u8()) }
@@ -28,7 +28,7 @@ priv fn survives(data: Vec<u8>) -> Option<regressions.journal.Told> fails { std.
 }
 
 test "t0061 a sequence near the end of the numbers is damage, and a reset removes it" {
-    for seq in [std.u64.MAX, std.u64.MAX - 1, std.u64.MAX - 64, std.u64.MAX - 8_192, std.u64.MAX / 2 + 2] {
+    for seq in [std.u64.MAX, std.u64.MAX - 1, std.u64.MAX - 64, std.u64.MAX - 8_192, (1u64 << 62) + 2] {
         for step in [1u64, 2, 3, 7] {
             let data: Vec<u8> = Vec.filled<u8>(platform.JOURNAL_BYTES, 0)
             place(mut data, step, seq, seq, seq)
@@ -40,7 +40,7 @@ test "t0061 a sequence near the end of the numbers is damage, and a reset remove
     }
     // The highest one that is accepted leaves room for the next run.
     let data: Vec<u8> = Vec.filled<u8>(platform.JOURNAL_BYTES, 0)
-    place(mut data, 1, std.u64.MAX / 2 - 1_000, 0, 0)
+    place(mut data, 1, (1u64 << 62) - 1_000, 0, 0)
     assert !survives(data)?.get()?.gap
 }
 
@@ -52,7 +52,7 @@ test "t0061 any mix of sound records and rubbish is read without a crash" {
             r ^= r << 13
             r ^= r >> 7
             r ^= r << 17
-            let near = [0u64, 8_190, 1 << 40, std.u64.MAX / 2 - 9_000, std.u64.MAX - 70][r % 5]
+            let near = [0u64, 8_190, 1 << 40, (1u64 << 62) - 9_000, std.u64.MAX - 70][r % 5]
             place(mut data, r / 8 % 9, near + r / 64 % 70, r, if k % 2 == 0 { std.u64.MAX } else { r % 4 })
             if k % 20 == 19 { data[r / 256 % platform.JOURNAL_BYTES] = 7 }
         }

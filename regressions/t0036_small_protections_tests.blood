@@ -41,7 +41,7 @@ test "t0036 an elevated app, or one that cannot tell, scans nothing (S01)" {
 
 @target(os: "windows")
 test "t0036 a read-only folder stays, empty or not (review 0014)" {
-    provide { std.sys.Host, platform.Kernel32, platform.Volumes.Win, platform.Disk.Win } {
+    provide { std.sys.Host, platform.Native, platform.Volumes.Win, platform.Disk.Win } {
         let t = std.r#test.TempDir.with_prefix("ezc")?
         defer std.r#test.TempDir.close_quiet(move t)
         let top = t.join("top")?
@@ -51,8 +51,16 @@ test "t0036 a read-only folder stays, empty or not (review 0014)" {
         let dir = platform.Disk.open_root(top)?
         defer platform.Disk.close(dir)
         assert platform.Disk.list(dir)?[0].shape is .ReadOnly
-        assert (try platform.Disk.open_dir(dir, "frozen")).is_err()
+        assert (try platform.Disk.open_dir(dir, "frozen", id_in(dir, "frozen")?)).is_err()
         let undo: str = "attrib -R \"${top}\\frozen\""
         let _ = std.sys.Process.run(std.sys.Command.win_shell("cmd.exe", undo))?
     }
+}
+
+/// The identity `name` was listed with.
+priv fn id_in(dir: platform.Dir, name: str) -> platform.FileId needs { platform.Disk } fails { platform.Fault } {
+    for e in platform.Disk.list(dir)? {
+        if e.name == name { return platform.FileId { volume: 0, high: e.id_high, low: e.id_low } }
+    }
+    fail platform.Fault.Missing
 }

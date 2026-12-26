@@ -7,11 +7,12 @@ namespace platform
 /// The lock. Only the Orchestrator turns it, in a reviewed change of its own.
 priv const RELEASED: bool = false
 
-/// Opening for the run, and the one call that deletes.
-pub shareable extern service DeleteApi {
+/// Opening for the run, the one call that deletes, and the folder for a yard.
+priv shareable extern service DeleteApi {
     // In native/clean.c.
     fn hold_at(parent: i64, @ptr name: [u16], units: u64, how: i32) -> i64 = "ez_hold_at";
     fn dispose(handle: i64, class: u32, @ptr data: [u8], bytes: u32) -> i32 = "SetFileInformationByHandle";
+    fn make_dir(@ptr path: [u16], security: u64) -> i32 = "CreateDirectoryW";
 }
 
 /// Where deletion is allowed while the lock is on.
@@ -35,12 +36,12 @@ pub layer Fence.Around(yard: Yard): Fence {
 pub struct Yard { pub path: str, priv id: FileId }
 
 /// Creates `parent\yard`. Fails when it exists already.
-pub fn yard(parent: str) -> Yard needs { Kernel32, JournalApi } fails { Fault } {
+pub fn yard(parent: str) -> Yard needs { Kernel32, DeleteApi } fails { Fault } {
     let up = open_followed(parent.replace("/", "\\"))?
     defer close_handle(up)
     let path = "${real_path(up)?}\\yard"
     let wide = std.sys.utf8_to_utf16_nul("\\\\?\\${path}")
-    if JournalApi.make_dir(wide.view_of(), 0) == 0 { fail fault(Kernel32.last_error()) }
+    if DeleteApi.make_dir(wide.view_of(), 0) == 0 { fail fault(Kernel32.last_error()) }
     let h = open_at(up, "yard", false)?
     defer close_handle(h)
     if !read_entries(h)?.is_empty() || real_path(h)? != path { fail Fault.Refused(.Changed) }

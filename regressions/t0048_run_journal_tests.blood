@@ -71,7 +71,7 @@ test "t0048 a clock step before a batch leaves no intent behind" {
 
 /// Tries to be a second instance before the second row.
 priv layer regressions.run.Plot.Second(local: str, move w: std.sync.Shared<std.sync.Mutex<regressions.run.World>>): regressions.run.Plot
-    needs { platform.Kernel32, platform.Userenv, platform.JournalApi } {
+    needs { platform.Native } {
     defer regressions.run.release(move w)
 
     fn preview() { () }

@@ -19,7 +19,7 @@ pub layer Disk.Fake(tree: view Map<str, Vec<Node>>, faults: view Map<str, core.R
         Dir { handle: 0, path: root.clone() }
     }
 
-    fn open_dir(parent: Dir, name: str) -> Dir fails { Fault } {
+    fn open_dir(parent: Dir, name: str, _id: FileId) -> Dir fails { Fault } {
         let path = "${parent.path}\\${name}"
         if faults.get_view(path) is .Some(why) { fail Fault.Refused(why.to_owned()) }
         if !tree.contains(path) { fail Fault.Missing }

@@ -8,7 +8,7 @@ priv fn sh(line: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys
 
 @target(os: "windows")
 test "t0031 a folder swapped for a junction is not followed" {
-    provide { std.sys.Host, platform.Kernel32, platform.Volumes.Win, platform.Disk.Win } {
+    provide { std.sys.Host, platform.Native, platform.Volumes.Win, platform.Disk.Win } {
         let t = std.r#test.TempDir.with_prefix("ezc")?
         defer std.r#test.TempDir.close_quiet(move t)
         let g = t.join("g")?
@@ -32,7 +32,7 @@ test "t0031 a folder swapped for a junction is not followed" {
 
 @target(os: "windows")
 test "t0031 pinned and unpinned items are left, and so is what is below them" {
-    provide { std.sys.Host, platform.Kernel32, platform.Volumes.Win, platform.Disk.Win } {
+    provide { std.sys.Host, platform.Native, platform.Volumes.Win, platform.Disk.Win } {
         let t = std.r#test.TempDir.with_prefix("ezc")?
         defer std.r#test.TempDir.close_quiet(move t)
         let top = t.join("top")?
@@ -47,14 +47,14 @@ test "t0031 pinned and unpinned items are left, and so is what is below them" {
         for e in platform.Disk.list(dir)? { assert e.shape is .Odd }
         assert (try platform.Disk.plain(dir, "kept")).is_err()
         assert (try platform.Disk.plain(dir, "freed")).is_err()
-        assert (try platform.Disk.open_dir(dir, "pinned")).is_err()
+        assert (try platform.Disk.open_dir(dir, "pinned", id_in(dir, "pinned")?)).is_err()
         assert (try platform.Disk.open_root("${top}\\pinned\\below")).is_err()
     }
 }
 
 @target(os: "windows")
 test "t0031 a root takes the listed spelling, component by component" {
-    provide { std.sys.Host, platform.Kernel32, platform.Volumes.Win, platform.Disk.Win } {
+    provide { std.sys.Host, platform.Native, platform.Volumes.Win, platform.Disk.Win } {
         let t = std.r#test.TempDir.with_prefix("ezc")?
         defer std.r#test.TempDir.close_quiet(move t)
         let made = t.join("Mixed\\Case")?
@@ -63,4 +63,12 @@ test "t0031 a root takes the listed spelling, component by component" {
         defer platform.Disk.close(dir)
         assert dir.path.ends_with("\\Mixed\\Case")
     }
+}
+
+/// The identity `name` was listed with.
+priv fn id_in(dir: platform.Dir, name: str) -> platform.FileId needs { platform.Disk } fails { platform.Fault } {
+    for e in platform.Disk.list(dir)? {
+        if e.name == name { return platform.FileId { volume: 0, high: e.id_high, low: e.id_low } }
+    }
+    fail platform.Fault.Missing
 }
