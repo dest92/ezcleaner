@@ -101,14 +101,17 @@ Windows build 26100 x64, fixed NTFS, unelevated, 2026-12-26. Every change was ma
 | Whole contract order: pins from `C:\` down, relative opens, exclusive target, disposition | A file and an empty directory were removed; their sibling stayed |
 | Exclusive open of a directory we pinned | Fails with a sharing violation, so contention is tested first |
 | Process with only its working directory in a folder | Its files can be deleted; an exclusive open of the folder fails with 32 |
-| Target held by a reader, or by a view of a closed handle | Exclusive open fails with 32 |
-| Read-only file | Opens, but disposition fails with 5 |
+| Target held by a reader | Exclusive open fails with 32 |
+| Running program or loaded DLL, no handle open | Exclusive open succeeds for `DELETE`, fails for `FILE_WRITE_DATA \| DELETE`; unused files keep their three times |
+| Read-only view, handle closed | Both opens succeed; disposition fails with 5: an accepted risk for its group |
+| Read-only file or empty directory | Opens, but disposition fails with 5 |
 | New stream while the file is open without sharing | Succeeds: an accepted risk |
-| Directory replaced by a junction | A path open reaches the other tree, so paths are never reused |
+| Empty directory moved out, times restored, junction in its place | Without `FILE_OPEN_REPARSE_POINT` every check matches and the outside directory is deleted. With it the junction itself opens and is skipped |
+| `NtCreateFile` flags | `FILE_DIRECTORY_FILE` with `FILE_OPEN_NO_RECALL` always fails with `0xC000000D`; `FILE_NON_DIRECTORY_FILE` works with both flags |
 | `FileStreamInfo` | 38 on a directory without streams, `::$DATA` on an empty file, 998 when the buffer is not 8-byte aligned |
 | Old file or folder moved on the same volume | Creation and write times stay old; change time becomes the time of the move |
 | Names | `GetSystemWindowsDirectoryW` gives `C:\WINDOWS`, the listing `Windows` |
 | Pending restart list | One pair, whose source starts with `*1\??\` |
-| 7,357 Temp groups | 7,252 have no recent file; 213 also have no recent directory (creation and write time only) |
+| 7,357 Temp groups | 7,252 have no recent file; 213 also have no recent directory (creation and write time only). Changing the ACL of `L\Temp` renews the change time of everything below |
 
 These are probes, not tests. The [ordered tests](safety.md#tests-before-the-engine-may-delete-outside-a-tempdir) are still to be written.

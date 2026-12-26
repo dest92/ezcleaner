@@ -1,4 +1,4 @@
-# Review 0010 · Contract evals
+# Reviews 0010 and 0014 · Contract evals
 
 Same setup as [review 0003](review-0003.md). B1 to B3 wait with their evals in [advanced.md](../docs/advanced.md#open-work).
 
@@ -15,3 +15,7 @@ Same setup as [review 0003](review-0003.md). B1 to B3 wait with their evals in [
 | t0023 | Roots | Roaming fails to resolve | Discord skipped, Temp still cleaned |
 | t0024 | I2 | Clock behind when the file was written | File qualifies: known, accepted risk |
 | t0025 | Age | File and folder with old creation and write times, moved into Temp today | Both skipped as `Recent` |
+| t0026 | 0014 B1 | Scanned empty directory moved out, times restored, junction at its old name. Then the same swap for an ancestor | Junction skipped. Zero dispositions outside the root |
+| t0027 | 0014 B2 | Old group with `data.json`, a running program with its working directory elsewhere, or a loaded DLL | Group skipped as `Busy`. Zero dispositions, times unchanged |
+| t0028 | 0014 B3 | UTC jumps eight days in the middle of the scan | Scan stops with `Clock` and gives no ticket |
+| t0029 | 0014 B4 | Documents is a junction or SUBST to `L\Temp\MyDocs` (fake for SUBST) | Temp skipped as `Personal` |
