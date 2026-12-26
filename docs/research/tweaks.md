@@ -1,191 +1,161 @@
 # Curated reversible tweaks
 
-Research for ezcleaner, 2026-12-26. Source data: ChrisTitusTech/winutil, MIT, commit
-`aae45786e58737aa1eb8d6694d20100178a07895`, `config/tweaks.json` (69 entries) [W]. The JSON was
-parsed as data only; no winutil script was run. This is read-only research: no registry values on
-this machine were read or written.
+Research for ezcleaner, 2026-12-26 (revised after review 0009). Source data:
+ChrisTitusTech/winutil, MIT, commit `aae45786e58737aa1eb8d6694d20100178a07895`,
+`config/tweaks.json` (69 entries) [W], parsed as data only. No winutil script, registry write or
+tweak code was executed.
 
-User decision: the team chooses the final list. **Twelve proposals are adopted below** (A1–A12);
-nothing else is offered in this pass. Candidate rules: closed list of typed registry values or a
-documented API, no script, Microsoft-documented where possible, no loss of security or updates,
-HKCU first, user-noticeable benefit.
+**Shipping decision:** v1 ships exactly **A1, A2, A3 and A10**. A5, A7, A8 need a VM proof and
+are candidates; A11 and A12 are candidates, not v1. A4, A6 and A9 are dropped. No higher-level
+elevation is needed for v1; the app's unelevated process owns the undo record.
 
-Classes used in the 69-entry table:
-
-- **adopt** — selected as one of the 12 final proposals.
-- **advanced** — valid/reversible typed registry tweak, but not selected: admin/HKLM, niche,
-  needs extra VM evidence, or broad side effects.
-- **reject** — violates a rule: script/command/Appx/service action, security or update risk,
-  hosts/network change, third-party download, accessibility/rollback loss, or no real benefit.
+Evidence tags: **[O]** official Microsoft/vendor documentation; **[S]** secondary; **[W]**
+Winapp2-only; **[U]** needs disposable-VM verification; **[I]** inference; **[L]** read-only
+local registry observation (no URL). All external facts have a source at the bottom.
 
 ## 1. Classification of all 69 winutil entries
 
+Classes: **v1** = shipped final proposal; **candidate** = deferred pending VM proof/not in v1;
+**advanced** = compliant but not selected; **reject** = dropped or violates a rule.
+
 | # | winutil ID | Content | Class | Reason |
 |---|------------|---------|-------|--------|
-| 01 | `WPFTweaksActivity` | Activity History - Disable | advanced | HKLM policy DWords, admin/privacy-only; not final and fixed remove-entry undo is unsafe. |
-| 02 | `WPFTweaksHiber` | Hibernation - Disable | reject | Uses `powercfg` script and changes hibernation/power behaviour; not registry-only. |
+| 01 | `WPFTweaksActivity` | Activity History - Disable | advanced | HKLM policy DWords, admin/privacy-only; fixed remove-entry undo unsafe. |
+| 02 | `WPFTweaksHiber` | Hibernation - Disable | reject | `powercfg` script and power behaviour change. |
 | 03 | `WPFTweaksWidget` | Widgets - Remove | reject | Removes Appx packages via script/process kill. |
-| 04 | `WPFTweaksRevertStartMenu` | Start Menu Previous Layout | reject | Undocumented FeatureManagement override, version-fragile (winutil itself warns). |
-| 05 | `WPFTweaksDisableStoreSearch` | Microsoft Store Search Results | reject | Script changes Store permissions/files; can affect Store function. |
-| 06 | `WPFTweaksLocation` | Location Tracking - Disable | reject | Disables `lfsvc` service plus HKLM values; service change. |
-| 07 | `WPFTweaksServices` | Services - Set to Manual | reject | Bulk service startup changes; explicitly rejected by default. |
-| 08 | `WPFTweaksSvcHostSplitting` | svchost Splitting - Disable | reject | Script/hardware-dependent system tuning; not closed values. |
-| 09 | `WPFTweaksBraveDebloat` | Brave Browser - Debloat | reject | HKLM browser policies, blocks Tor/extension ecosystem and disables security reporting. |
-| 10 | `WPFTweaksDisableWarningForUnsignedRdp` | RDP Unsigned File Warnings | reject | Disables a security warning for unsigned RDP files. |
-| 11 | `WPFTweaksEdgeDebloat` | Microsoft Edge - Debloat | reject | HKLM Edge policies/extension blocklist/security reporting; not HKCU. |
-| 12 | `WPFTweaksConsumerFeatures` | ConsumerFeatures - Disable | advanced | HKLM CloudContent DWord, admin; plausible but not selected; VM/edition check. |
-| 13 | `WPFTweaksTelemetry` | Telemetry - Disable | reject | Disables services, changes Defenders preferences via script; bulk/security-adjacent. |
-| 14 | `WPFTweaksDeliveryOptimization` | Delivery Optimization - Disable | **adopt A12** | Single documented HKLM policy DWord; stops peering without blocking updates. |
-| 15 | `WPFTweaksRemoveEdge` | Microsoft Edge - Remove | reject | Uninstalls Edge via script and winget restore. |
-| 16 | `WPFTweaksDisableBitLocker` | BitLocker - Disable | reject | Script disables disk encryption; security loss. |
-| 17 | `WPFTweaksUTC` | Date & Time - Set to UTC | advanced | Single HKLM QWord, documented dual-boot fix; niche admin tweak, not selected. |
-| 18 | `WPFTweaksRemoveOneDrive` | Microsoft OneDrive - Remove | reject | Script uninstall/ACL changes and winget restore. |
-| 19 | `WPFTweaksRemoveHomeAndGallery` | File Explorer Home and Gallery | advanced | No script but shell CLSID hacks/LaunchTo; needs VM and is not selected. |
-| 20 | `WPFTweaksDisplay` | Visual Effects - Best Performance | reject | Requires script for binary `UserPreferencesMask`; many undocumented values/fixed undo. |
-| 21 | `WPFTweaksReservedStorage` | Disable Reserved Storage | reject | DISM command; feature must be re-enabled before feature updates. |
-| 22 | `WPFTweaksRestorePoint` | Restore Point - Create | reject | Script creates a restore point; not a reversible preference. |
-| 23 | `WPFTweaksEndTaskOnTaskbar` | End Task With Right Click | **adopt A5** | Single documented HKCU DWord; official Microsoft config and support. |
-| 24 | `WPFTweaksStorage` | Storage Sense - Disable | reject | Disables automatic cleanup; removes an OS benefit. |
-| 25 | `WPFTweaksWindowsAI` | Windows AI - Disable/Remove | reject | Appx removal and policy script with SID/ACL work. |
-| 26 | `WPFTweaksWPBT` | WPBT - Disable | advanced | Single HKLM DWord, but changes firmware executable policy; vendor/VM risk. |
-| 27 | `WPFTweaksPreventDeviceMetadataFromNetwork` | Prevent Device Companion Apps | advanced | HKLM policy DWord, admin; plausible but not selected/VM. |
-| 28 | `WPFTweaksRazerBlock` | Razer Auto-Install - Disable | reject | Script changes ACLs and driver-search/co-installer policy. |
-| 29 | `WPFTweaksLogiBlock` | Logitech Auto-Install - Disable | reject | Script kills process and changes Program Files ACLs. |
-| 30 | `WPFTweaksDisableNotifications` | System Tray Notifications | advanced | Per-user DWords, but disables all notifications including calendar; broad loss. |
-| 31 | `WPFTweaksBlockAdobeNet` | Adobe URL Block List | reject | Downloads a hosts list and edits `drivers\etc\hosts`. |
-| 32 | `WPFTweaksRightClickMenu` | Right-Click Menu Previous Layout | reject | Uses custom script (`Set-WinUtilClassicContextMenu`). |
-| 33 | `WPFTweaksDiskCleanup` | Disk Cleanup - Run | reject | Runs cleanmgr and DISM `/ResetBase`; irreversible update-uninstall loss. |
-| 34 | `WPFTweaksDeleteTempFiles` | Temporary Files - Remove | reject | Cleanup script; belongs to cleaner research, not reversible tweaks. |
-| 35 | `WPFTweaksIPv46` | IPv4 Preferred | reject | TCP/IP stack registry change; network configuration. |
+| 04 | `WPFTweaksRevertStartMenu` | Start Menu Previous Layout | reject | Undocumented FeatureManagement override; version-fragile. |
+| 05 | `WPFTweaksDisableStoreSearch` | Store Search Results - Disable | reject | Store permission/files script. |
+| 06 | `WPFTweaksLocation` | Location Tracking - Disable | reject | Disables `lfsvc` service plus HKLM. |
+| 07 | `WPFTweaksServices` | Services - Set to Manual | reject | Bulk service startup changes. |
+| 08 | `WPFTweaksSvcHostSplitting` | svchost Splitting - Disable | reject | Script/hardware-dependent tuning. |
+| 09 | `WPFTweaksBraveDebloat` | Brave Browser - Debloat | reject | HKLM browser policies; disables security reporting. |
+| 10 | `WPFTweaksDisableWarningForUnsignedRdp` | RDP Unsigned Warnings - Disable | reject | Disables a security warning. |
+| 11 | `WPFTweaksEdgeDebloat` | Microsoft Edge - Debloat | reject | HKLM Edge policy/extension block/security reporting. |
+| 12 | `WPFTweaksConsumerFeatures` | ConsumerFeatures - Disable | advanced | HKLM policy, admin; not selected/VM. |
+| 13 | `WPFTweaksTelemetry` | Telemetry - Disable | reject | Services/script/Defender changes; bulk. |
+| 14 | `WPFTweaksDeliveryOptimization` | Delivery Optimization - Disable | candidate A12 | Documented policy DWORD, but edition/default wording unresolved; not v1. |
+| 15 | `WPFTweaksRemoveEdge` | Microsoft Edge - Remove | reject | Uninstalls Edge via script/winget restore. |
+| 16 | `WPFTweaksDisableBitLocker` | BitLocker - Disable | reject | Script disables disk encryption. |
+| 17 | `WPFTweaksUTC` | Date & Time - Set to UTC | advanced | HKLM QWord; niche dual-boot admin tweak. |
+| 18 | `WPFTweaksRemoveOneDrive` | OneDrive - Remove | reject | Script uninstall/ACL and winget restore. |
+| 19 | `WPFTweaksRemoveHomeAndGallery` | Explorer Home and Gallery | advanced | Shell CLSID hacks; needs VM. |
+| 20 | `WPFTweaksDisplay` | Visual Effects - Best Performance | reject | Script binary mask; undocumented values/fixed undo. |
+| 21 | `WPFTweaksReservedStorage` | Disable Reserved Storage | reject | DISM command; update prerequisite. |
+| 22 | `WPFTweaksRestorePoint` | Restore Point - Create | reject | Script action, not a reversible preference. |
+| 23 | `WPFTweaksEndTaskOnTaskbar` | End Task With Right Click | candidate A5 | Value from Microsoft script; 0/build/apply unverified; VM proof needed. |
+| 24 | `WPFTweaksStorage` | Storage Sense - Disable | reject | Removes OS cleanup benefit. |
+| 25 | `WPFTweaksWindowsAI` | Windows AI - Disable/Remove | reject | Appx removal and policy script. |
+| 26 | `WPFTweaksWPBT` | WPBT - Disable | advanced | HKLM DWord; firmware/vendor policy risk. |
+| 27 | `WPFTweaksPreventDeviceMetadataFromNetwork` | Device Companion Apps - Prevent | advanced | HKLM policy, admin; not selected/VM. |
+| 28 | `WPFTweaksRazerBlock` | Razer Auto-Install - Disable | reject | ACL/driver-search/co-installer script. |
+| 29 | `WPFTweaksLogiBlock` | Logitech Auto-Install - Disable | reject | Process kill/ACL script. |
+| 30 | `WPFTweaksDisableNotifications` | Notifications & Calendar - Disable | advanced | HKCU DWords but disables all notifications. |
+| 31 | `WPFTweaksBlockAdobeNet` | Adobe URL Block List | reject | Downloads list and edits hosts file. |
+| 32 | `WPFTweaksRightClickMenu` | Right-Click Menu Previous Layout | reject | Custom script. |
+| 33 | `WPFTweaksDiskCleanup` | Disk Cleanup - Run | reject | `cleanmgr` and DISM `/ResetBase`; irreversible update loss. |
+| 34 | `WPFTweaksDeleteTempFiles` | Temporary Files - Remove | reject | Cleanup script; separate cleaner track. |
+| 35 | `WPFTweaksIPv46` | IPv4 Preferred | reject | TCP/IP stack change. |
 | 36 | `WPFTweaksTeredo` | Teredo - Disable | reject | Network change plus `netsh` script. |
-| 37 | `WPFTweaksDisableSearchIndexing` | Windows Search Indexing - Disable | reject | Disables WSearch service plus script; service change. |
-| 38 | `WPFTweaksDisableIPv6` | IPv6 - Disable | reject | Network adapter command plus TCP/IP registry; explicitly rejected by default. |
-| 39 | `WPFTweaksDisableBGapps` | Background Apps - Disable | advanced | One HKCU DWord, but can break background sync/notifications; not selected. |
-| 40 | `WPFTweaksDisableExplorerAutoDiscovery` | Explorer Auto Folder Discovery | reject | Custom script edits Bags/BagMRU shell state; warning about grouping loss. |
-| 41 | `WPFToggleDetailedBSoD` | BSoD Verbose Mode | advanced | Two HKLM DWords, admin; only visible on crash; not selected. |
-| 42 | `WPFToggleBatteryPercentage` | System Tray Battery Percentage | **adopt A6** | Single HKCU DWord; official Windows 11 battery-percentage feature. |
-| 43 | `WPFToggleDarkMode` | Dark Theme for Windows | **adopt A3** | Two documented HKCU colour-mode DWords; user-visible and safe. |
-| 44 | `WPFToggleShowExt` | File Explorer File Extensions | **adopt A1** | Single documented HKCU DWord; security/awareness benefit. |
-| 45 | `WPFToggleHiddenFiles` | File Explorer Hidden Files | **adopt A2** | Single documented HKCU DWord; troubleshooting benefit. |
-| 46 | `WPFToggleVerboseLogon` | Logon Verbose Mode | advanced | Documented HKLM policy DWord, admin; boot/logon-only diagnostic. |
-| 47 | `WPFToggleNewOutlook` | New Outlook Version | reject | Office-specific policy values; not universal and mixed fixed undo. |
-| 48 | `WPFToggleScrollbars` | Scrollbars Always Visible | **adopt A9** | Single HKCU DWord; documented Windows 11 accessibility preference. |
-| 49 | `WPFMultiplaneOverlay` | Multiplane Overlay | reject | GPU/driver compatibility; no closed values in JSON/no `OriginalValue`. |
-| 50 | `WPFToggleMouseAcceleration` | Mouse Acceleration | **adopt A10** | Three documented HKCU strings; precise pointing benefit. |
-| 51 | `WPFToggleNumLock` | Num Lock on Startup | advanced | Needs `.DEFAULT` hive (admin) plus HKCU; partial/logon complexity. |
-| 52 | `WPFToggleWindowSnapping` | Window Snapping | advanced | HKCU string, but legacy value may not control modern Snap Layouts; VM needed. |
-| 53 | `WPFToggleStandbyFix` | S0 Sleep Network Connectivity | advanced | HKCU policy GUID DWord; undocumented power GUID, battery/network side effects. |
-| 54 | `WPFToggleS3Sleep` | S3 Sleep | reject | HKLM ACPI/Modern Standby override; firmware/hardware risk. |
-| 55 | `WPFToggleHideSettingsHome` | Settings Home Page | advanced | HKCU policy string; semantics/value naming unclear and low benefit. |
-| 56 | `WPFToggleBingSearch` | Start Menu Bing Search | advanced | One HKCU DWord, but may be ignored by newer search policies; VM needed. |
-| 57 | `WPFToggleLoginBlur` | Logon Screen Acrylic Blur | advanced | HKLM policy DWord, admin; cosmetic only. |
-| 58 | `WPFToggleDisableLockscreen` | Lock Screen - Disable | reject | Removes lock-screen privacy layer via HKLM policy. |
-| 59 | `WPFToggleStartMenuRecommendations` | Start Menu Recommendations | reject | HKLM PolicyManager/Explorer policies with Spotlight side effect; not HKCU. |
+| 37 | `WPFTweaksDisableSearchIndexing` | Windows Search Indexing - Disable | reject | Disables WSearch service plus script. |
+| 38 | `WPFTweaksDisableIPv6` | IPv6 - Disable | reject | Network command plus TCP/IP registry. |
+| 39 | `WPFTweaksDisableBGapps` | Background Apps - Disable | advanced | HKCU DWord; may break sync/notifications. |
+| 40 | `WPFTweaksDisableExplorerAutoDiscovery` | Explorer Auto Folder Discovery | reject | Script edits Bags/BagMRU shell state. |
+| 41 | `WPFToggleDetailedBSoD` | BSoD Verbose Mode | advanced | HKLM DWords; crash-only. |
+| 42 | `WPFToggleBatteryPercentage` | System Tray Battery Percentage | reject | **Dropped:** registry value name unsupported by Microsoft sources; docs describe Settings only. |
+| 43 | `WPFToggleDarkMode` | Dark Theme for Windows | **v1 A3** | Documented colour values; no setter; guarded write + notification. |
+| 44 | `WPFToggleShowExt` | File Explorer File Extensions | **v1 A1** | Use `SHGetSetSettings` (`SSF_SHOWEXTENSIONS`); security awareness benefit. |
+| 45 | `WPFToggleHiddenFiles` | File Explorer Hidden Files | **v1 A2** | Use `SHGetSetSettings` (`SSF_SHOWALLOBJECTS`); troubleshooting benefit. |
+| 46 | `WPFToggleVerboseLogon` | Logon Verbose Mode | advanced | HKLM policy DWord; diagnostic only. |
+| 47 | `WPFToggleNewOutlook` | New Outlook Version | reject | Office-specific policies; not universal. |
+| 48 | `WPFToggleScrollbars` | Scrollbars Always Visible | reject | **Dropped:** registry value name unsupported by Microsoft sources; settings-only docs. |
+| 49 | `WPFMultiplaneOverlay` | Multiplane Overlay | reject | GPU/driver compatibility; no closed values in JSON. |
+| 50 | `WPFToggleMouseAcceleration` | Mouse Acceleration | **v1 A10** | Documented mouse API; Use `SPI_GETMOUSE`/`SPI_SETMOUSE`, not raw strings. |
+| 51 | `WPFToggleNumLock` | Num Lock on Startup | advanced | Needs `.DEFAULT` hive plus HKCU; partial effect. |
+| 52 | `WPFToggleWindowSnapping` | Window Snapping | advanced | Legacy HKCU value; modern Snap Layouts effect unverified. |
+| 53 | `WPFToggleStandbyFix` | S0 Sleep Network Connectivity | advanced | Undocumented power GUID; battery/network side effects. |
+| 54 | `WPFToggleS3Sleep` | S3 Sleep | reject | HKLM ACPI/Modern Standby override; hardware risk. |
+| 55 | `WPFToggleHideSettingsHome` | Settings Home Page | advanced | HKCU policy string; low benefit/ambiguous value. |
+| 56 | `WPFToggleBingSearch` | Start Menu Bing Search | advanced | HKCU DWord; newer search policy may ignore it. |
+| 57 | `WPFToggleLoginBlur` | Logon Screen Acrylic Blur | advanced | HKLM policy DWord; cosmetic. |
+| 58 | `WPFToggleDisableLockscreen` | Lock Screen - Disable | reject | Removes lock-screen privacy layer via HKLM. |
+| 59 | `WPFToggleStartMenuRecommendations` | Start Menu Recommendations | reject | HKLM PolicyManager/Explorer policies with Spotlight side effect. |
 | 60 | `WPFToggleStickyKeys` | Sticky Keys | reject | Accessibility feature; changing Flags can break assistive use. |
-| 61 | `WPFToggleTaskbarAlignment` | Taskbar Centered Icons | **adopt A7** | Single HKCU DWord; documented taskbar alignment preference. |
-| 62 | `WPFToggleTaskbarSearch` | Taskbar Search Icon | advanced | HKCU DWord; enum/build differences and not selected. |
-| 63 | `WPFToggleTaskView` | Taskbar Task View Icon | **adopt A8** | Single HKCU DWord; documented taskbar clutter control. |
-| 64 | `WPFToggleGameMode` | Game Mode | **adopt A4** | Documented HKCU DWord; safe gaming-performance preference. |
-| 65 | `WPFToggleLongPaths` | Enable Long Paths | **adopt A11** | Single documented HKLM DWord; fixes long-path failures; admin/reboot. |
-| 66 | `WPFOOSUbutton` | O&O ShutUp10++ - Run | reject | Downloads and executes third-party executable. |
-| 67 | `WPFchangedns` | DNS - Set to | reject | Network/DNS adapter change; no closed registry values. |
-| 68 | `WPFAddUltPerf` | Ultimate Performance Profile | reject | Power-plan shell command, admin; laptop/thermal caution. |
-| 69 | `WPFRemoveUltPerf` | Ultimate Performance Profile - Remove | reject | Same power-plan shell command, admin; not a typed preference. |
+| 61 | `WPFToggleTaskbarAlignment` | Taskbar Centered Icons | candidate A7 | Winutil DWORD name/value inferred; [7] differs; VM proof needed. |
+| 62 | `WPFToggleTaskbarSearch` | Taskbar Search Icon | advanced | HKCU DWord; enum/build differences. |
+| 63 | `WPFToggleTaskView` | Taskbar Task View Icon | candidate A8 | Winutil DWORD inferred; [7] differs; VM proof needed. |
+| 64 | `WPFToggleGameMode` | Game Mode | reject | **Dropped:** normally already on; default/version unverified; no noticeable benefit. |
+| 65 | `WPFToggleLongPaths` | Enable Long Paths | candidate A11 | Documented HKLM DWord, admin/reboot; not v1. |
+| 66 | `WPFOOSUbutton` | O&O ShutUp10++ - Run | reject | Downloads/executes third-party exe. |
+| 67 | `WPFchangedns` | DNS - Set to | reject | Network/DNS adapter change; no closed values. |
+| 68 | `WPFAddUltPerf` | Ultimate Performance Profile | reject | Power-plan shell command/admin. |
+| 69 | `WPFRemoveUltPerf` | Ultimate Performance Profile - Remove | reject | Power-plan shell command/admin. |
 
-## 2. Final 12 proposals
+## 2. Proposals
 
-Values are closed lists: if a machine has another type or value than the captured prior state, do
-not coerce it; capture and restore the exact bytes/string/DWord or skip. Every proposal is opt-in
-and reversible via the undo contract in section 3. `[U]` means verify in a disposable VM.
+No proposal restarts or kills Explorer. Undo is conditional (section 3). `L`/`R` are the
+interactive user's verified LocalAppData/RoamingAppData. Before offering/applying, skip if any
+Group Policy controls the setting (for A1/A2 check `NoFolderOptions` [23]; fail closed when
+policy state is unknown `[I]`), if the process token user SID differs from the interactive shell
+user SID, or if `HKCU` is not that user's hive `[I]`.
 
-| # | Tweak + one-line justification | Exact key, type, values | Windows / apply | Admin | Source | Disposable-VM checks |
-|---|--------------------------------|-------------------------|-----------------|-------|--------|----------------------|
-| A1 | **Show file name extensions** — exposes real extensions to prevent disguised files and matches Microsoft's own dev configuration. | `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced` → `HideFileExt` (REG_DWORD): `0` = show, `1` = hide. | Windows 10/11; Explorer restart (no sign-out). | No | [W], [1], [2], [4] | Prior absent/0/1; Explorer restart; both states match Settings/View; undo restores exact absence/value; no other Advanced values change. |
-| A2 | **Show hidden items** — makes hidden files/folders/drives visible for troubleshooting. | Same key → `Hidden` (REG_DWORD): `1` = show hidden, `2` = hide (default; Microsoft reset value). Do not use `0`. | Windows 10/11; Explorer restart. | No | [W], [1], [2], [4] | Prior absent/1/2; hidden files/folders/drives visible; `ShowSuperHidden` untouched; Explorer restart; undo exact absence/value. |
-| A3 | **Dark mode** — reduces eye strain in low light; documented light/dark colour mode. | `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` → `AppsUseLightTheme` (REG_DWORD) and `SystemUsesLightTheme` (REG_DWORD): `0` = dark, `1` = light; set both. | Windows 10/11; Explorer restart or sign-out for full theme refresh. | No | [W], [5], [6] | Prior absent / light / dark / mixed; both app and system surfaces update after restart/sign-out; undo both exact values/absence; no theme/script files. |
-| A4 | **Game Mode** — Microsoft-documented per-user gaming resource preference; safe toggle. | `HKCU\Software\Microsoft\GameBar` → `AutoGameModeEnabled` (REG_DWORD): `1` on, `0` off. Winutil also writes undocumented `AllowAutoGameMode`; leave it untouched in v1. | Windows 10 1703+ / Windows 11; no Explorer restart; takes effect on next game launch (sign-out/restart if not picked up `[U]`). | No | [W], [7], [8] | Prior absent/0/1; Settings > Gaming > Game Mode reflects it; check if `AllowAutoGameMode` is required; undo exact value/absence. |
-| A5 | **End Task on taskbar right-click** — restores Task Manager's common action to the taskbar; documented Microsoft developer setting. | `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings` → `TaskbarEndTask` (REG_DWORD): `1` enable, `0` disable; create key only if absent. | Windows 11 23H2+ (rolled out in 22H2 Moment 4/Insider 23466; Windows 10 skip); Explorer restart. | No | [W], [1], [3], [13], [14] | Key/value absent, 0, 1; Explorer restart; End Task appears and works; remove only key we created if empty; undo exact value/absence. |
-| A6 | **Show battery percentage** — displays exact charge beside the tray battery icon; official Windows 11 feature. | Same `...\Explorer\Advanced` key → `IsBatteryPercentageEnabled` (REG_DWORD): `1` show, `0` hide. | Windows 11 24H2/25H2 with KB5067036 (builds 26100.7019/26200.7019) or later; older builds skip (feature absent). Explorer/taskbar refresh. | No | [W], [11], [12] | Test on supported build with a battery/VM device; pre-existing absent/0/1; Settings > Power & battery toggle sync; taskbar shows number after Explorer refresh; undo exact. |
-| A7 | **Taskbar alignment (left/center)** — lets users put taskbar icons where they expect; documented taskbar setting. | Same `...\Explorer\Advanced` key → `TaskbarAl` (REG_DWORD): `0` left, `1` center. | Windows 11 only (Windows 10 skip); Explorer restart. | No | [W], [9] | Prior absent (defaults center), 0, 1; Explorer restart; Settings > Taskbar alignment matches; undo exact absence/value. |
-| A8 | **Task View button** — show or hide Task View to declutter the taskbar; documented setting. | Same `...\Explorer\Advanced` key → `ShowTaskViewButton` (REG_DWORD): `1` show, `0` hide. | Windows 10/11; Explorer restart. | No | [W], [9], [10] | Prior absent (defaults shown), 0, 1; Explorer restart; Settings > Taskbar Task view reflects; undo exact absence/value. |
-| A9 | **Always show scrollbars** — improves discoverability and accessibility by disabling auto-hide. | `HKCU\Control Panel\Accessibility` → `DynamicScrollbars` (REG_DWORD): `0` = always show scrollbars, `1` = auto-hide. | Windows 11 22H2+ (Windows 10 skip); sign-out/restart or app relaunch (`[U]` for Explorer-only). | No | [W], [10] | Supported/unsupported Windows builds; prior absent/0/1; Settings > Accessibility > Visual effects reflects; test scrollbars across apps; undo exact. |
-| A10 | **Disable mouse acceleration ("Enhance pointer precision" off)** — gives precise pointer movement for gaming/design. | `HKCU\Control Panel\Mouse` → `MouseSpeed`, `MouseThreshold1`, `MouseThreshold2` (all REG_SZ): off = `"0"`, `"0"`, `"0"`; defaults documented as `"1"`, `"6"`, `"10"`. | Windows 10/11; sign-out/restart (or reopen Mouse Properties to apply; no Explorer restart). | No | [W], [15], [16], [17], [18] | Prior absent/default/other strings; pointer motion changes only after sign-out/restart; undo exact three strings/absence; no API/script side effects. |
-| A11 | **Enable long paths** — removes MAX_PATH failures for long-path-aware apps; documented registry opt-in. | `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem` → `LongPathsEnabled` (REG_DWORD): `1` enable, `0` disable (absence = disabled). | Windows 10 1607+ / Windows 11; elevated write; reboot may be required; app manifest `longPathAware` also required for effect. | Yes | [W], [1], [19] | Elevated snapshot; prior absent/0/1; reboot; test >260-char path with a longPathAware app; normal apps unaffected; undo exact value/absence (do not delete other FileSystem values). |
-| A12 | **Delivery Optimization: HTTP only** — stops peer-to-peer uploads/cache sharing while keeping update downloads working via HTTP. | `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization` → `DODownloadMode` (REG_DWORD): `0` = HTTP only, no peering. Other documented values: `1` LAN (default), `2` group, `3` Internet, `99` simple; never use `100` (deprecated). | Windows 10 1507+ / Windows 11; elevated write; no Explorer/sign-out; policy refresh/reboot for DO service. | Yes | [W], [20], [21] | Elevated snapshot; prior absent/0/1/2/3/99; restore exact; reboot/policy refresh; Windows Update still downloads via HTTP; peer uploads stop; note CSP table vs DO reference default wording `[U]`. |
+| # | Status | Tweak + benefit | Mechanism, values, versions | Apply / guards / admin | Source | VM checks |
+|---|--------|-----------------|-----------------------------|------------------------|--------|-----------|
+| A1 | **v1** | **Show file name extensions** — prevents disguised extensions. | `SHGetSetSettings` [17][18][19]: read with `SHELLSTATE.fShowExtensions` and `SSF_SHOWEXTENSIONS`, `bSet=FALSE`; set with `bSet=TRUE`. Registry `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\HideFileExt` REG_DWORD (`0` show, `1` hide) is **recorded only** to restore prior/absence. Windows 10/11 (API since XP). | Unelevated, interactive user; skip policy/user mismatch. **Never restart Explorer**; new windows/next sign-out; live refresh unverified `[U]`. No admin. | [2][4][17][18][19] | Fresh/opposite/absent registry prior; `SHGetSetSettings` round-trip; View state updates in new windows without Explorer restart; absence restored by API restore + delete; API-unavailable fallback skip. |
+| A2 | **v1** | **Show hidden items** — reveals hidden files/folders/drives. | `SHGetSetSettings`: `SHELLSTATE.fShowAllObjects` with `SSF_SHOWALLOBJECTS`; leave `fShowSuperHidden` untouched. Registry `...\Explorer\Advanced\Hidden` REG_DWORD (`1` show, `2` hide; `0` not used) **recorded only** for prior/absence. Windows 10/11. | Unelevated, interactive user; skip policy/user mismatch. **Never restart Explorer**; new windows/next sign-out `[U]`. No admin. | [2][4][17][18][19] | Prior absent/1/2; hidden items visible but OS-protected items remain; absence restored via API+delete; no `ShowSuperHidden` change; policy skip. |
+| A3 | **v1** | **Dark mode** — reduces eye strain. | No documented setter: write `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` `AppsUseLightTheme` and `SystemUsesLightTheme` REG_DWORD (`0` dark, `1` light); record both exact values/absence. Windows 10/11. | Unelevated, interactive user. **Skip if contrast theme active** (`SystemParametersInfo(SPI_GETHIGHCONTRAST)`, `HCF_HIGHCONTRASTON` [20][22] `[I]`). After write broadcast `SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE, 0, L"ImmersiveColorSet", SMTO_ABORTIFHUNG, ...)` [21]; exact lParam is `[I]`/`[U]`. **No Explorer restart**; surfaces may need app relaunch/next sign-out `[U]`. No admin. | [5][6][20][21][22] | Contrast on/off; prior light/dark/mixed/absent; both values verified; notification observed by shell/apps; theme sync/other writers conflict test (T1); no Explorer restart; undo partial write rollback. |
+| A10 | **v1** | **Disable mouse acceleration** — precise pointer movement. | Use `SystemParametersInfo(SPI_GETMOUSE, 0, int[3], 0)` [20]: `{MouseThreshold1, MouseThreshold2, MouseSpeed}`; apply off `{0,0,0}` via `SystemParametersInfo(SPI_SETMOUSE, 0, int[3], SPIF_UPDATEINIFILE \| SPIF_SENDCHANGE)` [20]. Defaults documented [`6,10,1`] [10][11][12]. Registry `HKCU\Control Panel\Mouse` REG_SZ `MouseSpeed`/`MouseThreshold1`/`MouseThreshold2` recorded **only** for prior/absence. Windows 10/11 target (docs from Win2000). | Unelevated, interactive user; applies live and broadcasts change via `SPIF_SENDCHANGE`. **No Explorer restart**; no sign-out required `[U]` verify. No admin. | [10][11][12][13][20] | Prior defaults/other/absent; `SPI_GETMOUSE` read-back after set; pointer changes immediately without sign-out; absence restored by `SPI_SETMOUSE` prior then delete strings; API failure report. |
 
-Why these 12 and nothing else: the first ten are HKCU-only, documented settings with a direct,
-user-visible benefit and no security/update cost; A11 and A12 are the only selected HKLM items
-because the capability has no per-user equivalent and Microsoft documents the exact policy/value.
-The remaining safe candidates are admin/niche, unverified shell/legacy values, or have side
-effects; scripts, service/Appx removal, DNS/hosts/security changes are rejected.
+`SHGetSetSettings` is documented as potentially altered or unavailable in later Windows
+versions [17]; verify it on the target build and skip if unavailable.
 
-## 3. Undo contract and winutil OriginalValue differences
+**Candidates (not v1; require VM proof):**
 
-### Required undo model (not winutil's fixed constants)
+| # | Tweak | Proposed value | Missing evidence / VM proof |
+|---|-------|----------------|-----------------------------|
+| A5 | End Task on taskbar right-click | `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings\TaskbarEndTask` REG_DWORD `1` (Microsoft script [3]; toggle [1]) | `0`/absent semantics, Windows build floor, and live apply are unverified; VM proof required; never restart Explorer. |
+| A7 | Taskbar alignment | Winutil DWORD `TaskbarAl` (`0` left, `1` center) under `...\Explorer\Advanced` [W] | [7] does not document this DWORD: it lists a `TaskbarAl` subkey with REG_SZ `SystemSettings_DesktopTaskbar_Al` and 0/1; center default comes from [8]. DWORD name/value/default are **inferred**; VM proof required. |
+| A8 | Task View button | Winutil DWORD `ShowTaskViewButton` (`1` show, `0` hide) under `...\Explorer\Advanced` [W] | [7] lists a `ShowTaskViewButton` subkey with REG_SZ `SystemSettings_DesktopTaskbar_TaskView`; toggle is documented [8][9] but DWORD name/default/apply are inferred; VM proof required. |
+| A11 | Enable long paths | `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled` REG_DWORD `1`; Windows 10 1607+/Windows 11; app manifest `longPathAware` also needed; reboot may be needed [14]; admin [W] | Not v1; happy/sad path with longPathAware app, admin boundary, undo exact value/absence. |
+| A12 | Delivery Optimization HTTP only | `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization\DODownloadMode` REG_DWORD `0` (HTTP only, no peering); values `1` LAN, `2` group, `3` Internet, `99` simple; never `100` [15][16]; admin [W] | Not v1; CSP says default `0` while reference says LAN (`1`); policy table limits editions to Pro/Enterprise/Education/IoT Enterprise; record edition limit and default conflict unresolved `[U]`. |
 
-Before every write, capture **the actual prior state**: for each touched value record (a) whether
-the key exists, (b) whether the value exists, and (c) its exact registry type and raw data. Record
-"value absent" separately from a zero/empty value and record whether a key was created by us. If
-any capture fails, skip the whole tweak; snapshot all values of multi-value tweaks atomically.
-After writing, verify the target; on undo, restore the exact captured type/data or delete the value
-if it was absent, then remove only keys we created if they are empty. Never delete a pre-existing
-key and never restore a guessed default.
+**Dropped:** A4 Game Mode (normally already on; default/1703+ not in cited source; no noticeable
+benefit), A6 battery percentage (winutil value name unsupported; docs describe the Settings
+feature only, rollout/build-dependent), A9 scrollbars (winutil value name unsupported; docs
+describe the toggle only).
 
-Winutil instead stores a **fixed `OriginalValue`** per entry in the JSON; its undo writes that
-constant or `<RemoveEntry>` (delete the value). That is not a real prior state whenever the user
-already chose a non-default value, had an explicit value equal to default, or had a different
-policy value. All 12 proposals differ in at least one case:
+## 3. Undo, records and guards
 
-| Proposal | winutil `OriginalValue` | Where that differs from a real prior state |
-|----------|-------------------------|--------------------------------------------|
-| A1 Show extensions | `HideFileExt = 1` | If user already showed extensions (`0`), undo hides them; if value was absent, undo creates `1` instead of restoring absence. |
-| A2 Hidden items | `Hidden = 0` | Real default is `2` (Microsoft reset value), not `0`; user prior `1` or `2` is overwritten; absence is not restored. |
-| A3 Dark mode | both theme values = `1` | If user was already dark (`0`) or had mixed/custom values, undo forces light; absent values are created instead of deleted. |
-| A4 Game Mode | `AllowAutoGameMode=0`, `AutoGameModeEnabled=0` | Default is typically on (`1`/absent); undo turns Game Mode off for users who had it on; also wipes undocumented `AllowAutoGameMode` even though our change does not touch it. |
-| A5 End Task | `<RemoveEntry>` for `TaskbarEndTask` | If value existed as `0` or `1`, undo deletes instead of restoring it; if key existed with other values, key must not be removed. |
-| A6 Battery percentage | `<RemoveEntry>` | If user already enabled (`1`) or disabled (`0`) explicitly, undo deletes the value and changes prior state; should restore exact value/absence. |
-| A7 Taskbar alignment | `TaskbarAl = 0` | Windows 11 default is center (`1`); undo moves a center user's taskbar left; absent prior should delete, not write `0`. |
-| A8 Task View | `ShowTaskViewButton = 0` | Default is shown (`1`); undo hides it for users who had it shown; absence is not restored. |
-| A9 Scrollbars | `DynamicScrollbars = 1` | User may already use always-visible (`0`); undo re-enables auto-hide; absent prior is created as `1`. |
-| A10 Mouse acceleration | `0`, `0`, `0` for all three strings | Documented defaults are `"1"`, `"6"`, `"10"`; undo forces acceleration off for an accelerated user and creates `"0"` strings where values were absent. |
-| A11 Long paths | `LongPathsEnabled = 0` | If prior was `1` (already enabled), undo disables it; if absent, undo creates `0` instead of restoring absence. |
-| A12 Delivery Optimization | `<RemoveEntry>` for `DODownloadMode` | If a prior policy value existed (`0/1/2/3/99`), undo deletes it instead of restoring it; absence vs explicit `0` also differs. |
-
-Other winutil entries have the same fixed-undo problem, even when their tweak direction is
-rejected/advanced: **18 IDs** use `<RemoveEntry>` (`WPFTweaksActivity`, `RevertStartMenu`,
-`BraveDebloat`, `DisableWarningForUnsignedRdp`, `EdgeDebloat`, `ConsumerFeatures`, `Telemetry`,
-`DeliveryOptimization`, `RemoveHomeAndGallery`, `EndTaskOnTaskbar`, `WindowsAI`, `WPBT`,
-`PreventDeviceMetadataFromNetwork`, `DisableNotifications`, `WPFToggleBatteryPercentage`,
-`WPFToggleNewOutlook`, `WPFToggleS3Sleep`, `WPFToggleDisableLockscreen`); **33 IDs** contain
-fixed non-remove `OriginalValue`s (`WPFTweaksHiber`, `Location`, `UTC`, `Display`, `RestorePoint`,
-`Storage`, `RazerBlock`, `DisableNotifications`, `IPv46`, `Teredo`, `DisableIPv6`,
-`DisableBGapps`, `DetailedBSoD`, `DarkMode`, `ShowExt`, `HiddenFiles`, `VerboseLogon`,
-`NewOutlook`, `Scrollbars`, `MouseAcceleration`, `NumLock`, `WindowSnapping`, `StandbyFix`,
-`HideSettingsHome`, `BingSearch`, `LoginBlur`, `StartMenuRecommendations`, `StickyKeys`,
-`TaskbarAlignment`, `TaskbarSearch`, `TaskView`, `GameMode`, `LongPaths`); `WPFMultiplaneOverlay`
-has no `OriginalValue` metadata; **19 IDs** have no registry data at all (`WPFTweaksWidget`,
-`DisableStoreSearch`, `Services`, `SvcHostSplitting`, `RemoveEdge`, `DisableBitLocker`,
-`RemoveOneDrive`, `ReservedStorage`, `LogiBlock`, `BlockAdobeNet`, `RightClickMenu`,
-`DiskCleanup`, `DeleteTempFiles`, `DisableSearchIndexing`, `DisableExplorerAutoDiscovery`,
-`WPFOOSUbutton`, `WPFchangedns`, `WPFAddUltPerf`, `WPFRemoveUltPerf`). Counts overlap because
-`DisableNotifications` and `NewOutlook` mix both fixed and remove-entry values.
-
-## 4. Disposable-VM test protocol (for every adopted tweak)
-
-1. Snapshot the VM; record exact pre-state of each key/value (type/data) or absence. Test a
-   fresh profile (values absent), a user with the opposite setting, and a machine where the key
-   itself is absent for A5.
-2. Run the tweak elevated where required; verify the exact target type/data in the registry and
-   the user-visible Settings/UI surface after the stated apply step (Explorer restart, sign-out,
-   reboot, or next launch).
-3. Exercise the effect (hide/show extensions, dark/light, Taskbar alignment, Task View, Game
-   Mode/End Task, scrollbars, pointer motion, long path, and Windows Update HTTP download for
-   A12). Confirm no security/update/DNS/service change occurred.
-4. Undo and compare registry state and UI to the snapshot byte-for-byte/type-for-type; verify
-   absent values remain absent, created empty keys are removed, and pre-existing keys remain.
-5. Repeat with an existing non-default prior value to prove fixed `OriginalValue` was not used;
-   test on the oldest and newest supported Windows builds (including Windows 10 for A1–A4, A8,
-   A10 and Windows 11 22H2/23H2/24H2/25H2 where applicable).
+- **Records:** before any write, save and flush a record in the unelevated per-user journal:
+  user SID, setting ID, key/value existence, native type and raw data, API prior state, and
+  applied target. Refuse if the record cannot be saved/flushed. Bind every record to the user's
+  SID; undo refuses if the current user/SID does not match. The elevated helper is not used for
+  v1 and cannot write these records.
+- **Conditional undo:** restore only when every live value's type and data still equal the
+  applied target (compare value by value). Otherwise refuse, write nothing, and report the
+  conflict (user/Settings/another program/theme sync changed it). Restore exact prior type/data,
+  or delete values that were absent; verify after each write.
+- **Registry only for recording absence:** A1/A2 use `SHGetSetSettings` for apply/undo and read
+  `HideFileExt`/`Hidden` only to record prior type/data and absence; after API restore, delete
+  values that were absent before and verify. A10 uses `SPI_GETMOUSE`/`SPI_SETMOUSE` for
+  apply/undo, recording the Control Panel mouse strings only for absence; after API restore,
+  delete those strings if absent before.
+- **Partial multi-value writes:** no atomic snapshot is assumed for separate registry/API writes.
+  For multi-value changes (A3 two DWORDs; API write followed by registry check), write in a
+  deterministic order, verify each step, and on failure roll back already-written values in
+  reverse order to the recorded prior/absence. Report partial failure; if rollback fails, report
+  unknown/partial state and never auto-retry.
+- **No Explorer restart:** never restart or kill Explorer. A1/A2/A3 changes appear in new
+  Explorer windows or at the next sign-out; live refresh is `[U]` until VM tested. A10 uses
+  `SPIF_SENDCHANGE` (immediate).
+- **Guards:** skip on any applicable Group Policy (`NoFolderOptions` for A1/A2 [23]; fail closed
+  on unknown policy), skip A3 while a contrast theme is active [20][22], and refuse when the
+  process token user SID is not the interactive user's or `HKCU` is the wrong hive `[I]`.
+- **winutil `OriginalValue` is fixed, not prior state:** A1 `HideFileExt=1`, A2 `Hidden=0`,
+  A3 both `=1`, A10 `0/0/0`; each differs when the user already had the opposite/explicit value
+  or absence. A5/A6/A12 use `<RemoveEntry>` and A7/A8/A11 fixed values, which likewise delete or
+  overwrite a different prior policy/value. Winutil's 18 `<RemoveEntry>` and 33 fixed-value IDs
+  are unsafe as undo for any non-default prior state; the four v1 rows still need the
+  actual-prior record above.
 
 ## Sources
 
@@ -197,17 +167,19 @@ has no `OriginalValue` metadata; **19 IDs** have no registry data at all (`WPFTw
 - [5] Microsoft Support, "Personalize your Colors in Windows" — https://support.microsoft.com/en-us/windows/experience/personalization/personalize-your-colors-in-windows
 - [6] Microsoft Learn, "Reference for Windows 11 and Windows 10 settings" — https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common
 - [7] Microsoft Learn, "Reference for Windows 11 settings" — https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-windows-11
-- [8] Microsoft Support, "Use Game Mode while gaming on your Windows device" — https://support.microsoft.com/en-us/windows/using-game-mode-on-your-pc-5c94107e-a537-206e-e9e9-20600523bc43
-- [9] Microsoft Support, "Customize the Taskbar in Windows" — https://support.microsoft.com/en-us/windows/experience/personalization/customize-the-taskbar-in-windows
-- [10] Microsoft Support, "Make it easier to focus on tasks" — https://support.microsoft.com/en-us/accessibility/windows/make-it-easier-to-focus-on-tasks
-- [11] Microsoft Support, KB5067036 (battery percentage feature) — https://support.microsoft.com/en-us/servicing/os/windows-11/2025/10/october-28-2025-kb5067036-os-builds-26200-7019-and-26100-7019-preview
-- [12] Windows Insider Blog, Build 27802 (battery percentage) — https://blogs.windows.com/windows-insider/2025/02/28/announcing-windows-11-insider-preview-build-27802-canary-channel
-- [13] Windows Developer Blog, "New experiences designed to make every developer more productive on Windows 11" (End Task) — https://blogs.windows.com/windowsdeveloper/2023/09/26/new-experiences-designed-to-make-every-developer-more-productive-on-windows-11
-- [14] Windows Insider Blog, Build 23521 (End Task no longer requires Developer Mode) — https://blogs.windows.com/windows-insider/2023/08/10/announcing-windows-11-insider-preview-build-23521
-- [15] Microsoft Learn, `MouseSpeed` — https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978664(v=technet.10)
-- [16] Microsoft Learn, `MouseThreshold1` — https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978665(v=technet.10)
-- [17] Microsoft Learn, `MouseThreshold2` — https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978667(v=technet.10)
-- [18] Microsoft Support, "Change mouse settings" — https://support.microsoft.com/en-us/windows/hardware/input-devices/change-mouse-settings
-- [19] Microsoft Learn, "Maximum Path Length Limitation" — https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation?tabs=registry
-- [20] Microsoft Learn, DeliveryOptimization Policy CSP (`DODownloadMode`) — https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-DeliveryOptimization
-- [21] Microsoft Learn, "Delivery Optimization reference" — https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-reference
+- [8] Microsoft Support, "Customize the Taskbar in Windows" — https://support.microsoft.com/en-us/windows/experience/personalization/customize-the-taskbar-in-windows
+- [9] Microsoft Support, "Make it easier to focus on tasks" — https://support.microsoft.com/en-us/accessibility/windows/make-it-easier-to-focus-on-tasks
+- [10] Microsoft Learn, `MouseSpeed` — https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978664(v=technet.10)
+- [11] Microsoft Learn, `MouseThreshold1` — https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978665(v=technet.10)
+- [12] Microsoft Learn, `MouseThreshold2` — https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978667(v=technet.10)
+- [13] Microsoft Support, "Change mouse settings" — https://support.microsoft.com/en-us/windows/hardware/input-devices/change-mouse-settings
+- [14] Microsoft Learn, "Maximum Path Length Limitation" — https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation?tabs=registry
+- [15] Microsoft Learn, DeliveryOptimization Policy CSP (`DODownloadMode`) — https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-DeliveryOptimization
+- [16] Microsoft Learn, "Delivery Optimization reference" — https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-reference
+- [17] Microsoft Learn, `SHGetSetSettings` — https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetsetsettings
+- [18] Microsoft Learn, `SHELLSTATEW` — https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/ns-shlobj_core-shellstatew
+- [19] Microsoft Learn, SSF Constants — https://learn.microsoft.com/en-us/windows/win32/shell/ssf-constants
+- [20] Microsoft Learn, `SystemParametersInfoW` — https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow
+- [21] Microsoft Learn, `WM_SETTINGCHANGE` — https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange
+- [22] Microsoft Learn, "High contrast parameter" (`SPI_GETHIGHCONTRAST`) — https://learn.microsoft.com/en-us/windows/win32/winauto/high-contrast-parameter
+- [23] Microsoft Learn, ADMX_WindowsExplorer Policy CSP (`NoFolderOptions`) — https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-windowsexplorer
