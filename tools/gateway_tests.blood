@@ -1,0 +1,149 @@
+/// Pure tests for the allowlist-based deletion, std-layer, manifest-link, and C-call gateway.
+namespace tools
+
+fn gw_errs(rel: str, text: str) -> Vec<str> { check_gateway_with_notes(rel, text).0 }
+fn gw_notes(rel: str, text: str) -> Vec<str> { check_gateway_with_notes(rel, text).1 }
+
+test "gateway allows platform/platform.blood, owned externs, and MemFs" {
+    assert gw_errs("platform/platform.blood", "fn wipe(p: str) { std.sys.Fs.remove(p)? }").is_empty()
+    assert gw_errs("platform/win.blood", "pub extern service K { fn cf(p: [u16]) -> i64 = \"CreateFileW\"; }").is_empty()
+    assert gw_errs("platform/win.blood", "pub extern service K { fn d(p: str) = \"DeleteFileW\"; }").len() == 1
+    assert gw_errs("platform/win.blood", "pub extern service K { fn w(p: str) = \"WinHttpOpen\"; }").len() == 1
+    assert gw_errs("platform/other.blood", "pub extern service K { fn cf(p: [u16]) -> i64 = \"CreateFileW\"; }").len() == 1
+    assert gw_errs("platform/delete.blood", "pub extern service D { fn s(h: i64) = \"SetFileInformationByHandle\"; }").is_empty()
+    assert gw_errs("platform/delete.blood", "pub extern service D { fn h(p: i64) = \"ez_hold_at\"; }").is_empty()
+    assert gw_errs("platform/delete.blood", "pub extern service D { fn a(h: i64) = \"SetFileInformationByHandle\"; fn b(h: i64) = \"SetFileInformationByHandle\"; }").len() == 1
+    assert gw_errs("platform/other.blood", "pub extern service D { fn s(h: i64) = \"SetFileInformationByHandle\"; }").len() == 1
+    assert gw_errs("platform/store.blood", "pub extern service J { fn w(h: i64) = \"WriteFile\"; fn o(p: [u16]) = \"CreateFileW\"; }").is_empty()
+    assert gw_errs("platform/win.blood", "pub extern service K { fn w(h: i64) = \"WriteFile\"; }").len() == 1
+    assert gw_errs("platform/other.blood", "pub extern service K { fn w(h: i64) = \"WriteFile\"; }").len() == 1
+    assert gw_errs("app/main.blood", "priv extern service N { fn m() -> u64 = \"ez_mask\"; }").is_empty()
+    assert gw_errs("app/main.blood", "priv extern service N { fn cf() = \"CreateFileW\"; }").len() == 1
+    assert gw_errs("platform/other.blood", "fn wipe(p: str) { std.sys.Fs.remove(p)? }").len() == 1
+    assert gw_errs("regressions/t0001_mem_tests.blood", "test \"t0001\" { provide { std.sys.MemFs } { std.sys.Fs.remove(\"/a\")? } }").is_empty()
+    let escape = "test \"x\" { provide { std.sys.MemFs } { } provide { std.sys.Host } { std.sys.Fs.remove(\"C:\\\\real\")? } }"
+    assert has_msg(gw_errs("app/evil.blood", escape), "Fs.remove")
+    assert gw_errs("core/pure.blood", "/// Fs.remove DeleteFileW std.os.Libc\nfn ok() { map.remove(\"k\") }").is_empty()
+}
+
+test "gateway enforces std allowlist in product packages (blocks std.os, std.net, std.sys outside platform)" {
+    assert gw_errs("core/names.blood", "fn f(s: str) -> str { std.text.ascii_lower_str(s) }").is_empty()
+    assert gw_errs("core/total.blood", "fn f() -> u64 { std.u64.MAX }").is_empty()
+    assert gw_errs("app/main.blood", "fn f() { let _ = std.compress.deflate.inflate_zlib(x, .{}) }").is_empty()
+    assert gw_errs("app/main.blood", "fn f() { let _ = std.Vec.filled(1, 0u8) }").is_empty()
+    assert gw_errs("platform/scan.blood", "fn f() needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sync.Mutex } { let _ = std.hash.xxh64(b) }").is_empty()
+    assert gw_errs("platform/os_probe.blood", "pub fn b(p: str) needs { std.os.Libc } { std.os.unlink(p)? }").len() >= 2
+    assert gw_errs("platform/os_probe.blood", "pub fn n(a: u32, p: u16) { std.os.tcp_connect(a, p, .None)? }").len() == 1
+    assert gw_errs("platform/os_probe.blood", "pub fn n() { std.net.TcpStream.connect(a) }").len() == 1
+    assert gw_errs("platform/os_probe.blood", "pub fn n() { Libc.open(p) }").len() == 1
+    assert gw_errs("app/main.blood", "pub fn n() { provide { std.sys.Host } { } }").len() == 1
+    assert gw_errs("app/main.blood", "pub fn n() { std.sys.Fs.read(p)? }").len() == 1
+    assert gw_errs("core/pure.blood", "pub fn n() { std.sys.Clock.now() }").len() == 1
+    assert gw_errs("core/pure.blood", "pub fn n() { std.foo.bar() }").len() == 1
+    assert gw_errs("platform/win_tests.blood", "test \"ok\" { let _ = std.sys.Process.run(c) }").is_empty()
+}
+
+test "gateway catches whitespace around dots, extern strings, and bare dangerous symbols" {
+    assert gw_errs("app/ws1.blood", "fn bad() { std.sys.Fs\n    .remove(p)? }").len() >= 1
+    assert gw_errs("app/ws2.blood", "fn bad() { std.sys.Fs . remove(p)? }").len() >= 1
+    assert gw_errs("app/ws3.blood", "fn bad() { std.sys.OpenHow . Truncate }").len() >= 1
+    assert gw_errs("app/ext.blood", "pub extern service Evil { fn del(p: str) = \"DeleteFileW\"; }").len() == 1
+    assert gw_errs("app/cmp.blood", "fn ok(s: str) -> bool { s == \"DeleteFileW\" }").is_empty()
+    assert gw_errs("core/r1.blood", "fn bad() { RegSetValueExW(k) }").len() == 1
+    assert gw_errs("app/w1.blood", "fn bad() { RemoveDirectoryW(p) }").len() == 1
+}
+
+test "gateway enforces exact ffi.symbols and windows Link table per package" {
+    let app_ok = "Package { name: \"app\" caps: [] ffi: Ffi { symbols: [\"ez_*\"] windows: Link { c_sources: [\"native.c\"] c_flags: [\"-std=c23\"] libs: [\"dwmapi\", \"uxtheme\", \"user32\"] ld_flags: [\"-Wl,/SUBSYSTEM:WINDOWS\"] } } }"
+    assert gw_errs("app/package.blood", app_ok).is_empty()
+    assert gw_errs("app/package.blood", "Package { name: \"app\" caps: [] ffi: Ffi { symbols: [\"ez_*\"] windows: Link { c_sources: [\"evil.c\"] libs: [\"winhttp\"] ld_flags: [\"-lwinhttp\"] } } }").len() == 3
+    assert gw_errs("app/package.blood", "Package { name: \"app\" caps: [] ffi: Ffi { symbols: [\"*\"] } }").len() == 1
+    assert gw_errs("app/package.blood", "Package { name: \"app\" caps: [] ffi: Ffi { symbols: [\"DeleteFileW\"] } }").len() == 1
+    let plat_ok = "Package { name: \"platform\" caps: [.Fs] ffi: Ffi { symbols: [\"CreateFileW\", \"ez_open_at\", \"ez_hold_at\", \"SetFileInformationByHandle\", \"WriteFile\", \"RegGetValueW\"] windows: Link { c_sources: [\"native/open.c\", \"native/clean.c\"] libs: [\"kernel32\", \"advapi32\", \"userenv\", \"shell32\", \"ole32\", \"ntdll\"] } } }"
+    assert gw_errs("platform/package.blood", plat_ok).is_empty()
+    assert gw_errs("platform/package.blood", "Package { name: \"platform\" caps: [.Fs] ffi: Ffi { symbols: [\"CreateFileW\"] windows: Link { c_sources: [\"native/evil.c\"] libs: [\"wininet\"] } } }").len() == 2
+    assert gw_errs("platform/package.blood", "Package { name: \"platform\" caps: [.Fs] ffi: Ffi { symbols: [\"DeleteFileW\"] } }").len() == 1
+    assert gw_errs("platform/package.blood", "Package { name: \"platform\" caps: [.Fs] ffi: Ffi { symbols: [\"ez_*\"] } }").len() == 1
+    assert gw_errs("core/package.blood", "Package { name: \"core\" caps: [] ffi: Ffi { symbols: [\"foo\"] windows: Link { libs: [\"user32\"] } } }").len() == 2
+}
+
+test "gateway C scanner uses exact per-file call allowlist and bans GetProcAddress/LoadLibrary everywhere" {
+    assert gw_errs("platform/native/open.c", "int64_t ez_open_at(void) { InitializeObjectAttributes(0); return NtCreateFile(0) ? RtlNtStatusToDosError(0) : 0; }").is_empty()
+    assert gw_errs("platform/native/clean.c", "int64_t ez_hold_at(void) { InitializeObjectAttributes(0); return NtCreateFile(0) ? RtlNtStatusToDosError(0) : 0; }").is_empty()
+    assert gw_errs("platform/native/open.c", "int64_t ez_open_at(void) { return SetFileInformationByHandle(0); }").len() == 1
+    assert gw_errs("platform/native/open.c", "int64_t ez_open_at(void) { return DeleteFileW(0); }").len() == 1
+    assert has_msg(gw_errs("platform/native/open.c", "void f(void) { GetProcAddress(0, \"SHQueryRecycleBinW\"); }"), "dynamic loader")
+    assert has_msg(gw_errs("platform/native/open.c", "void f(void) { LoadLibraryW(L\"winhttp.dll\"); }"), "dynamic loader")
+    assert gw_errs("app/native.c", "static void dress(void) {} void ez_x(void) { DWORD_PTR system = 0; dress(); GetProcessAffinityMask(0, &left, &system); }").is_empty()
+    assert gw_errs("app/native.c", "void bad(void) { system(\"rd x\"); }").len() == 1
+    assert gw_errs("app/native.c", "void bad(void) { WinHttpOpen(0); }").len() == 1
+    assert gw_errs("app/evil.c", "int ez_net(void) { return WinHttpOpen(0); }").len() == 1
+    assert gw_errs("platform/win.c", "void f(void) { GetProcAddress(0, \"SHQueryRecycleBinW\"); }").len() >= 1
+}
+
+test "gateway refuses literal real paths in *_tests.blood and keeps unclear ones as notes" {
+    assert gw_errs("platform/evil_tests.blood", "test \"e\" { provide { std.sys.Host } { std.sys.Fs.remove(\"C:\\\\Windows\\\\win.ini\")? } }").len() == 1
+    assert gw_errs("platform/evil_tests.blood", "test \"e\" { std.sys.Fs.remove(\"/etc/passwd\")? }").len() == 1
+    assert gw_errs("platform/evil_tests.blood", "test \"e\" { std.sys.write_text(\"C:\\\\Windows\\\\x\", \"hi\")? }").len() == 1
+    assert gw_errs("platform/evil_tests.blood", "test \"e\" { std.sys.Fs.rename(a, \"C:\\\\Windows\\\\x\")? }").len() == 1
+    assert gw_errs("platform/evil_tests.blood", "test \"e\" { std.sys.Fs.remove(\"..\\\\out\")? }").len() == 1
+    assert gw_errs("platform/win_tests.blood", "fn w(p: str) { std.sys.write_text(p, \"x\")? }").is_empty()
+    assert gw_notes("platform/win_tests.blood", "fn w(p: str) { std.sys.write_text(p, \"x\")? }").len() == 1
+    assert gw_errs("platform/win_tests.blood", r#"fn m(local: str) { std.sys.Fs.make_dir_all("${local}\\Temp")? }"#).is_empty()
+    assert gw_errs("platform/win_tests.blood", "fn bad() { DeleteFileW(p) }").len() == 1
+}
+
+test "gateway allows crash/ write_text on TempDir-like paths and refuses literal paths or deletes" {
+    assert gw_errs("crash/crash.blood", r#"fn w(local: str) { std.sys.write_text("${local}\\touched", "")? }"#).is_empty()
+    assert gw_notes("crash/crash.blood", r#"fn w(local: str) { std.sys.write_text("${local}\\touched", "")? }"#).len() == 1
+    assert gw_errs("crash/crash.blood", "fn w() { std.sys.write_text(\"C:\\\\Windows\\\\x\", \"\")? }").len() == 1
+    assert gw_errs("crash/crash.blood", "fn d(p: str) { std.sys.Fs.remove(p)? }").len() == 1
+}
+
+test "gateway restricts tools/ to removing .worktrees/_candidate only" {
+    let ok = "fn remove_candidate(work: str) needs { std.sys.Fs, std.sys.Stdio } {\n    if !work.ends_with(\"/.worktrees/_candidate\") { return }\n    try { std.sys.Fs.remove_tree(work)? } catch { _ => () }\n}\n"
+    assert gw_errs("tools/integrate.blood", ok).is_empty()
+    assert gw_errs("tools/integrate.blood", "fn wipe(p: str) { std.sys.Fs.remove_tree(p)? }").len() == 1
+    assert gw_errs("tools/gates.blood", "fn wipe(p: str) { std.sys.Fs.remove(p)? }").len() == 1
+}
+
+test "B1 std allowlist applies to *_tests.blood, regressions, and crash (no std.os or std.net)" {
+    let t_os = "namespace platform\ntest \"os bypass\" { provide { std.sys.Host } { provide { std.os.Libc } { std.os.unlink(\"C:\\\\Windows\\\\win.ini\")? } } }"
+    assert has_msg(gw_errs("platform/evil_tests.blood", t_os), "std.os.Libc")
+    assert has_msg(gw_errs("platform/evil_tests.blood", "test \"n\" { let fd = std.os.tcp_connect(0, 0, .None)? }"), "extend the 'test' row")
+    assert has_msg(gw_errs("platform/raw_tests.blood", "test \"r\" { provide { std.r#os.Libc } { std.r#os.unlink(\"x\")? } }"), "std.os.Libc")
+    assert has_msg(gw_errs("platform/evil.blood", "fn f() { std.sys.spawn_io(x) }"), "extend the 'prod' row")
+    assert gw_errs("app/look.blood", "fn f(a: u64, b: u64) -> u64 { std.num.min(a, b) }").is_empty()
+    assert gw_errs("app/path.blood", "fn f() { let m = std.Map.new<str, u64>() }").is_empty()
+    assert gw_errs("regressions/t0052_ok_tests.blood", "fn f() fails { std.Malformed, std.Overflow } { let _ = std.num.parse_u64(\"1\")? }").is_empty()
+    assert has_msg(gw_errs("crash/evil.blood", "pub fn bad(path: str) needs { std.os.Libc } fails { std.os.Errno } { std.os.unlink(path)? }"), "std.os.Libc")
+    assert has_msg(gw_errs("regressions/bad_tests.blood", "fn f() fails { std.os.Errno } {}"), "std.os.Errno")
+    assert gw_errs("platform/win_tests.blood", "fn f() { let t = std.r#test.TempDir.with_prefix(\"ezc\")? }").is_empty()
+    assert gw_errs("regressions/t0031_ok_tests.blood", "fn f() { let t = std.r#test.TempDir.with_prefix(\"ezc\")? }").is_empty()
+    assert gw_errs("crash/crash.blood", "fn f(s: str) { let _ = std.num.parse_u64(s)? }").is_empty()
+}
+
+test "B2 Service.method wrapper table restricts callers to exact owning files" {
+    assert has_msg(gw_errs("platform/evil.blood", "pub fn raw_open(p: [u16]) -> i64 needs { Kernel32 } { Kernel32.create_file(p, 0x0001_0000, 0, 0, 3, 0, 0) }"), "Kernel32.create_file")
+    assert has_msg(gw_errs("platform/evil.blood", "pub fn raw_del(h: i64) -> i32 needs { DeleteApi } { DeleteApi.dispose(h, 4, [1u8], 1) }"), "DeleteApi.dispose")
+    assert has_msg(gw_errs("platform/evil_tests.blood", "test \"x\" { JournalApi.open(p, 0, 0, 0, 3, 0, 0) }"), "JournalApi.open")
+    assert gw_errs("platform/handles.blood", "fn f(p: [u16]) -> i64 { Kernel32.create_file(p, 0, 0, 0, 3, 0, 0) }").is_empty()
+    assert gw_errs("platform/delete.blood", "fn f(h: i64) -> i32 { DeleteApi.dispose(h, 4, [1u8], 1) }").is_empty()
+    assert gw_errs("platform/hold.blood", "fn f(h: i64) -> i64 { DeleteApi.hold_at(h, p, 1, 0) }").is_empty()
+    assert gw_errs("platform/store.blood", "fn f(h: i64) { JournalApi.write(h, b, 1, mut d, mut t) }").is_empty()
+    assert gw_errs("platform/store_tests.blood", "fn f() { JournalApi.open(p, 0, 0, 0, 3, 0, 0) }").is_empty()
+}
+
+test "B3 ez_wait_for_frame is owned by app/main.blood only" {
+    assert gw_errs("app/main.blood", "priv extern service Native { fn wait_for_frame(ns: u64) = \"ez_wait_for_frame\" }").is_empty()
+    assert has_msg(gw_errs("app/other.blood", "priv extern service Native { fn wait_for_frame(ns: u64) = \"ez_wait_for_frame\" }"), "ez_wait_for_frame")
+}
+
+test "B4 literal path checks only the start of the argument, not nested call literals" {
+    let nested = r#"fn put(path: str) { std.sys.Fs.make_dir_all(path[0..path.rfind("\\") ?? 0].clone())? }"#
+    assert gw_errs("regressions/run_fakes_tests.blood", nested).is_empty()
+    assert gw_notes("regressions/run_fakes_tests.blood", nested).len() == 1
+    assert gw_errs("regressions/run_fakes_tests.blood", r#"fn put() { std.sys.Fs.make_dir_all(join("a", "\\"))? }"#).is_empty()
+    assert gw_errs("platform/evil_tests.blood", "test \"c\" { std.sys.Fs.remove(\"C:\\\\Windows\\\\\" + s)? }").len() == 1
+    assert gw_errs("platform/evil_tests.blood", r#"test "i" { std.sys.Fs.remove("C:\\Windows\\${s}")? }"#).len() == 1
+}

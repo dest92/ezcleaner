@@ -1,0 +1,254 @@
+/// Pure ASCII scanning and Blood comment/string stripping helpers.
+namespace tools
+
+fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+fn is_lower(b: u8) -> bool { b >= 97 && b <= 122 }
+fn is_upper(b: u8) -> bool { b >= 65 && b <= 90 }
+fn is_alpha(b: u8) -> bool { is_lower(b) || is_upper(b) }
+fn is_alnum(b: u8) -> bool { is_alpha(b) || is_digit(b) }
+fn is_ident(b: u8) -> bool { is_alnum(b) || b == 95 }
+fn is_hex(b: u8) -> bool { is_digit(b) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70) }
+fn is_ws(b: u8) -> bool { b == 32 || b == 9 || b == 13 }
+
+fn lower_byte(b: u8) -> u8 {
+    if is_upper(b) { b + 32 } else { b }
+}
+
+fn byte_at(s: str, i: u64) -> u8 { std.text.byte(s, i) }
+
+fn sub(s: str, from: u64, to: u64) -> str {
+    let b = std.bytes.Bytes.with_capacity(if to > from { to - from } else { 0 })
+    for i in from..to { b.push_byte(byte_at(s, i)) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+fn matches_word(s: str, at: u64, word: str) -> bool {
+    if !std.text.matches_at(s, at, word) { return false }
+    let before_ok = at == 0 || !is_ident(byte_at(s, at - 1))
+    let end = at + word.len()
+    let after_ok = end >= s.len() || !is_ident(byte_at(s, end))
+    before_ok && after_ok
+}
+
+fn is_semver(s: str) -> bool {
+    let parts = std.text.split(s, ".")
+    if parts.len() != 3 { return false }
+    for p in parts {
+        if p.is_empty() { return false }
+        for i in 0..p.len() {
+            if !is_digit(byte_at(p, i)) { return false }
+        }
+    }
+    true
+}
+
+fn is_hex40(s: str) -> bool {
+    if s.len() != 40 { return false }
+    for i in 0..40 {
+        if !is_hex(byte_at(s, i)) { return false }
+    }
+    true
+}
+
+fn line_of(s: str, offset: u64) -> u64 {
+    let n: u64 = 1
+    for i in 0..offset {
+        if i < s.len() && byte_at(s, i) == 10 { n = n + 1 }
+    }
+    n
+}
+
+fn matching_delim(s: str, open_idx: u64, open_b: u8, close_b: u8) -> u64 {
+    let depth: u64 = 0
+    for i in open_idx..s.len() {
+        let c = byte_at(s, i)
+        if c == open_b { depth = depth + 1 }
+        else if c == close_b {
+            depth = depth - 1
+            if depth == 0 { return i }
+        }
+    }
+    s.len()
+}
+
+fn push_blank(mut out: std.bytes.Bytes, s: str, from: u64, to: u64) {
+    let end = if to < s.len() { to } else { s.len() }
+    for i in from..end {
+        let b = byte_at(s, i)
+        out.push_byte(if b == 10 { 10 } else { 32 })
+    }
+}
+
+fn push_copy(mut out: std.bytes.Bytes, s: str, from: u64, to: u64) {
+    let end = if to < s.len() { to } else { s.len() }
+    for i in from..end { out.push_byte(byte_at(s, i)) }
+}
+
+/// Blank Blood comments (and optionally string/char interiors), preserving offsets and newlines.
+fn strip_blood(s: str, blank_strings: bool) -> str {
+    let n = s.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let ch = byte_at(s, i)
+        let nxt = if i + 1 < n { byte_at(s, i + 1) } else { 0 }
+        if ch == 47 && nxt == 47 {
+            let e = i
+            while e < n && byte_at(s, e) != 10 { e = e + 1 }
+            push_blank(mut out, s, i, e)
+            i = e
+        } else if ch == 47 && nxt == 42 {
+            let start = i
+            i = i + 2
+            let depth: u64 = 1
+            while i < n && depth > 0 {
+                if i + 1 < n && byte_at(s, i) == 47 && byte_at(s, i + 1) == 42 {
+                    depth = depth + 1
+                    i = i + 2
+                } else if i + 1 < n && byte_at(s, i) == 42 && byte_at(s, i + 1) == 47 {
+                    depth = depth - 1
+                    i = i + 2
+                } else { i = i + 1 }
+            }
+            push_blank(mut out, s, start, i)
+        } else if (ch == 114 || (ch == 98 && nxt == 114)) && (i == 0 || !is_ident(byte_at(s, i - 1))) {
+            let rstart = if ch == 114 { i + 1 } else { i + 2 }
+            let j = rstart
+            while j < n && byte_at(s, j) == 35 { j = j + 1 }
+            if j < n && byte_at(s, j) == 34 {
+                let hashes = j - rstart
+                let closer = std.text.concat("\"", std.text.repeat("#", hashes))
+                let close_at = std.text.find_from(s, closer, j + 1) catch { std.NotFound { .. } => n }
+                let end = if close_at < n { close_at + closer.len() } else { n }
+                push_copy(mut out, s, i, j + 1)
+                if blank_strings { push_blank(mut out, s, j + 1, close_at) }
+                else { push_copy(mut out, s, j + 1, close_at) }
+                push_copy(mut out, s, close_at, end)
+                i = end
+            } else {
+                out.push_byte(ch)
+                i = i + 1
+            }
+        } else if ch == 34 || (ch == 98 && nxt == 34 && (i == 0 || !is_ident(byte_at(s, i - 1)))) {
+            let q = if ch == 34 { i } else { i + 1 }
+            let j = q + 1
+            while j < n {
+                if byte_at(s, j) == 92 { j = j + 2 }
+                else if byte_at(s, j) == 34 { break }
+                else { j = j + 1 }
+            }
+            let end = if j < n { j + 1 } else { n }
+            push_copy(mut out, s, i, q + 1)
+            if blank_strings { push_blank(mut out, s, q + 1, if j < n { j } else { n }) }
+            else { push_copy(mut out, s, q + 1, if j < n { j } else { n }) }
+            if j < n { out.push_byte(34) }
+            i = end
+        } else if ch == 39 {
+            let j = i + 1
+            if j < n && byte_at(s, j) == 92 {
+                j = j + 2
+                if j <= n && byte_at(s, j - 1) == 117 && j < n && byte_at(s, j) == 123 {
+                    let c = std.text.find_from(s, "}", j) catch { std.NotFound { .. } => n }
+                    j = if c < n { c + 1 } else { n }
+                } else if j <= n && byte_at(s, j - 1) == 120 {
+                    j = if j + 2 < n { j + 2 } else { n }
+                }
+            } else if j < n && byte_at(s, j) != 39 {
+                j = j + 1
+            }
+            if j < n && byte_at(s, j) == 39 {
+                out.push_byte(39)
+                if blank_strings { push_blank(mut out, s, i + 1, j) }
+                else { push_copy(mut out, s, i + 1, j) }
+                out.push_byte(39)
+                i = j + 1
+            } else {
+                out.push_byte(ch)
+                i = i + 1
+            }
+        } else {
+            out.push_byte(ch)
+            i = i + 1
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+fn bracket_body(s: str, field: str) -> Option<str> {
+    let i: u64 = 0
+    while i < s.len() {
+        if matches_word(s, i, field) {
+            let j = i + field.len()
+            while j < s.len() && (is_ws(byte_at(s, j)) || byte_at(s, j) == 10) { j = j + 1 }
+            if j < s.len() && byte_at(s, j) == 58 {
+                j = j + 1
+                while j < s.len() && (is_ws(byte_at(s, j)) || byte_at(s, j) == 10) { j = j + 1 }
+                if j < s.len() && byte_at(s, j) == 91 {
+                    let close = matching_delim(s, j, 91, 93)
+                    return .Some(sub(s, j + 1, close))
+                }
+            }
+        }
+        i = i + 1
+    }
+    .None
+}
+
+fn quoted_values(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let i: u64 = 0
+    while i < s.len() {
+        if byte_at(s, i) == 34 {
+            let j = i + 1
+            while j < s.len() && byte_at(s, j) != 34 { j = j + 1 }
+            if j < s.len() { out.push(sub(s, i + 1, j)) }
+            i = j + 1
+        } else { i = i + 1 }
+    }
+    out
+}
+
+fn field_str(s: str, field: str) -> Option<str> {
+    let i: u64 = 0
+    while i < s.len() {
+        if matches_word(s, i, field) {
+            let j = i + field.len()
+            while j < s.len() && is_ws(byte_at(s, j)) { j = j + 1 }
+            if j < s.len() && byte_at(s, j) == 58 {
+                j = j + 1
+                while j < s.len() && is_ws(byte_at(s, j)) { j = j + 1 }
+                if j < s.len() && byte_at(s, j) == 34 {
+                    let k = j + 1
+                    while k < s.len() && byte_at(s, k) != 34 { k = k + 1 }
+                    if k < s.len() { return .Some(sub(s, j + 1, k)) }
+                }
+            }
+        }
+        i = i + 1
+    }
+    .None
+}
+
+fn dep_names(deps_body: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let i: u64 = 0
+    while i < deps_body.len() {
+        if matches_word(deps_body, i, "name") {
+            let j = i + 4
+            while j < deps_body.len() && is_ws(byte_at(deps_body, j)) { j = j + 1 }
+            if j < deps_body.len() && byte_at(deps_body, j) == 58 {
+                j = j + 1
+                while j < deps_body.len() && is_ws(byte_at(deps_body, j)) { j = j + 1 }
+                if j < deps_body.len() && byte_at(deps_body, j) == 34 {
+                    let k = j + 1
+                    while k < deps_body.len() && byte_at(deps_body, k) != 34 { k = k + 1 }
+                    if k < deps_body.len() { out.push(sub(deps_body, j + 1, k)) }
+                    i = k + 1
+                    continue
+                }
+            }
+        }
+        i = i + 1
+    }
+    out
+}

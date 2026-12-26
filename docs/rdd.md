@@ -28,7 +28,7 @@ Work moves by evidence: a failing test first, a review bound to an exact commit,
 | Latest report is PASS for a commit in the branch, with only QA files after it | Unreviewed code |
 | `origin/main` equals local `main` before starting | Overwriting someone else's push |
 | `main` did not change the same files since the branch point | Silent semantic conflicts |
-| Every eval on `main` has the same blob hash in the candidate | Weakened or deleted regressions |
+| Every file on `main` below `regressions/`, the package manifest included, has the same blob hash in the candidate, or its reason in a `Regression-Change:` trailer | Weakened or deleted regressions |
 | `just check-all` passes on the merged candidate in a clean worktree | Branches that pass alone and fail together |
 | `main` moves by fast-forward to the tested commit, and the remote hash matches | Shipping something other than what was tested |
 

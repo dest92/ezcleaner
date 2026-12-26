@@ -1,0 +1,222 @@
+/// CLI entry point for ezt: `ezt check <gate>|all` and `ezt integrate <branch> <sha> [--no-push]`.
+namespace tools
+
+fn read_text_strict(root: str, rel: str, mut out: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    let path = std.path.join(root, rel)
+    let data = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            out.push("${rel}: missing file.")
+            return .None
+        },
+        std.sys.IoError { path: p, .. } => {
+            out.push("${rel}: could not read ${p}.")
+            return .None
+        },
+    }
+    let bad = check_utf8_text(rel, data.view_of())
+    if !bad.is_empty() {
+        for v in bad { out.push(v.clone()) }
+        return .None
+    }
+    try { .Some(std.text.from_utf8(data)?) } catch { std.Malformed { .. } => {
+        out.push("${rel}: invalid UTF-8.")
+        .None
+    } }
+}
+
+fn read_bytes_strict(root: str, rel: str, mut out: Vec<str>) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let path = std.path.join(root, rel)
+    try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { path: p, .. } => {
+            out.push("${rel}: could not read ${p}.")
+            .None
+        },
+    }
+}
+
+fn push_all(mut dst: Vec<str>, src: [str]) {
+    for v in src { dst.push(v.clone()) }
+}
+
+fn run_single_gate(root: str, gate: str, files: [str]) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } {
+    let out = Vec.new<str>()
+    let count: u64 = 0
+    match gate {
+        "file-size" => {
+            for rel in files {
+                if !rel.ends_with(".blood") { continue }
+                count = count + 1
+                if read_text_strict(root, rel, mut out) is .Some(t) { push_all(mut out, check_file_size(rel, t).view_of()) }
+            }
+            push_all(mut out, require_scanned(gate, count).view_of())
+        },
+        "line-endings" => {
+            let attrs = if std.sys.Fs.exists(std.path.join(root, ".gitattributes")) catch { std.sys.IoError { .. } => false } {
+                read_text_strict(root, ".gitattributes", mut out) ?? ""
+            } else { "" }
+            for rel in files {
+                count = count + 1
+                if read_bytes_strict(root, rel, mut out) is .Some(d) {
+                    push_all(mut out, check_line_endings(rel, d.view_of(), attrs).view_of())
+                }
+            }
+            push_all(mut out, require_scanned(gate, count).view_of())
+        },
+        "spec-names" => {
+            for rel in files { if dir_name(rel) == "docs/specs" { count = count + 1 } }
+            push_all(mut out, check_spec_names(files).view_of())
+            push_all(mut out, require_scanned(gate, count).view_of())
+        },
+        "just-recipes" => {
+            let ag = read_text_strict(root, "AGENTS.md", mut out) ?? return out
+            let jf = read_text_strict(root, "justfile", mut out) ?? return out
+            push_all(mut out, check_just_recipes(ag, jf).view_of())
+        },
+        "toolchain" => {
+            let ws = read_text_strict(root, "workspace.blood", mut out) ?? ""
+            let ag = read_text_strict(root, "AGENTS.md", mut out) ?? ""
+            let ci = read_text_strict(root, ".github/workflows/ci.yml", mut out) ?? ""
+            if out.is_empty() { push_all(mut out, check_toolchain(ws, ag, ci).view_of()) }
+        },
+        "architecture" => {
+            let ws = read_text_strict(root, "workspace.blood", mut out) ?? ""
+            let cp = read_text_strict(root, "core/package.blood", mut out) ?? ""
+            let pp = read_text_strict(root, "platform/package.blood", mut out) ?? ""
+            let ap = read_text_strict(root, "app/package.blood", mut out) ?? ""
+            let tp = read_text_strict(root, "tools/package.blood", mut out) ?? ""
+            let rp = read_text_strict(root, "regressions/package.blood", mut out) ?? ""
+            let crp = if std.sys.Fs.exists(std.path.join(root, "crash/package.blood")) catch { std.sys.IoError { .. } => false } {
+                read_text_strict(root, "crash/package.blood", mut out) ?? ""
+            } else { "" }
+            push_all(mut out, check_architecture(ArchInputs { ws, core_pkg: cp, plat_pkg: pp, app_pkg: ap, tools_pkg: tp, reg_pkg: rp, crash_pkg: crp }).view_of())
+        },
+        "deletion-gateway" => {
+            for rel in files {
+                if !(rel.ends_with(".blood") || rel.ends_with(".c") || rel.ends_with(".h")) { continue }
+                count = count + 1
+                if read_text_strict(root, rel, mut out) is .Some(t) {
+                    let (errs, notes) = check_gateway_with_notes(rel, t)
+                    push_all(mut out, errs.view_of())
+                    for n in notes { std.sys.Stdio.eprintln(n) }
+                }
+            }
+            push_all(mut out, require_scanned(gate, count).view_of())
+        },
+        "features" => {
+            if read_text_strict(root, "docs/features.json", mut out) is .Some(t) {
+                push_all(mut out, check_features(t).view_of())
+            }
+        },
+        "regressions" => {
+            for rel in files {
+                if dir_name(rel) != "regressions" || !rel.ends_with(".blood") || base_name(rel) == "package.blood" { continue }
+                count = count + 1
+                if read_text_strict(root, rel, mut out) is .Some(t) { push_all(mut out, check_regression(rel, t).view_of()) }
+            }
+            push_all(mut out, require_scanned(gate, count).view_of())
+        },
+        "links" => {
+            for rel in files {
+                if !rel.ends_with(".md") { continue }
+                count = count + 1
+                if read_text_strict(root, rel, mut out) is .Some(t) { push_all(mut out, check_links_in(rel, t, files).view_of()) }
+            }
+            push_all(mut out, require_scanned(gate, count).view_of())
+        },
+        _ => out.push("unknown gate '${gate}'"),
+    }
+    out
+}
+
+fn check_gates() -> Vec<str> {
+    [
+        "file-size", "line-endings", "spec-names", "just-recipes",
+        "toolchain", "architecture", "deletion-gateway", "features",
+        "regressions", "links",
+    ]
+}
+
+fn println_out(s: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str("${s}\n").view_of())? } catch { std.sys.IoError { path, .. } => {
+        std.sys.Stdio.eprintln("write_out failed: ${path}")
+    } }
+}
+
+fn cmd_check(gate: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let root = try { repo_root()? } catch {
+        Refused { msg } => { std.sys.Stdio.eprintln("error: ${msg}"); return 1 },
+    }
+    let files = try { repo_files(root)? } catch {
+        Refused { msg } => { std.sys.Stdio.eprintln("error: ${msg}"); return 1 },
+    }
+    let to_run = if gate == "all" {
+        check_gates()
+    } else {
+        let v = Vec.new<str>()
+        v.push(gate.clone())
+        v
+    }
+    let failed = false
+    for g in to_run {
+        let known_hit = for known in check_gates() { if known == g { break true } } else { false }
+        if !known_hit {
+            std.sys.Stdio.eprintln("error: unknown gate '${g}'")
+            return 2
+        }
+        let violations = run_single_gate(root, g, files.view_of())
+        if violations.is_empty() { println_out("${g}: OK") }
+        else {
+            failed = true
+            for v in violations { println_out(v) }
+        }
+    }
+    if failed { 1 } else { 0 }
+}
+
+fn cmd_integrate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.len() < 3 || args.len() > 4 {
+        std.sys.Stdio.eprintln("usage: ezt integrate <branch> <sha> [--no-push]")
+        return 2
+    }
+    let push = true
+    if args.len() == 4 {
+        if args[3] == "--no-push" { push = false }
+        else {
+            std.sys.Stdio.eprintln("usage: ezt integrate <branch> <sha> [--no-push]")
+            return 2
+        }
+    }
+    let root = try { repo_root()? } catch {
+        Refused { msg } => { std.sys.Stdio.eprintln("refused: ${msg}"); return 1 },
+    }
+    let done = try { integrate_with(root, args[1], args[2], .Real, push)? } catch {
+        Refused { msg } => { std.sys.Stdio.eprintln("refused: ${msg}"); return 1 },
+    }
+    println_out("main=${done} verified")
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() {
+            std.sys.Stdio.eprintln("usage: ezt check <gate>|all | ezt integrate <branch> <sha> [--no-push]")
+            return 2
+        }
+        match args[0] {
+            "check" => {
+                if args.len() != 2 { std.sys.Stdio.eprintln("usage: ezt check <gate>|all"); return 2 }
+                cmd_check(args[1])
+            },
+            "integrate" => cmd_integrate(args.view_of()),
+            _ => {
+                std.sys.Stdio.eprintln("usage: ezt check <gate>|all | ezt integrate <branch> <sha> [--no-push]")
+                2
+            },
+        }
+    }
+}

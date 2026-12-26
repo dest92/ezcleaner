@@ -1,0 +1,128 @@
+/// Adversarial tests for F1, F5, and F6 in tools.integrate.
+namespace tools
+
+test "F1 plain path check rejects spaces, control chars, dotdot, backslash" {
+    assert is_plain_path("docs/qa/review-0001-x.md")
+    assert !is_plain_path(" docs/qa/evil.blood")
+    assert !is_plain_path("docs/qa/evil.blood ")
+    assert !is_plain_path("docs/../evil.blood")
+    assert !is_plain_path("docs\\evil.blood")
+    assert !is_plain_path("docs/\nevil.blood")
+    assert !is_plain_path("/abs/path")
+    assert !is_plain_path("")
+}
+
+test "F5 is_protected_regression covers all files under regressions/ at any depth" {
+    assert is_protected_regression("regressions/q0001_x_tests.blood")
+    assert is_protected_regression("regressions/weird_tests.blood")
+    assert is_protected_regression("regressions/sub/q0001_x_tests.blood")
+    assert is_protected_regression("regressions/package.blood")
+    assert !is_protected_regression("core/core_tests.blood")
+}
+
+test "F1 leading-space docs/qa path refused without moving main" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("ezt-f1")?
+        let err = try {
+            let (root, _origin) = t_setup(tmp)?
+            let _tip = t_branch(tmp, root, "a.txt", .Some("a"), "work", .Some("PASS"))?
+            t_git(root, ["checkout", "-q", "feat/x"])?
+            t_write(tmp, " docs/qa/evil.blood", "evil\n")?
+            let evil_tip = t_commit(root, "sneaky")?
+            t_git(root, ["checkout", "-q", "main"])?
+            t_assert_refused(root, evil_tip, .AlwaysPass, "non-plain")?
+            Option<str>.None
+        } catch {
+            Refused { msg } => Option.Some(msg),
+            std.sys.IoError { path, .. } => Option.Some("io: ${path}"),
+        }
+        tmp.close_quiet()
+        assert err is .None
+    }
+}
+
+test "F5 deleting weird or nested regression file refused" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("ezt-f5")?
+        let err = try {
+            let (root, _origin) = t_setup(tmp)?
+            t_write(tmp, "regressions/weird_tests.blood", "test \"w\" {}\n")?
+            t_write(tmp, "regressions/sub/q0001_x_tests.blood", "test \"q\" {}\n")?
+            t_commit(root, "add extra evals")?
+            t_git(root, ["push", "-q", "origin", "main"])?
+            let tip1 = t_branch(tmp, root, "regressions/weird_tests.blood", .None, "drop weird", .Some("PASS"))?
+            t_assert_refused(root, tip1, .AlwaysPass, "deleted")?
+            t_git(root, ["branch", "-D", "feat/x"])?
+            let tip2 = t_branch(tmp, root, "regressions/sub/q0001_x_tests.blood", .None, "drop nested", .Some("PASS"))?
+            t_assert_refused(root, tip2, .AlwaysPass, "deleted")?
+            Option<str>.None
+        } catch {
+            Refused { msg } => Option.Some(msg),
+            std.sys.IoError { path, .. } => Option.Some("io: ${path}"),
+        }
+        tmp.close_quiet()
+        assert err is .None
+    }
+}
+
+test "F6 push failure and empty ls-remote leave local main untouched" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("ezt-f6")?
+        let err = try {
+            let (root, _origin) = t_setup(tmp)?
+            std.sys.Fs.make_dir_all(tmp.join("origin.git/hooks")?)?
+            std.sys.write_text(tmp.join("origin.git/hooks/pre-receive")?, "#!/bin/sh\nexit 1\n")?
+            let tip = t_branch(tmp, root, "a.txt", .Some("a"), "work", .Some("PASS"))?
+            t_assert_refused(root, tip, .AlwaysPass, "push")?
+            std.sys.Fs.remove(tmp.join("origin.git/hooks/pre-receive")?)?
+            std.sys.write_text(tmp.join("origin.git/hooks/post-receive")?, "#!/bin/sh\ngit update-ref -d refs/heads/main\n")?
+            let before = t_git(root, ["rev-parse", "main"])?
+            let res = try {
+                integrate_with(root, "feat/x", tip, .AlwaysPass, true)?
+                Option<str>.None
+            } catch {
+                Refused { msg } => Option.Some(msg),
+            }
+            let .Some(msg) = res else { assert false }
+            assert msg.contains("empty")
+            assert t_git(root, ["rev-parse", "main"])? == before
+            Option<str>.None
+        } catch {
+            Refused { msg } => Option.Some(msg),
+            std.sys.IoError { path, .. } => Option.Some("io: ${path}"),
+        }
+        tmp.close_quiet()
+        assert err is .None
+    }
+}
+
+test "F2 review report rejects duplicate Verdict and Reviewed-Commit lines in both orders" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("ezt-r17-f2")?
+        let err = try {
+            let (root, _origin) = t_setup(tmp)?
+            t_git(root, ["checkout", "-q", "-b", "feat/x"])?
+            t_write(tmp, "a.txt", "a")?
+            let rev = t_commit(root, "work")?
+            let cases = [
+                "Verdict: PASS\nVerdict: FAIL\nReviewed-Commit: ${rev}\n",
+                "Verdict: FAIL\nVerdict: PASS\nReviewed-Commit: ${rev}\n",
+                "Verdict: PASS\nVerdict: PASS\nReviewed-Commit: ${rev}\n",
+                "Verdict: PASS\nReviewed-Commit: ${rev}\nReviewed-Commit: ${rev}\n",
+            ]
+            for body in cases {
+                t_write(tmp, "docs/qa/review-0001-x.md", body)?
+                let tip = t_commit(root, "review")?
+                t_git(root, ["checkout", "-q", "main"])?
+                t_assert_refused(root, tip, .AlwaysPass, "duplicate")?
+                t_git(root, ["checkout", "-q", "feat/x"])?
+            }
+            Option<str>.None
+        } catch {
+            Refused { msg } => Option.Some(msg),
+            std.sys.IoError { path, .. } => Option.Some("io: ${path}"),
+        }
+        tmp.close_quiet()
+        assert err is .None
+    }
+}

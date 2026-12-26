@@ -63,21 +63,21 @@ It checks the model, not the Blood code or Windows. Tests have to cover that gap
 
 ## Build and test
 
-Requires Windows x64, Blood 0.0.23, Clang 16+ with `lld-link`, the Windows SDK, PowerShell 7, Python 3 and `just` on PATH.
+Requires Windows x64, Blood 0.0.23, Clang 16+ with `lld-link`, the Windows SDK, PowerShell 7 and `just` on PATH.
 
 ```powershell
 blood build app --dev -o target/ezcleaner.exe
 just check-all
 ```
 
-`blood build` makes the starter window. `just check-all` runs `blood check`, `blood lint`, `blood test` and the integration harness. The Lean checks are not wired into `just check-all` yet.
+`blood build` makes the starter window. `just check-all` runs `blood check`, `blood lint`, `blood test`, the repository gates and the formal gate (`formal/gate`).
 
 ## How the repository works
 
 - Work happens on a branch in its own worktree, with one owner per file.
 - Every bug and review finding becomes a deterministic eval in [regressions/](regressions/). Rules: [AGENTS.md](AGENTS.md) and [docs/rdd.md](docs/rdd.md).
 - Another agent reviews an exact commit (`Verdict: PASS` and `Reviewed-Commit:` in `docs/qa/`); any later code change needs a new review.
-- [scripts/integrate.py](scripts/integrate.py) checks the tip, the review, untouched evals and `just check-all` before merging. Roles: [docs/team.md](docs/team.md).
+- [tools/integrate.blood](tools/integrate.blood) checks the tip, the review, untouched evals and `just check-all` before merging. Roles: [docs/team.md](docs/team.md).
 
 ## Layout, license and credits
 
@@ -87,7 +87,7 @@ platform/    Windows and file system access
 app/         window, drawing and state
 regressions/ deterministic evals
 docs/        rules, research, specs and reviews
-scripts/     integration checks
+tools/       repository checks and integration
 ```
 
 On other branches: `feat/scan` (read-only scan), `feat/ui` (six screens, textures, fonts), `docs/safety` (contract and ADR), `docs/verification` (Lean model).
