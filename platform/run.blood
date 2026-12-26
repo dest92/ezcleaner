@@ -1,11 +1,11 @@
-/// The run: steps 1 to 6 of docs/safety.md. Rows come only from a confirmed preview, and
+/// The run: steps 1 to 7 of docs/safety.md. Rows come only from a confirmed preview, and
 /// every doubt leaves the row where it is.
 namespace platform
 
 /// A preview the user confirmed. Only its ticket makes one.
 pub struct Confirmed { pub plans: Vec<Plan>, priv at: Sample }
 
-/// What an earlier run left: rows without a result, and whether records were lost.
+/// What an earlier run left: rows without a result, and whether a write was cut or a page damaged.
 @derive(Copy, Eq)
 pub struct Past { pub unknown: u64, pub gap: bool }
 

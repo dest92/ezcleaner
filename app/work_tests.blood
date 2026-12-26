@@ -226,7 +226,7 @@ test "what an earlier clean left in doubt is told at the start until a scan says
         let d = waiting(.Scan { asks: false })
         hear(mut d, .Scanned(platform.Preview { past: platform.Past { unknown: 3, gap: true }, ..sample_scan(ALL, .Some(d.proofs.ticket)) }))
         let note = d.app.report.note(d.app.state.picked)
-        assert note.starts_with("en la limpieza anterior quedaron 3 archivos sin confirmar") && note.contains("se perdió parte del registro")
+        assert note.starts_with("en la limpieza anterior quedaron 3 archivos sin confirmar") && note.contains(PAST_GAP)
         assert shows(d, ["en la limpieza anterior quedaron 3 archivos"])
         // Also after a scan of what is ticked, and when nothing is.
         d.app.send(.AskClean, d.now_ns)

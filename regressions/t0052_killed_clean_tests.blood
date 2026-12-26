@@ -14,22 +14,46 @@ priv fn newest(raw: Vec<u8>) -> Newest {
         ids: [regressions.t0053.word(raw, at + 128 + 32 * i) for i in 0..n], results: [raw[at + 40 + i] for i in 0..n] }
 }
 
+/// Two rows in a Temp group and three in a cache, in the yard of the process. `manifest` has the name
+/// and ID of each, and lets the process go on.
+priv fn fill(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let local = "${folder}\\yard\\AppData\\Local"
+    let manifest = ""
+    for name in ["Temp\\g\\a", "Temp\\g\\b", "D3DSCache\\a", "D3DSCache\\b", "D3DSCache\\sub\\c"] {
+        regressions.run.put("${local}\\${name}", name)?
+        manifest.push("${name}|${std.sys.Fs.stat("${local}\\${name}")?.inode}\n")
+    }
+    // Whole at once, for a process that waits for it.
+    std.sys.write_text("${folder}\\manifest.new", manifest)?
+    std.sys.Fs.rename("${folder}\\manifest.new", "${folder}\\manifest")?
+}
+
 /// What one killed process left.
 @derive(Copy)
 priv struct Left { gone: u64, unknown: u64, ended: bool }
 
 /// Runs the clean until boundary `step`, and compares the journal with the disk.
 priv fn killed(exe: str, folder: str, step: u64) -> Left
-    needs { std.sys.Fs, std.sys.Process, platform.Native }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, platform.Native }
     fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, platform.Stop, platform.Lost } {
     let home = "${folder}\\yard"
-    // Those inside the yard have to wait until the process has made it.
+    // Those inside the yard would need it before the process has made it.
     regressions.run.plant_outside(home)
     let c = std.sys.command(exe)
     c.args = ["clean", folder.clone(), "${step}"]
-    let end = std.sys.Process.run_status(c)?
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false })?
+    let tries: u64 = 0
+    while !regressions.run.there("${folder}\\ready") && tries < 2_000 {
+        std.sys.Clock.sleep(std.time.millis(2))
+        tries += 1
+    }
+    try { fill(folder)? } catch { why => {
+        std.sys.IoChild.abort(move child)
+        fail why
+    } }
+    let end = std.sys.IoChild.close_exit(move child)?
     let ended = regressions.run.there("${folder}\\done")
-    assert ended == (end.status == std.sys.Exit.Code { code: 0 })
+    assert ended == (end == std.sys.Exit.Code { code: 0 })
     regressions.run.sing_outside(home)
     let local = "${home}\\AppData\\Local"
     let last = newest(std.sys.Fs.read("${local}\\ezcleaner\\journal")?)
@@ -74,7 +98,8 @@ test "t0052 killed at any boundary, the journal knows every file that went" {
         defer std.r#test.TempDir.close_quiet(move t)
         let exe = "${t.path()}\\crash.exe".replace("/", "\\")
         let build = std.sys.command("blood")
-        build.args = ["build", "crash", "-o", exe.clone()]
+        // A store of its own: a newer build in the same store stops this one ("superseded").
+        build.args = ["build", "crash", "-o", exe.clone(), "--slot", "t0052"]
         let built = std.sys.Process.run_status(build)?
         // The comparison shows what the compiler said.
         if built.status != (std.sys.Exit.Code { code: 0 }) { assert "${built.stdout}${built.stderr}" == "" }

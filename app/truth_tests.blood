@@ -98,7 +98,7 @@ test "no note is cut, and what does not fit is reached by scrolling" {
         let note = first.app.report.note(ALL)
         // First what may have been lost, then what the user can do, then what is normal.
         let at: u64 = 0
-        for part in ["500000 archivos sin confirmar", "se perdió parte", "chrome está abierto", "temporales en 0 es normal"] {
+        for part in ["500000 archivos sin confirmar", "registro de limpiezas está incompleto", "chrome está abierto", "temporales en 0 es normal"] {
             let next = note.find(part) ?? 0
             assert next > at || at == 0 && note.contains(part)
             at = next

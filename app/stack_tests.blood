@@ -66,6 +66,34 @@ test "the app's own stack, on real files in a TempDir, finds them, deletes nothi
     }
 }
 
+test "a first start that was cut and a wiped journal read the same: no question, no claim that a clean took place" {
+    // An empty file is a first start like any other. Then a first write cut short, and a whole file
+    // whose content was lost.
+    for size in [0u64, 1, 512, platform.JOURNAL_BYTES] {
+        provide { std.sys.Host } {
+            let t = std.r#test.TempDir.with_prefix("ezc")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let home = t.path().replace("/", "\\")
+            std.sys.Fs.make_dir_all("${home}\\AppData\\Local\\ezcleaner")?
+            std.sys.write_text("${home}\\AppData\\Local\\ezcleaner\\journal", std.text.from_utf8_lossy(Vec.filled<u8>(size, 0)))?
+            provide { Native, std.tasks.PoolTasks, platform.Windows, platform.Folders.Temp(home), std.sys.Clock.Later } {
+                let wire = app.Wire.new()
+                scope {
+                    let worker = fork { serve(wire) }
+                    let a = app.App.new()
+                    let _ = wait_for(mut a, wire)
+                    assert a.state.screen is .Clean && a.report.preview.past == platform.Past { unknown: 0, gap: size > 0 }
+                    let told = if size == 0 { "" } else { "el registro de limpiezas está incompleto: si falta alguna, no se sabe qué borró." }
+                    assert a.report.note([false; 6]) == told
+                    wire.hang_up()
+                    worker.join_ok()
+                }
+                wire.release()
+            }
+        }
+    }
+}
+
 priv layer platform.Machine.Boss: platform.Machine needs { platform.Machine } {
     fn elevated() -> bool fails { platform.Unreadable } { true }
     ..

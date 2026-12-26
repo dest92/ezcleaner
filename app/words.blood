@@ -114,16 +114,18 @@ pub fn stopped_text(why: platform.Stop) -> str {
     }
 }
 
-/// What an earlier clean left in doubt.
+/// What is not known of earlier cleans. A gap may be a first start that was cut, when nothing was
+/// ever cleaned, or the damaged journal of a clean: the text is true for both.
 pub fn past_text(past: platform.Past) -> str {
     let files = if past.unknown == 0 { "" } else if past.unknown == 1 {
         "en la limpieza anterior quedó 1 archivo sin confirmar: no se sabe si se borró."
     } else {
         "en la limpieza anterior quedaron ${past.unknown} archivos sin confirmar: no se sabe si se borraron."
     }
-    app.joined(files, if past.gap { "se perdió parte del registro de limpiezas: no se sabe todo lo que borró." } else { "" })
+    app.joined(files, if past.gap { PAST_GAP } else { "" })
 }
 
+pub const PAST_GAP: str = "el registro de limpiezas está incompleto: si falta alguna, no se sabe qué borró."
 pub const TEMP_IS_NEW: str = "temporales en 0 es normal: lo de menos de 7 días no se toca."
 
 /// For a build that cannot delete.

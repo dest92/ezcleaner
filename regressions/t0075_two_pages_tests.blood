@@ -135,19 +135,19 @@ test "t0075 the same after a torn write, and after a reset" {
     runs(bytes(d), Truth { unknown: 0, gap: true })?
 }
 
-test "t0075 a first reservation cut at any set of sectors is made again, silently" {
+test "t0075 a first reservation cut at any set of sectors is made again, and told" {
     let whole = fresh()?
     for set in 0..65_536u64 {
         // Every way for one page, and mixed ones for both.
         if set % 256 != 0 && set >= 256 && set % 257 != 0 { continue }
         for size in [8_192u64, 4_096 + 512, 512] {
+            // Both pages whole: nothing was cut.
+            if set == 65_535 && size == 8_192 { continue }
             let safe: Vec<u8> = Vec.filled<u8>(size, 0)
             for s in 0..size / 512 {
                 if set >> s & 1 != 0 { regressions.journal.apply(mut safe, 512 * s, whole.view_of()[512 * s..512 * (s + 1)]) }
             }
-            let d = regressions.journal.disk(regressions.journal.Disk { safe: move safe })
-            defer regressions.journal.release(move d)
-            assert is_clean(d)
+            assert regressions.t0078.told_once(move safe)
         }
     }
 }

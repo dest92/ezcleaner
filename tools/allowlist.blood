@@ -8,7 +8,7 @@ fn symbol_allowed_files(sym: str) -> Vec<str> {
         "CreateFileW" => ["platform/win.blood", "platform/store.blood", "regressions/run_fakes_tests.blood"],
         "CloseHandle" => ["platform/win.blood", "regressions/run_fakes_tests.blood"],
         "SetFileInformationByHandle" | "ez_hold_at" => ["platform/delete.blood"],
-        "CreateDirectoryW" => ["platform/store.blood", "platform/delete.blood"],
+        "CreateDirectoryW" => ["platform/delete.blood"],
         "ez_journal_at" | "ReadFile" | "WriteFile" | "FlushFileBuffers" |
         "GetSecurityInfo" | "EqualSid" | "LocalFree" => ["platform/store.blood"],
         "ez_open_at" | "GetTickCount64" | "GetTokenInformation" |
@@ -46,7 +46,7 @@ fn wrapper_allowed_files(svc: str, meth: str) -> Vec<str> {
         }
     }
     if svc == "Kernel32" && meth == "create_file" {
-        return ["platform/handles.blood", "platform/machine_win.blood", "platform/store.blood", "platform/store_tests.blood", "regressions/run_fakes_tests.blood"]
+        return ["platform/handles.blood", "platform/machine_win.blood", "platform/store.blood", "platform/store_tests.blood"]
     }
     if svc == "JournalApi" {
         return match meth {
@@ -78,8 +78,8 @@ fn is_allowed_std_ref(row: str, pkg: str, ns: str, item: str) -> bool {
             "prod" => pkg == "platform" && in_list(item, ["Clock", "Fs", "IoError", "Random", "utf8_to_utf16_nul"]),
             "main" => in_list(item, ["Clock", "Random"]),
             "test" => in_list(item, ["Clock", "Command", "Env", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Output", "Process", "Random", "Stdio", "argv_command", "command", "run_batch", "utf8_to_utf16_nul", "write_text"]),
-            "regressions" => in_list(item, ["Clock", "Command", "Exit", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Process", "Random", "command", "utf8_to_utf16_nul", "write_text"]),
-            "crash" => in_list(item, ["Clock", "Fs", "Host", "IoError", "Process", "Random", "write_text"]),
+            "regressions" => in_list(item, ["Clock", "Command", "Exit", "Fs", "Host", "IoChild", "IoError", "MemFs", "Nonzero", "Process", "Random", "SpawnOptions", "command", "spawn_io", "utf8_to_utf16_nul", "write_text"]),
+            "crash" => in_list(item, ["Clock", "Env", "Fs", "Host", "IoError", "Process", "Random", "write_text"]),
             _ => false,
         }
     }

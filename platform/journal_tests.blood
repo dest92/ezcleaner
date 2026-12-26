@@ -73,14 +73,14 @@ test "journal: the newest page decides, and damage next to it is a gap" {
     assert read(encode(empty_page(6, .Reset)), new) == .Some((0, true))
 }
 
-test "journal: every outcome has its own code" {
-    // The journal only needs to know that a row is not unknown.
+test "journal: removed and requested share a code, every other outcome has its own" {
+    // The journal only needs to know that a row has a result.
     assert result_code(.Removed) == result_code(.Requested)
     let all = [Outcome.Requested, Outcome.Skipped(.Busy), Outcome.Unknown, Outcome.Unattempted]
     for i in 0..all.len() { assert result_code(all[i]).to_u64() == i + 1 }
 }
 
-test "journal: only an unfinished reservation is written again" {
+test "journal: what a cut first write can leave, and what it cannot" {
     let whole = virgin()
     assert whole.len() == JOURNAL_BYTES && read([b for b in whole.view_of()[0..PAGE]], [b for b in whole.view_of()[PAGE..]]) == .Some((0, false))
     assert !unreserved(whole.view_of()) && unreserved([])

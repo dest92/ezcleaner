@@ -81,12 +81,12 @@ test "t0055 a short or foreign file ends as a whole journal with a gap" {
     }
 }
 
-test "t0055 a reservation that never finished has nothing to empty" {
+test "t0055 a reservation that never finished is not reset, and only a cut one is told" {
     for size in [0u64, 5_000] {
         let safe: Vec<u8> = Vec.filled<u8>(size, 0)
         provide { platform.Store.Memory(regressions.journal.disk(regressions.journal.Disk { safe })) } {
             assert !resets()
-            assert !platform.journal()?.gap
+            assert platform.journal()?.gap == (size > 0)
         }
     }
 }

@@ -94,7 +94,7 @@ priv fn virgin() -> Vec<u8> {
     out
 }
 
-/// True while the first reservation is not finished. No run starts before it is.
+/// True for what a first write that was cut may leave. Damage can look the same.
 priv fn unreserved(data: [u8]) -> bool {
     let whole = virgin()
     if data.len() > whole.len() || same_bytes(data, whole.view_of()) { return false }
@@ -102,14 +102,20 @@ priv fn unreserved(data: [u8]) -> bool {
     true
 }
 
-/// Reserves the space on first use, or reads what the last run left. Starts no run.
+/// Reserves the space on first use, or reads what the last run left. Starts no run. Only an
+/// empty file is surely a first use. One that may be is set up again, and says so.
 pub fn journal() -> Journal needs { Store } fails { Lost } {
     let data = Store.load()?
-    if !unreserved(data.view_of()) { return judge(data.view_of())? }
-    let whole = virgin()
-    Store.put(0, whole.view_of())?
-    Store.flush()?
-    judge(whole.view_of())?
+    if data.is_empty() {
+        Store.put(0, virgin().view_of())?
+        Store.flush()?
+        data = virgin()
+    }
+    try { judge(data.view_of())? } catch { Lost { .. } => {
+        if !unreserved(data.view_of()) { fail Lost {} }
+        start_over(data.view_of())?
+        judge(Store.load()?.view_of())?
+    } }
 }
 
 /// What the last run left, from the bytes alone.
@@ -133,6 +139,11 @@ pub fn reset_journal() needs { Store } fails { Lost } {
     let data = Store.load()?
     let sound = unreserved(data.view_of()) || (try { let _ = judge(data.view_of())?; true } catch { Lost { .. } => false })
     if sound || data.len() > JOURNAL_BYTES { fail Lost {} }
+    start_over(data.view_of())?
+}
+
+/// Makes a whole journal that tells a gap out of `data`.
+priv fn start_over(data: [u8]) needs { Store } fails { Lost } {
     // Whatever the second page still says, this one is newer. The next run replaces that one.
     let other: Option<Page> = if data.len() == JOURNAL_BYTES { decode(data[PAGE..]) } else { .None }
     let seq = match placed(seq_of(other), 1) { .Some(n) => follow(n), .None => 0 }
