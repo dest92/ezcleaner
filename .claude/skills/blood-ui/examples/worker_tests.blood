@@ -1,0 +1,18 @@
+namespace uix.bg
+
+test "worker streams results and the poll drains them" {
+    provide { std.tasks.PoolTasks } {
+        let requests: std.sync.Channel<u64> = std.sync.Channel.new(0)
+        defer std.sync.Channel.release(move requests)
+        let events: std.sync.Channel<Event> = std.sync.Channel.new(0)
+        defer std.sync.Channel.release(move events)
+        let s = State {}
+        let c: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+        on(mut s, .Scan, mut c, requests, events)
+        assert s.busy
+        std.sync.Channel.close(requests)
+        work(requests, events)
+        on(mut s, .Poll, mut c, requests, events)
+        assert !s.busy && s.found == 3
+    }
+}

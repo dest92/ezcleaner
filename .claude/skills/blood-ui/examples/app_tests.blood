@@ -1,0 +1,34 @@
+namespace uix
+
+fn frame(mut w: ui.Scene<Msg>, s: State, mut sh: ui.FakeShell) {
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "scan button asks for a deferred step, steps fill the list" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(256, 480.0, 640.0)
+    let sh = ui.FakeShell {}
+    frame(mut w, s, mut sh)
+    let scan = ui.key("root").child("actions").child("scan")
+    w.input_with(mut s, .Activate { id: scan }, draw, { mut s: State, move m: Msg, move cmds: ui.Cmds<Msg> =>
+        on(mut s, move m, mut cmds)
+        assert cmds.len() == 1
+        move cmds
+    })
+    assert s.todo == 3
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    for _i in 0..3u64 { on(mut s, .Step, mut cmds) }
+    assert s.rows.len() == 3
+}
+
+test "row toggle and theme" {
+    let s = State {}
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    s.rows.push(Row { name: "a", bytes: 1 })
+    on(mut s, .Toggle { ix: 0 }, mut cmds)
+    assert !s.rows[0].picked
+    on(mut s, .ToggleLight, mut cmds)
+    assert theme_of(s) is .Light
+    on(mut s, .Quit, mut cmds)
+    assert cmds.len() == 1
+}

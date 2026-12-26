@@ -1,0 +1,44 @@
+namespace tst
+
+test "memfs: nothing touches the disk" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/root/sub")?
+        std.sys.Fs.write("/root/sub/a.tmp", b"abc")?
+        std.sys.Fs.make_dir_all("/keep")?
+        std.sys.Fs.write("/keep/doc.txt", b"mine")?
+        std.sys.Fs.symlink("/keep", "/root/link")?
+        assert std.sys.Fs.lstat("/root/link")?.kind is .Symlink
+        assert std.sys.Fs.lstat("/root/sub/a.tmp")?.len == 3
+        assert std.sys.Fs.list("/root")?.len() == 2
+        std.sys.Fs.remove_tree("/root")?
+        assert !std.sys.Fs.exists("/root")?
+        assert std.sys.Fs.read_text("/keep/doc.txt")? == "mine"
+    }
+}
+
+test "tempdir: real disk, only inside what we created" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = t.join("a.txt")?
+        std.sys.write_text(p, "x")?
+        assert std.sys.Fs.read_text(p)? == "x"
+    }
+}
+
+test "clock: advance by hand" {
+    provide { std.sys.Clock.Test } {
+        let start = std.sys.Clock.now()
+        std.sys.Clock.Test.advance(std.time.millis(5))
+        assert std.sys.Clock.now() > start
+    }
+}
+
+test "property by seed: half never exceeds input" (seed: u64) {
+    assert half(seed) <= seed
+}
+
+test "property by tape: any value" (seed: u64, mut t: std.Tape) {
+    let n = t.pick(1_000_000)
+    assert half(n) * 2 <= n
+}

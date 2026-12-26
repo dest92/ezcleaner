@@ -1,0 +1,68 @@
+/// Background variant: a worker thread scans, the UI polls while busy.
+namespace uix.bg
+
+@derive(Copy, Eq) pub enum Msg { Scan, Poll }
+@derive(Copy) pub struct State { pub found: u64 = 0, pub busy: bool = false }
+
+pub enum Event { Found { bytes: u64 }, Done }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 8.0 }) { mut v =>
+        v.label(if s.busy { "Scanning..." } else { "Found ${s.found} B" })
+        v.button("scan", "Scan", Msg.Scan)
+    }
+}
+
+/// The worker: blocks on `requests`, streams results, ends when `requests` closes.
+pub fn work(requests: std.sync.Channel<u64>, events: std.sync.Channel<Event>) {
+    loop {
+        let n: u64 = try { requests.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        for i in 0..n { let _ = events.try_send(.Found { bytes: i }) }
+        let _ = events.try_send(.Done)
+    }
+}
+
+pub fn on(
+    mut s: State,
+    move msg: Msg,
+    mut cmds: ui.Cmds<Msg>,
+    requests: std.sync.Channel<u64>,
+    events: std.sync.Channel<Event>,
+) {
+    match move msg {
+        .Scan => if !s.busy {
+            s.busy = true
+            s.found = 0
+            let _ = requests.try_send(3)
+            cmds.after(std.time.millis(30), Msg.Poll)
+        }
+        .Poll => {
+            while events.try_recv() is .Ok(e) {
+                match move e {
+                    .Found { bytes } => s.found += bytes
+                    .Done => s.busy = false
+                }
+            }
+            if s.busy { cmds.after(std.time.millis(30), Msg.Poll) }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.tasks.PoolTasks } {
+        let requests: std.sync.Channel<u64> = std.sync.Channel.new(0)
+        defer std.sync.Channel.release(move requests)
+        let events: std.sync.Channel<Event> = std.sync.Channel.new(0)
+        defer std.sync.Channel.release(move events)
+        let status: u8 = 0
+        scope {
+            let t = fork { work(requests, events) }
+            status = ui.app.run("Scan", 320.0, 160.0, State {}, draw, { mut s: State, move m: Msg, mut c: ui.Cmds<Msg> =>
+                on(mut s, move m, mut c, requests, events)
+            })
+            std.sync.Channel.close(requests)
+            std.tasks.Task.join_ok(move t)
+        }
+        status
+    }
+}

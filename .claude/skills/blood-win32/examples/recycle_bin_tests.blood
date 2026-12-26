@@ -1,0 +1,12 @@
+namespace win
+
+test "layout matches SHQUERYRBINFO" { assert std.mem.size_of<RbInfo>() == 24 }
+
+@target(os: "windows")
+test "recycle bin totals are readable" {
+    provide { Shell32 } {
+        let all = recycle_bin_all()?
+        let c = recycle_bin_of("C:\\")?
+        assert c.bytes <= all.bytes && c.items <= all.items
+    }
+}
