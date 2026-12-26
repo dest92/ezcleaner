@@ -1,0 +1,6 @@
+Package {
+    name: "crash"
+    entry: "crash.main"
+    caps: [.Fs, .Env, .Clock, .Random, .Process, .Stdio]
+    deps: [Dep { name: "core" }, Dep { name: "platform", caps: [.Fs, .Env, .Clock, .Random], allow_ffi: true }]
+}

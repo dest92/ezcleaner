@@ -134,9 +134,7 @@ priv fn take(desk: std.sync.Shared<std.sync.Mutex<Desk>>, t: Ticket, now_ms: u64
 
 /// No random bytes, no ticket.
 priv fn draw() -> Option<Ticket> needs { std.sys.Random } {
-    try {
-        let b = std.sys.Random.bytes(16)?
-        if b.len() != 16 { return .None }
-        .Some(Ticket { hi: le(b.view_of(), 0, 8), lo: le(b.view_of(), 8, 8) })
-    } catch { std.os.Errno { .. } => .None }
+    let b: Vec<u8> = std.sys.Random.bytes(16) ?? []
+    if b.len() != 16 { return .None }
+    .Some(Ticket { hi: le(b.view_of(), 0, 8), lo: le(b.view_of(), 8, 8) })
 }

@@ -26,6 +26,15 @@ Package {
             "RegEnumKeyExW",
             "RegEnumValueW",
             "RegCloseKey",
+            "CreateDirectoryW",
+            "ReadFile",
+            "WriteFile",
+            "FlushFileBuffers",
+            "GetSecurityInfo",
+            "GetTokenInformation",
+            "EqualSid",
+            "LocalFree",
+            "GetTickCount64",
         ]
         windows: Link { libs: ["kernel32", "advapi32", "userenv", "shell32", "ole32"] }
     }

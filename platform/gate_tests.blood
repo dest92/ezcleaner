@@ -4,15 +4,20 @@
 /// evade it on purpose. The cleanup feature has to change this file, under review.
 namespace platform
 
-/// Every C function that may be imported. All of them only read.
+/// Every C function that may be imported. Those of `journal_only` write, the rest only read.
 priv fn allowed() -> Vec<str> {
     ["CreateFileW", "CloseHandle", "GetFileInformationByHandleEx", "GetFinalPathNameByHandleW",
         "GetVolumeInformationByHandleW", "GetDriveTypeW", "GetLastError", "GetCurrentProcess",
         "OpenProcessToken", "GetUserProfileDirectoryW", "SHGetKnownFolderPath", "CoTaskMemFree",
         "lstrcpynW", "CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW",
         "RegGetValueW", "RegOpenKeyExW", "RegEnumKeyExW",
-        "RegEnumValueW", "RegCloseKey"]
+        "RegEnumValueW", "RegCloseKey",
+        "CreateDirectoryW", "ReadFile", "WriteFile", "FlushFileBuffers", "GetSecurityInfo",
+        "GetTokenInformation", "EqualSid", "LocalFree", "GetTickCount64"]
 }
+
+/// Imports able to create or write, allowed only in `platform/store.blood`.
+priv fn journal_only() -> Vec<str> { ["CreateDirectoryW", "WriteFile", "FlushFileBuffers"] }
 
 priv const BANNED: [str; 16] = ["Fs.write", "sys.write", "remove", "unlink", "rename",
     "truncate", "Fs.open", "set_perm", "set_attr", "set_len", "make_dir", "symlink(",
@@ -56,7 +61,11 @@ test "gate: no source can delete or change a file" {
         for pkg in ["core", "platform"] {
             for text in sources(pkg)? {
                 checked += 1
-                for bad in BANNED { assert !text.contains(bad) }
+                for bad in BANNED {
+                    // The journal's own folder. The last gate pins that call.
+                    if bad == "make_dir" && text.contains("extern service JournalApi") { continue }
+                    assert !text.contains(bad)
+                }
             }
         }
         assert checked >= 8
@@ -77,7 +86,8 @@ test "gate: foreign functions are declared in one file and handles only list" {
             }
         }
         // A split gives one piece more than there are calls, for each of the sources.
-        assert declaring == 1 && opening == files + 3
+        // `win.blood` reads, `store.blood` writes the journal.
+        assert declaring == 2 && opening == files + 3
         let disk = std.sys.Fs.read_text("platform/disk.blood")?
         for line in ["const LIST_ACCESS: u32 = 1\n", "const OPEN_EXISTING: u32 = 3\n",
             "const OPEN_FLAGS: u32 = 0x0230_0000\n",
@@ -93,6 +103,32 @@ test "gate: foreign functions are declared in one file and handles only list" {
         for line in ["const ID_ACCESS: u32 = 0x80\n", "const ID_FLAGS: u32 = 0x0210_0000\n",
             "create_file(wide.view_of(), ID_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, ID_FLAGS, 0)"] {
             assert ids.contains(line)
+        }
+    }
+}
+
+test "gate: only the journal's file can write, only the journal, and it is never shared" {
+    provide { std.sys.Host } {
+        let using: u64 = 0
+        for pkg in ["core", "platform"] {
+            for text in sources(pkg)? {
+                if text.contains("JournalApi.open(") || text.contains("JournalApi.write(") { using += 1 }
+                for name in journal_only() {
+                    if text.contains("\"${name}\"") { assert text.contains("extern service JournalApi") }
+                }
+            }
+        }
+        assert using == 1
+        let store = std.sys.Fs.read_text("platform/store.blood")?.replace("\r\n", "\n")
+        for line in ["const JOURNAL_ACCESS: u32 = 0xC000_0000\n", "const JOURNAL_SHARE: u32 = 0\n",
+            "const JOURNAL_OPEN: u32 = 4\n", "const JOURNAL_FLAGS: u32 = 0x0020_0000\n",
+            "let path = \"$${dir}\\\\journal\"\n", "let dir = \"$${local}\\\\ezcleaner\"\n",
+            "JournalApi.open(wide.view_of(), JOURNAL_ACCESS, JOURNAL_SHARE, 0, JOURNAL_OPEN, JOURNAL_FLAGS, 0)"] {
+            assert store.contains(line)
+        }
+        // One call each.
+        for call in ["JournalApi.open(", "JournalApi.write(", "JournalApi.make_dir("] {
+            assert store.split(call).len() == 2
         }
     }
 }

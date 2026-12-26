@@ -1,0 +1,203 @@
+/// t0042 (contract S12, S23): the intent is on disk before the row, nothing is replayed, and
+/// no write ever needs new space.
+namespace regressions.t0042
+
+priv fn told(d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>, kept: u64) -> regressions.journal.Told
+    fails { std.NotFound } {
+    regressions.journal.told(regressions.journal.after_cut(d, kept)).get()?
+}
+
+test "t0042 a finished run leaves nothing to report and the file keeps its size" {
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } {
+        assert regressions.journal.run(3, 5).len() == 15
+    }
+    let end = told(d, 0)?
+    assert end.unknown == 0 && !end.gap
+    assert std.sync.Shared.with_mutex(d, { mut s => s.safe.len() }) == platform.JOURNAL_BYTES
+}
+
+// Two batches of three rows after the reservation: fill, start, then two writes a batch.
+test "t0042 whichever write or flush fails, a touched row has a result or is reported" {
+    for step in 0..12u64 {
+        for kept in [0u64, 1, 127, 128, 129, 300, 384] {
+            let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(step) })
+            defer regressions.journal.release(move d)
+            let touched: u64 = 0
+            provide { platform.Store.Memory(d.share()) } { touched = regressions.journal.run(2, 3).len() }
+            // A row is touched only once the four operations before it are done.
+            let expected: u64 = if step < 6 { 0 } else if step < 10 { 3 } else { 6 }
+            assert touched == expected
+            // The reservation itself may be cut anywhere, and is then made again.
+            let end = told(d, kept)?
+            if step < 4 { assert end.unknown == 0 }
+            // The results of a batch were cut: every row without one is unknown.
+            if step == 6 || step == 10 { assert end.unknown == 3 }
+            if step == 7 || step == 11 { assert end.unknown == 3 - kept / 128 }
+        }
+    }
+}
+
+test "t0042 a torn record is a gap, and the next run starts a new journal" {
+    let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(7) })
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(1, 3) }
+    let cut = regressions.journal.disk(regressions.journal.after_cut(d, 130))
+    defer regressions.journal.release(move cut)
+    provide { platform.Store.Memory(cut.share()) } {
+        let first = platform.journal()?
+        assert first.gap && first.unknown == 2
+        // Still told until the user cleans again.
+        let again = platform.journal()?
+        assert again.gap && again.unknown == 2
+        again.begin()?
+        assert !again.gap && again.unknown == 0
+        assert regressions.journal.run(1, 3).len() == 3
+        let after = platform.journal()?
+        assert !after.gap && after.unknown == 0
+    }
+}
+
+test "t0042 what a torn write left behind is not reported twice" {
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(1, 1) }
+    // Records 0 to 2 are whole. A lost batch left rubbish in the slots after them.
+    let cut = regressions.journal.after_cut(d, 0)
+    let rubbish: Vec<u8> = Vec.filled<u8>(64 * 128, 7)
+    regressions.journal.apply(mut cut.safe, 3 * 128, rubbish.view_of())
+    let next = regressions.journal.disk(move cut)
+    defer regressions.journal.release(move next)
+    assert told(next, 0)?.gap
+    provide { platform.Store.Memory(next.share()) } { assert regressions.journal.run(1, 1).len() == 1 }
+    let end = told(next, 0)?
+    assert !end.gap && end.unknown == 0
+}
+
+test "t0042 the first record of all can be torn" {
+    let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(3) })
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(1, 1) }
+    let end = told(d, 60)?
+    assert end.gap && end.unknown == 0
+}
+
+test "t0042 the start of a new journal after a gap can be torn too" {
+    let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(7) })
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(1, 3) }
+    let next = regressions.journal.after_cut(d, 130)
+    next.fail_at = .Some(1)
+    let cut = regressions.journal.disk(move next)
+    defer regressions.journal.release(move cut)
+    provide { platform.Store.Memory(cut.share()) } { let _ = regressions.journal.run(1, 1) }
+    let end = told(cut, 60)?
+    assert end.gap && end.unknown == 2
+}
+
+test "t0042 the ring wraps without losing an open batch" {
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } {
+        // 8,192 slots: the last of these batches crosses the end.
+        assert regressions.journal.run(64, 64).len() == 4_096
+        let whole = platform.journal()?
+        assert whole.unknown == 0 && !whole.gap
+        whole.begin()?
+        whole.intend([regressions.journal.mark(1), regressions.journal.mark(2)])?
+        let open = platform.journal()?
+        assert open.unknown == 2 && !open.gap
+    }
+    assert std.sync.Shared.with_mutex(d, { mut s => s.safe.len() }) == platform.JOURNAL_BYTES
+}
+
+test "t0042 a run longer than the ring is still read" {
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } {
+        assert regressions.journal.run(70, 64).len() == 4_480
+        let end = platform.journal()?
+        assert end.unknown == 0 && !end.gap
+    }
+}
+
+test "t0042 a full disk stops the reservation, never a run" {
+    let small = regressions.journal.disk(regressions.journal.Disk { limit: platform.JOURNAL_BYTES - 1 })
+    defer regressions.journal.release(move small)
+    provide { platform.Store.Memory(small.share()) } { assert regressions.journal.run(1, 1).is_empty() }
+    let full = regressions.journal.disk(regressions.journal.Disk { limit: platform.JOURNAL_BYTES })
+    defer regressions.journal.release(move full)
+    provide { platform.Store.Memory(full.share()) } { assert regressions.journal.run(70, 64).len() == 4_480 }
+}
+
+/// The journal of one finished run, with `byte` changed at `at`.
+priv fn damaged(at: u64, byte: u8) -> Option<regressions.journal.Told> {
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(1, 64) }
+    let cut = regressions.journal.after_cut(d, 0)
+    regressions.journal.apply(mut cut.safe, at, [byte])
+    regressions.journal.told(move cut)
+}
+
+test "t0042 damage outside the last batch means the journal cannot be trusted" {
+    // Record 128 is the newest: 65 to 128 are the last batch, 1 to 64 its intents.
+    assert damaged(100 * 128 + 40, 9).get()?.gap
+    assert damaged(65 * 128 + 40, 9).get()?.gap
+    assert damaged(64 * 128 + 40, 9) is .None
+    assert damaged(0, 9) is .None
+    // Every kind of field is covered by the checksum.
+    for at in [0u64, 8, 16, 24, 32, 40, 48, 56, 64, 119, 120, 127] { assert damaged(100 * 128 + at, 0xA5).get()?.gap }
+}
+
+test "t0042 a file of another size or with foreign content is refused" {
+    for size in [1u64, platform.JOURNAL_BYTES - 1, platform.JOURNAL_BYTES, platform.JOURNAL_BYTES + 1] {
+        assert regressions.journal.told(regressions.journal.Disk { safe: Vec.filled<u8>(size, 7) }) is .None
+    }
+    assert regressions.journal.told(regressions.journal.Disk { safe: Vec.filled<u8>(platform.JOURNAL_BYTES + 1, 0) }) is .None
+}
+
+/// True when the journal refuses `body`'s order of calls.
+priv fn refuses(order: str) -> bool needs { platform.Store } {
+    let two = [regressions.journal.mark(1), regressions.journal.mark(2)]
+    try {
+        let j = platform.journal()?
+        for step in order.split(" ") {
+            match step {
+                "begin" => j.begin()?,
+                "intend" => j.intend(two)?,
+                "settle" => j.settle([platform.Outcome.Requested, platform.Outcome.Unattempted])?,
+                "short" => j.settle([platform.Outcome.Requested])?,
+                "none" => j.intend([])?,
+                _ => {
+                    let many: Vec<platform.Mark> = [regressions.journal.mark(i) for i in 0..65u64]
+                    j.intend(many.view_of())?
+                }
+            }
+        }
+        false
+    } catch { platform.Lost { .. } => true }
+}
+
+test "t0042 calls out of order are refused" {
+    provide { platform.Store.Memory(regressions.journal.disk(regressions.journal.Disk {})) } {
+        assert !refuses("begin intend settle intend settle begin")
+        for bad in ["intend", "begin settle", "begin intend intend", "begin intend begin", "begin intend short",
+            "begin none", "begin many"] { assert refuses(bad) }
+    }
+}
+
+test "t0042 nothing is accepted after a failed write" {
+    let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(4) })
+    provide { platform.Store.Memory(move d) } {
+        let j = platform.journal()?
+        j.begin()?
+        let rows = [regressions.journal.mark(1)]
+        let failed: u64 = 0
+        try { j.intend(rows)? } catch { platform.Lost { .. } => failed += 1 }
+        try { j.intend(rows)? } catch { platform.Lost { .. } => failed += 1 }
+        try { j.begin()? } catch { platform.Lost { .. } => failed += 1 }
+        assert failed == 3
+    }
+}
