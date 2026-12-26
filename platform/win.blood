@@ -1,10 +1,12 @@
 /// Every Win32 import. All of them only read: nothing here can change a file.
 namespace platform
 
+/// A 64-bit out parameter.
 @repr(C) @derive(Copy)
 pub struct Cell { pub value: u64 = 0 }
 
 // Shareable: the scan runs on a worker, these calls are thread-safe and the error code is per thread.
+/// Listing and path queries on handles opened for reading.
 pub shareable extern service Kernel32 {
     fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64,
         disposition: u32, flags: u32, template: u64) -> i64 = "CreateFileW";
@@ -20,11 +22,13 @@ pub shareable extern service Kernel32 {
     fn copy_wide(@ptr mut out: [u16], from: u64, units: i32) -> u64 = "lstrcpynW";
 }
 
+/// Known folder lookup.
 pub extern service Shell32 {
     fn known_folder(@ptr id: [u8], flags: u32, token: u64, mut out: Cell) -> i32 = "SHGetKnownFolderPath";
     fn free(memory: u64) = "CoTaskMemFree";
 }
 
+/// The profile directory of the process token.
 pub extern service Userenv {
     fn open_token(process: i64, access: u32, mut token: Cell) -> i32 = "OpenProcessToken";
     fn profile_dir(token: u64, @ptr mut out: [u16], mut units: Cell) -> i32 = "GetUserProfileDirectoryW";

@@ -30,8 +30,8 @@ priv fn run(local: str, c: core.Category, now_s: u64) -> core.Total
     }
 }
 
-const LATER_S: u64 = 4_000_000_000
-const EARLIER_S: u64 = 1_000_000_000
+priv const LATER_S: u64 = 4_000_000_000
+priv const EARLIER_S: u64 = 1_000_000_000
 
 @target(os: "windows")
 test "junctions are counted and never followed" {
@@ -120,7 +120,7 @@ test "a folder that cannot be listed is reported and taints its group" {
 }
 
 /// Changes the tree right after `victim`'s parent has been listed.
-layer Disk.Churn(parent: str, victim: str, target: str): Disk needs { Disk, std.sys.Fs, std.sys.Process } {
+priv layer Disk.Churn(parent: str, victim: str, target: str): Disk needs { Disk, std.sys.Fs, std.sys.Process } {
     fn list(dir: str) -> Vec<Entry> fails { Fault } {
         let out = Disk.list(dir)?
         if dir == parent {
@@ -163,7 +163,7 @@ test "a folder that vanishes or becomes a junction during the scan is not read" 
 }
 
 /// Rewrites `file` right after `parent` has been listed.
-layer Disk.Rewrite(parent: str, file: str): Disk needs { Disk, std.sys.Fs } {
+priv layer Disk.Rewrite(parent: str, file: str): Disk needs { Disk, std.sys.Fs } {
     fn list(dir: str) -> Vec<Entry> fails { Fault } {
         let out = Disk.list(dir)?
         if dir == parent {

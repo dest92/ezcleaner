@@ -6,6 +6,7 @@ namespace platform
 @derive(Copy)
 pub enum Fault { Missing, Refused { why: core.Reason } }
 
+/// Read-only view of the directories being scanned.
 pub service Disk {
     /// Canonical on-disk spelling of an allowlisted root on a local NTFS volume.
     fn resolve(root: str) -> str fails { Fault };
@@ -13,14 +14,15 @@ pub service Disk {
     fn list(dir: str) -> Vec<Entry> fails { Fault };
 }
 
-const DRIVE_FIXED: u32 = 3
+priv const DRIVE_FIXED: u32 = 3
 // FILE_LIST_DIRECTORY, shared with every kind of access, OPEN_EXISTING,
 // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL.
-const LIST_ACCESS: u32 = 1
-const SHARE_ALL: u32 = 7
-const OPEN_EXISTING: u32 = 3
-const OPEN_FLAGS: u32 = 0x0230_0000
+priv const LIST_ACCESS: u32 = 1
+priv const SHARE_ALL: u32 = 7
+priv const OPEN_EXISTING: u32 = 3
+priv const OPEN_FLAGS: u32 = 0x0230_0000
 
+/// NTFS through Win32.
 pub layer Disk.Win: Disk needs { Kernel32 } {
     fn resolve(root: str) -> str fails { Fault } {
         let h = open_dir(root)?

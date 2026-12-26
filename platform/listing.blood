@@ -11,11 +11,11 @@ pub struct Entry {
     pub modified_s: u64 = 0
 }
 
-const NAME_AT: u64 = 88
-const EPOCH_S: u64 = 11_644_473_600
+priv const NAME_AT: u64 = 88
+priv const EPOCH_S: u64 = 11_644_473_600
 
 /// The kind of an entry from its attributes and reparse tag.
-pub fn shape_of(attrs: u32, tag: u32) -> core.Shape {
+priv fn shape_of(attrs: u32, tag: u32) -> core.Shape {
     if attrs & 0x400 != 0 {
         let link = tag == 0xA000_000C || tag == 0xA000_0003
         return if link { .Link } else { .Odd }
@@ -26,7 +26,7 @@ pub fn shape_of(attrs: u32, tag: u32) -> core.Shape {
 }
 
 /// Seconds since 1970 from a FILETIME, or `0` when there is no usable time.
-pub fn unix_s(filetime: u64) -> u64 {
+priv fn unix_s(filetime: u64) -> u64 {
     let s = filetime / 10_000_000
     if s <= EPOCH_S || filetime >= 0x8000_0000_0000_0000 { 0 } else { s - EPOCH_S }
 }
@@ -43,7 +43,7 @@ priv fn name_at(data: [u8], from: u64, len: u64) -> str {
 }
 
 /// Appends the records of one buffer. False when the buffer is not well formed.
-pub fn parse_entries(data: [u8], mut out: Vec<Entry>) -> bool {
+priv fn parse_entries(data: [u8], mut out: Vec<Entry>) -> bool {
     loop (at: u64 = 0) {
         if at + NAME_AT > data.len() { break false }
         let next = le(data, at, 4)

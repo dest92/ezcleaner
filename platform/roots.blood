@@ -1,12 +1,15 @@
 /// Where the allowlisted roots are. Only Windows' known folders say so, never the environment.
 namespace platform
 
+/// The known folders a root hangs from or must not touch.
 @derive(Copy, Eq, Show)
 pub enum Folder { Local, Roaming, Documents, Desktop, Pictures, Music, Videos, Downloads, OneDrive }
 
+/// A folder could not be verified. `missing` means Windows has none.
 @derive(Copy)
 pub struct NoFolder { pub missing: bool }
 
+/// Where Windows says the folders are.
 pub service Folders {
     /// The current location, or with `fallback` the independent default of the same folder.
     fn known(f: Folder, fallback: bool) -> str fails { NoFolder };
@@ -53,7 +56,7 @@ pub fn roots() -> Roots needs { Folders } fails { NoFolder } {
 }
 
 /// True when either path is the other or lies inside it, by whole components.
-pub fn overlaps(a: str, b: str) -> bool {
+priv fn overlaps(a: str, b: str) -> bool {
     let x = as_tree(a)
     let y = as_tree(b)
     x.starts_with(y) || y.starts_with(x)

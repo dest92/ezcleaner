@@ -30,7 +30,7 @@ priv fn device_name(name: str) -> bool {
 }
 
 /// `^thumbcache_[a-z0-9_]+\.db$`
-pub fn thumbnail_name(name: str) -> bool {
+priv fn thumbnail_name(name: str) -> bool {
     let head: u64 = 11
     let tail: u64 = 3
     if name.len() <= head + tail { return false }

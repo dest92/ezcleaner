@@ -2,9 +2,9 @@
 namespace platform
 
 // KF_FLAG_DONT_VERIFY, plus KF_FLAG_DEFAULT_PATH | KF_FLAG_NOT_PARENT_RELATIVE.
-const KF_CURRENT: u32 = 0x4000
-const KF_DEFAULT: u32 = 0x4600
-const PATH_UNITS: u64 = 32_768
+priv const KF_CURRENT: u32 = 0x4000
+priv const KF_DEFAULT: u32 = 0x4600
+priv const PATH_UNITS: u64 = 32_768
 
 /// FOLDERID bytes in memory order.
 priv fn folder_id(f: Folder) -> Vec<u8> {
@@ -32,6 +32,7 @@ priv fn text(units: [u16]) -> str fails { NoFolder } {
     s
 }
 
+/// Asks Windows for the known folders and the token profile.
 pub layer Folders.Win: Folders needs { Shell32, Kernel32, Userenv } {
     fn known(f: Folder, fallback: bool) -> str fails { NoFolder } {
         let id = folder_id(f)

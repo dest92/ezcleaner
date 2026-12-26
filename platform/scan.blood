@@ -9,6 +9,7 @@ pub struct Progress {
     pub bytes: u64 = 0
 }
 
+/// What one category holds.
 pub struct Found { pub category: core.Category, pub total: core.Total }
 
 /// `cancelled` means the totals are partial.

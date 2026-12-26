@@ -1,6 +1,7 @@
 /// Age, eligibility and the verdict for one listed entry.
 namespace core
 
+/// What a rule covers, which fixes how old an item must be.
 @derive(Copy, Eq, Show) pub enum Kind { Temp, Cache, AdminTemp, AdminFile, Managed }
 @derive(Copy, Eq, Show) pub enum Age { Invalid, Recent, Week, Unused }
 
@@ -16,7 +17,7 @@ pub enum Shape { File, Dir, Link, Odd }
 @derive(Copy, Eq, Show)
 pub enum Verdict { Count, Descend, Link, Ignore, Skip { why: Reason } }
 
-pub const WEEK_S: u64 = 604_800
+priv const WEEK_S: u64 = 604_800
 
 /// Age from the newest of creation and modification, in whole seconds since 1970.
 /// A missing (`0`) or future time is `Invalid`.
@@ -27,6 +28,7 @@ pub fn age(now_s: u64, created_s: u64, modified_s: u64) -> Age {
     if now_s - newest >= WEEK_S { .Week } else { .Recent }
 }
 
+/// True when an item of this kind is old enough.
 pub fn eligible(k: Kind, age: Age) -> bool {
     match k {
         .Temp | .AdminTemp => age is .Week,

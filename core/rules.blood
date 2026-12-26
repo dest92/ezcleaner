@@ -1,6 +1,7 @@
 /// The closed v1 Main category list and the policy of docs/safety.md, as pure data.
 namespace core
 
+/// The v1 Main list. Closed: anything else is not cleaned.
 @derive(Copy, Eq, Show)
 pub enum Category { Temp, Browser, App, Shader, Thumbnails, Nuget }
 
@@ -22,6 +23,7 @@ pub fn Category.on_by_default(c: Category) -> bool {
     }
 }
 
+/// The age policy the category follows.
 pub fn Category.kind(c: Category) -> Kind {
     match c {
         .Temp => .Temp,

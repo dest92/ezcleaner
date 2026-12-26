@@ -1,9 +1,10 @@
 /// Sums. They saturate instead of trapping.
 namespace core
 
+/// Saturating sum.
 pub fn plus(a: u64, b: u64) -> u64 { if a > std.u64.MAX - b { std.u64.MAX } else { a + b } }
 
-const REASONS: u64 = 10
+priv const REASONS: u64 = 10
 
 priv fn slot(why: Reason) -> u64 {
     match why {
@@ -29,20 +30,25 @@ pub struct Total {
     priv skips: [u64; 10] = [0; 10]
 }
 
+/// Nothing found yet.
 pub fn Total.new() -> Total { Total {} }
 
+/// Adds one eligible file.
 pub fn Total.count(mut t: Total, bytes: u64) {
     t.files = plus(t.files, 1)
     t.bytes = plus(t.bytes, bytes)
 }
 
+/// Records items left alone, by reason.
 pub fn Total.skip(mut t: Total, why: Reason, items: u64 = 1) {
     let i = slot(why)
     t.skips[i] = plus(t.skips[i], items)
 }
 
+/// Items left alone for one reason.
 pub fn Total.skipped(t: Total, why: Reason) -> u64 { t.skips[slot(why)] }
 
+/// Merges a group into its category.
 pub fn Total.add(mut t: Total, other: Total) {
     t.files = plus(t.files, other.files)
     t.bytes = plus(t.bytes, other.bytes)
