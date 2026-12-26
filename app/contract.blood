@@ -1,16 +1,7 @@
-/// STAND-IN. The types of `core` and `platform` from docs/architecture.md, field by field, until
-/// those packages have them. Then delete this file and rename them in report.blood and
+/// STAND-IN. The types of `platform` from docs/architecture.md, field by field, until
+/// that package has them. Then delete this file and rename them in report.blood and
 /// sample.blood; the screens name none of them.
 namespace app
-
-@derive(Copy, Eq, Show)
-pub enum Category { Temp, Browser, App, Shader, Thumbnails, Nuget }
-
-@derive(Copy, Eq, Show)
-pub enum Owner { Chrome, Edge, Discord, Nuget, Dotnet, MsBuild, VisualStudio }
-
-@derive(Copy, Eq, Show)
-pub enum Reason { Unsafe, Busy, Recent, Pending, Active, Changed, Clock, Personal, Denied, Io }
 
 @derive(Copy, Eq)
 pub struct Ticket {
@@ -19,18 +10,18 @@ pub struct Ticket {
 }
 
 pub struct Row {
-    pub category: app.Category
+    pub category: core.Category
     pub path: str
     pub bytes: u64
 }
 
 pub struct Skip {
-    pub category: app.Category
+    pub category: core.Category
     /// None when the whole category was skipped.
     pub path: Option<str>
-    pub reason: app.Reason
+    pub reason: core.Reason
     /// The program to close, when `reason` is `Active` and it is known.
-    pub close: Option<app.Owner>
+    pub close: Option<core.Owner>
 }
 
 pub struct Preview {
@@ -44,7 +35,7 @@ pub struct Preview {
 @derive(Copy)
 pub enum Outcome {
     Requested
-    Skipped { reason: app.Reason }
+    Skipped { reason: core.Reason }
     Unknown
     Unattempted
 }

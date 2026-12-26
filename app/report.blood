@@ -17,7 +17,7 @@ pub enum Line {
 pub enum Fate {
     Planned
     Requested
-    Skipped(app.Reason)
+    Skipped(core.Reason)
     Unknown
     Unattempted
 }
@@ -28,7 +28,7 @@ pub struct Sum {
     pub bytes: u64 = 0
 }
 
-priv const REASONS: [app.Reason; 10] = [.Busy, .Changed, .Active, .Recent, .Pending, .Denied, .Unsafe, .Personal, .Clock, .Io]
+priv const REASONS: [core.Reason; 10] = [.Busy, .Changed, .Active, .Recent, .Pending, .Denied, .Unsafe, .Personal, .Clock, .Io]
 
 pub struct Report {
     pub preview: app.Preview

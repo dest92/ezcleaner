@@ -15,7 +15,7 @@ pub fn many(count: u64, word: str) -> str { if count == 1 { "1 ${word}" } else {
 
 pub fn files_text(count: u64) -> str { app.many(count, "archivo") }
 
-pub fn category_name(c: app.Category) -> str {
+pub fn category_name(c: core.Category) -> str {
     match c {
         .Temp => "temporales"
         .Browser => "navegadores"
@@ -26,7 +26,7 @@ pub fn category_name(c: app.Category) -> str {
     }
 }
 
-priv fn owner_name(o: app.Owner) -> str {
+priv fn owner_name(o: core.Owner) -> str {
     match o {
         .Chrome => "chrome"
         .Edge => "edge"
@@ -39,7 +39,7 @@ priv fn owner_name(o: app.Owner) -> str {
 }
 
 /// Why something is left alone. `close` is the program to close, if it is known.
-pub fn reason_text(reason: app.Reason, close: Option<app.Owner>) -> str {
+pub fn reason_text(reason: core.Reason, close: Option<core.Owner>) -> str {
     match reason {
         .Unsafe => "no se pudo comprobar que fuera seguro."
         .Busy => "lo está usando otro programa."
@@ -58,7 +58,7 @@ pub fn reason_text(reason: app.Reason, close: Option<app.Owner>) -> str {
 }
 
 /// `count` rows left alone for `reason`, for the summary of a result.
-pub fn kept_text(count: u64, reason: app.Reason) -> str {
+pub fn kept_text(count: u64, reason: core.Reason) -> str {
     let one = count == 1
     match reason {
         .Unsafe => "${count} sin comprobar."

@@ -4,7 +4,7 @@ namespace app
 
 @derive(Copy)
 pub struct Choice {
-    pub category: app.Category
+    pub category: core.Category
     pub mb: u64
     pub selected: bool
 }

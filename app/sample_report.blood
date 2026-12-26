@@ -10,12 +10,12 @@ priv const DISCORD: str = "C:\\Users\\ana\\AppData\\Roaming\\Discord\\GPUCache"
 priv const EXPLORER: str = "C:\\Users\\ana\\AppData\\Local\\Microsoft\\Windows\\Explorer"
 
 priv struct SampleRow {
-    category: app.Category
+    category: core.Category
     folder: str
     name: str
     bytes: u64
     /// Why the invented run leaves it alone.
-    kept: Option<app.Reason>
+    kept: Option<core.Reason>
 }
 
 priv const SAMPLE_ROWS: [app.SampleRow; 36] = [

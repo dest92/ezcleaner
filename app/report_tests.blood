@@ -70,7 +70,7 @@ test "each result has its own word and a skipped row says why" {
 }
 
 test "every reason reads differently and an open program is named" {
-    let all: [app.Reason; 10] = [.Unsafe, .Busy, .Recent, .Pending, .Active, .Changed, .Clock, .Personal, .Denied, .Io]
+    let all: [core.Reason; 10] = [.Unsafe, .Busy, .Recent, .Pending, .Active, .Changed, .Clock, .Personal, .Denied, .Io]
     let seen: Vec<str> = []
     for reason in all {
         let text = app.reason_text(reason, .None)
@@ -80,7 +80,7 @@ test "every reason reads differently and an open program is named" {
         seen.push(text)
     }
     assert seen.len() == REASON_COUNT
-    for owner in [app.Owner.Chrome, app.Owner.Edge, app.Owner.Discord, app.Owner.Nuget, app.Owner.Dotnet, app.Owner.MsBuild, app.Owner.VisualStudio] {
+    for owner in [core.Owner.Chrome, core.Owner.Edge, core.Owner.Discord, core.Owner.Nuget, core.Owner.Dotnet, core.Owner.MsBuild, core.Owner.VisualStudio] {
         assert app.reason_text(.Active, .Some(owner)).starts_with(owner_name(owner))
     }
     assert app.Report.new(app.sample_preview()).note == "edge está abierto. se omite hasta que lo cierres."
