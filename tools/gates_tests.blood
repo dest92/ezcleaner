@@ -1,0 +1,175 @@
+/// Pure fixture tests for tools.gates (no disk needed for pure logic).
+namespace tools
+
+fn has_msg(items: Vec<str>, needle: str) -> bool {
+    for item in items {
+        if item.contains(needle) { return true }
+    }
+    false
+}
+
+fn repeat_line(line: str, n: u64) -> str {
+    let b = std.text.Builder.new()
+    for _i in 0..n { b.push_str(line) }
+    b.finish()
+}
+
+fn full_justfile(check_all: str) -> str {
+    let b = std.text.Builder.new()
+    b.push_str("set windows-shell := [\"pwsh.exe\", \"-NoLogo\", \"-NoProfile\", \"-Command\"]\n\n")
+    b.push_str("integrate branch sha:\n    @echo integrate\n\n")
+    for g in required_gates() {
+        b.push_str("${g}:\n    @echo ${g}\n")
+    }
+    b.push_str("\n${check_all}\n")
+    b.finish()
+}
+
+test "file-size passes at 300 lines and ignores non-blood" {
+    let v = check_file_size("core/ok.blood", repeat_line("x\n", 300))
+    assert v.is_empty()
+    let v2 = check_file_size("docs/big.md", repeat_line("x\n", 400))
+    assert v2.is_empty()
+}
+
+test "file-size fails at 301 lines" {
+    let v = check_file_size("core/big.blood", repeat_line("\n", 301))
+    assert v.len() == 1
+    assert has_msg(v, "301")
+}
+
+test "line-endings passes LF, binary NUL, binary ext and .gitattributes; fails CRLF and CR" {
+    assert check_line_endings("a.md", b"hello\nworld\n", "").is_empty()
+    assert check_line_endings("blob.bin", b"a\x00b\r\nc\n", "").is_empty()
+    assert check_line_endings("assets/tex/hatch.z", [0x78u8, 0xdau8, 0x0du8, 0x01u8], "").is_empty()
+    assert check_line_endings("data/raw.dat", b"a\rb\n", "*.dat binary\n").is_empty()
+    assert check_line_endings("data/raw.q", b"a\rb\n", "*.q -text\n").is_empty()
+    assert has_msg(check_line_endings("bad.txt", b"hello\r\nworld\r\n", ""), "CRLF")
+    assert has_msg(check_line_endings("bad_cr.txt", b"hello\rworld\n", ""), "CR")
+}
+
+test "spec-names validates lowercase fNNN-slug.md and case collisions" {
+    let ok = ["docs/specs/TEMPLATE.md", "docs/specs/f001-safe-delete.md"]
+    assert check_spec_names(ok).is_empty()
+    let bad = ["docs/specs/F001-Bad.md", "docs/specs/notes.md"]
+    assert check_spec_names(bad).len() == 2
+    let dup = ["docs/specs/f001-dup.md", "docs/specs/F001-dup.md"]
+    assert has_msg(check_spec_names(dup), "collision")
+}
+
+test "just-recipes validates AGENTS mentions and check-all coverage" {
+    let gates = std.text.join(required_gates(), " ")
+    let agents_ok = "Run `just check-all` or `just integrate <branch> <sha>`.\n"
+    assert check_just_recipes(agents_ok, full_justfile("check-all: ${gates}")).is_empty()
+
+    let grp = "blood-gates: check lint test\n\n[parallel]\ncheck-all: blood-gates size-check line-endings spec-names just-recipes toolchain architecture deletion-gateway features regressions links formal"
+    assert check_just_recipes("Run `just check-all`.\n", full_justfile(grp)).is_empty()
+
+    assert has_msg(check_just_recipes("Run `just ghost-task`.\n", full_justfile("check-all: ${gates}")), "ghost-task")
+    let partial = "check-all: check lint test size-check line-endings spec-names just-recipes toolchain architecture deletion-gateway features links formal"
+    assert has_msg(check_just_recipes("Run `just check-all`.\n", full_justfile(partial)), "regressions")
+}
+
+test "toolchain validates exact pin across workspace, AGENTS and CI" {
+    let ws = "Workspace {\n    members: [\"core\"]\n    toolchain: \"0.0.23\"\n}\n"
+    let ag = "Built with Blood 0.0.23.\n"
+    let ci = "env:\n  BLOOD_VERSION: \"0.0.23\"\n  run: blood-0.0.23-windows-x86_64.zip\n"
+    assert check_toolchain(ws, ag, ci).is_empty()
+    assert !check_toolchain("Workspace { toolchain: \"0.0\" }", ag, ci).is_empty()
+    assert has_msg(check_toolchain(ws, "Blood 0.0.22.\n", ci), "AGENTS.md")
+    assert has_msg(check_toolchain(ws, ag, "BLOOD_VERSION: \"0.0.22\"\n"), "ci.yml")
+}
+
+test "architecture enforces manifest caps table, test_caps, deps, and missing caps" {
+    let ws = "Workspace { members: [\"core\", \"platform\", \"app\", \"regressions\", \"tools\"] toolchain: \"0.0.23\" }"
+    let c = "Package { name: \"core\" caps: [] }"
+    let p = "Package { name: \"platform\" caps: [.Fs, .Clock] test_caps: [.Process, .Scheduler, .Fs] deps: [Dep { name: \"core\" }] }"
+    let a = "Package { name: \"app\" caps: [] deps: [Dep { name: \"platform\" } Dep { name: \"core\" } Dep { name: \"ui\" } Dep { name: \"ui.app\" }] }"
+    let t = "Package { name: \"tools\" caps: [.Fs, .Process, .Env, .Stdio] }"
+    let r = "Package { name: \"regressions\" caps: [.Fs, .Clock, .Random, .Process] test_caps: [.Fs, .Env, .Clock] }"
+    let base = ArchInputs { ws, core_pkg: c, plat_pkg: p, app_pkg: a, tools_pkg: t, reg_pkg: r, crash_pkg: "" }
+    assert check_architecture(base).is_empty()
+    assert has_msg(check_architecture(ArchInputs { core_pkg: "Package { name: \"core\" caps: [.Fs] }", ..base.clone() }), "cap")
+    assert has_msg(check_architecture(ArchInputs { app_pkg: "Package { name: \"app\" deps: [] }", ..base.clone() }), "caps")
+    assert has_msg(check_architecture(ArchInputs { app_pkg: "Package { name: \"app\" caps: [.Fs] }", ..base.clone() }), "cap")
+    assert has_msg(check_architecture(ArchInputs { plat_pkg: "Package { name: \"platform\" caps: [.Fs, .Env] }", ..base.clone() }), ".Env")
+    assert has_msg(check_architecture(ArchInputs { plat_pkg: "Package { name: \"platform\" caps: [.Fs, .Process] }", ..base.clone() }), ".Process")
+    assert has_msg(check_architecture(ArchInputs { plat_pkg: "Package { name: \"platform\" caps: [.Fs, .Net] }", ..base.clone() }), ".Net")
+    assert has_msg(check_architecture(ArchInputs { app_pkg: "Package { name: \"app\" caps: [] deps: [Dep { name: \"tools\" }] }", ..base.clone() }), "tools")
+    assert has_msg(check_architecture(ArchInputs { app_pkg: "Package { name: \"app\" caps: [] deps: [Dep { name: \"regressions\" }] }", ..base.clone() }), "regressions")
+    assert has_msg(check_architecture(ArchInputs { app_pkg: "Package { name: \"app\" caps: [] deps: [Dep { name: \"crash\" }] }", ..base.clone() }), "crash")
+    assert has_msg(check_architecture(ArchInputs { tools_pkg: "Package { name: \"tools\" caps: [.Fs] deps: [Dep { name: \"core\" }] }", ..base.clone() }), "core")
+    let ws_c = "Workspace { members: [\"core\", \"platform\", \"app\", \"regressions\", \"crash\"] toolchain: \"0.0.23\" }"
+    let cr_ok = "Package { name: \"crash\" entry: \"crash.main\" caps: [.Fs, .Env, .Clock, .Random, .Process, .Stdio] deps: [Dep { name: \"core\" }, Dep { name: \"platform\" }] }"
+    assert check_architecture(ArchInputs { ws: ws_c.clone(), crash_pkg: cr_ok, ..base.clone() }).is_empty()
+    assert has_msg(check_architecture(ArchInputs { ws: ws_c, crash_pkg: "Package { name: \"crash\" caps: [.Net] }", ..base.clone() }), ".Net")
+    assert has_msg(check_architecture(ArchInputs { ws: "Workspace { members: [\"core\", \"extra\"] }", ..base }), "extra")
+}
+
+test "regressions declares exactly its four caps" {
+    let msg = "exactly [.Fs, .Clock, .Random, .Process]"
+    let right = with_caps(".Fs, .Clock, .Random, .Process")
+    assert !has_msg(right, "regressions/package.blood")
+    assert !has_msg(with_caps(".Process, .Random, .Clock, .Fs"), "regressions/package.blood")
+    // One more, one other, one less, one twice.
+    let more = with_caps(".Fs, .Clock, .Random, .Process, .Env")
+    assert has_msg(more, "disallowed cap '.Env'") && has_msg(more, msg)
+    let other = with_caps(".Fs, .Clock, .Net, .Process")
+    assert has_msg(other, "disallowed cap '.Net'") && has_msg(other, msg)
+    assert has_msg(with_caps(".Fs, .Clock, .Process"), msg) && has_msg(with_caps(".Fs, .Fs, .Clock, .Random"), msg)
+}
+
+fn with_caps(caps: str) -> Vec<str> {
+    let reg = "Package { name: \"regressions\" caps: [${caps}] }"
+    check_architecture(ArchInputs { ws: "Workspace { members: [\"regressions\"] }", core_pkg: "", plat_pkg: "", app_pkg: "", tools_pkg: "", reg_pkg: reg, crash_pkg: "" })
+}
+
+test "features validates json, uniqueness, states, deps and evidence" {
+    let empty = "{\"project\":\"ezcleaner\",\"states\":[\"not_started\",\"passing\"],\"features\":[]}"
+    assert check_features(empty).is_empty()
+    let valid = "{\"states\":[\"not_started\",\"active\",\"passing\"],\"features\":[{\"id\":\"f001\",\"state\":\"passing\",\"evidence\":\"docs/qa/review-0001-f001.md\"},{\"id\":\"f002\",\"state\":\"active\",\"depends_on\":[\"f001\"]}]}"
+    assert check_features(valid).is_empty()
+    assert !check_features("{bad json").is_empty()
+    let bad = "{\"states\":[\"not_started\",\"passing\"],\"features\":[{\"id\":\"f001\",\"state\":\"passing\"},{\"id\":\"f001\",\"state\":\"bogus\",\"depends_on\":[\"f999\"]}]}"
+    let v = check_features(bad)
+    assert has_msg(v, "duplicate")
+    assert has_msg(v, "state")
+    assert has_msg(v, "f999")
+    assert has_msg(v, "evidence")
+}
+
+test "regressions validates eval filename and test id" {
+    assert check_regression("regressions/package.blood", "Package { name: \"regressions\" }").is_empty()
+    assert check_regression("regressions/t0000_links_tests.blood", "test \"t0000 links are detected\" { assert true }").is_empty()
+    assert check_regression("regressions/f001_safe_tests.blood", "test \"f001 safe\" { assert true }").is_empty()
+    assert check_regression("regressions/bad_name.blood", "test \"bad\" {}").len() == 1
+    assert check_regression("regressions/scan_fakes_tests.blood", "pub fn helper() {}").is_empty()
+    assert check_regression("regressions/scan_fakes_tests.blood", "test \"hidden\" { assert true }").len() == 1
+    assert check_regression("regressions/T0001_upper_tests.blood", "test \"T0001\" {}").len() == 1
+    assert check_regression("regressions/t0001_no_id_tests.blood", "// test \"t0001 fake\"\ntest \"unrelated\" {}").len() == 1
+}
+
+test "links resolves relative links and ignores code spans, fences, externals" {
+    let existing = ["docs/target.md", "docs/a.md"]
+    let ok = "See [ok](target.md) · [sec](target.md#h), [self](#top), [web](https://example.com).\nIgnore `[bad](missing.md)` and:\n```md\n[also](nope.md)\n```\n"
+    assert check_links_in("docs/a.md", ok, existing).is_empty()
+    let bad = "See [broken](missing.md#sec) and ![img](img/x.png).\n"
+    assert check_links_in("docs/a.md", bad, existing).len() == 2
+}
+
+test "F7 missing manifest and empty file sets fail" {
+    let ws = "Workspace { members: [\"core\", \"platform\", \"app\", \"regressions\", \"tools\"] toolchain: \"0.0.23\" }"
+    let c = "Package { name: \"core\" caps: [] }"
+    let t = "Package { name: \"tools\" caps: [.Fs] }"
+    let miss = check_architecture(ArchInputs { ws, core_pkg: c, plat_pkg: "", app_pkg: "", tools_pkg: t, reg_pkg: "Package { name: \"regressions\" caps: [] }", crash_pkg: "" })
+    assert has_msg(miss, "platform/package.blood")
+    assert has_msg(miss, "app/package.blood")
+    assert has_msg(require_scanned("file-size", 0), "no matching files")
+    assert require_scanned("file-size", 1).is_empty()
+}
+
+test "F8 invalid UTF-8 bytes fail check_utf8_text" {
+    let bad = check_utf8_text("app/evil.blood", [255u8, 254u8, 10u8])
+    assert has_msg(bad, "invalid UTF-8")
+    assert check_utf8_text("app/ok.blood", b"fn ok() {}\n").is_empty()
+}

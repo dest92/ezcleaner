@@ -1,0 +1,97 @@
+/// Process and git helpers. Arguments are passed directly as a list, never via a shell.
+namespace tools
+
+pub struct Refused { msg: str }
+
+fn run_proc(root: str, program: str, args: [str], timeout_ns: u64) -> std.sys.Output needs { std.sys.Process } fails { Refused } {
+    let argv = Vec.new<str>()
+    for a in args { argv.push(a.clone()) }
+    let cmd = std.sys.Command {
+        program: program.clone(),
+        args: argv,
+        cwd: root.clone(),
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns,
+    }
+    try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        e => fail Refused { msg: "${program}: ${e.path}" },
+    }
+}
+
+fn exit_ok(out: std.sys.Output) -> bool {
+    !out.timed_out && out.status is .Code { code: 0 }
+}
+
+fn git_raw(root: str, args: [str]) -> std.sys.Output needs { std.sys.Process } fails { Refused } {
+    run_proc(root, "git", args, 120_000_000_000)?
+}
+
+/// Returns raw stdout without trimming (required for `-z` NUL-framed outputs).
+fn git_run_raw(root: str, args: [str]) -> str needs { std.sys.Process } fails { Refused } {
+    let out = git_raw(root, args)?
+    if !exit_ok(out) {
+        let detail = if std.text.trim(out.stderr).is_empty() {
+            std.text.trim(out.stdout)
+        } else {
+            std.text.trim(out.stderr)
+        }
+        let joined = std.text.join(args.to_vec(), " ")
+        fail Refused { msg: "git ${joined}: ${detail}" }
+    }
+    out.stdout
+}
+
+fn git_run(root: str, args: [str]) -> str needs { std.sys.Process } fails { Refused } {
+    std.text.trim(git_run_raw(root, args)?)
+}
+
+fn git_try(root: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    let out = try { git_raw(root, args)? } catch { Refused { .. } => return .None }
+    if !exit_ok(out) { return .None }
+    .Some(std.text.trim(out.stdout))
+}
+
+/// Split NUL-framed output without trimming individual entries.
+fn split_nul(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for entry in std.text.split(s, "\0") {
+        if !entry.is_empty() { out.push(entry.clone()) }
+    }
+    out
+}
+
+/// Reject paths with leading/trailing space or tab, control chars, `..`, backslash, or leading `/`.
+fn is_plain_path(p: str) -> bool {
+    if p.is_empty() { return false }
+    let first = byte_at(p, 0)
+    let last = byte_at(p, p.len() - 1)
+    if first == 32 || first == 9 || first == 47 || last == 32 || last == 9 { return false }
+    for i in 0..p.len() {
+        let b = byte_at(p, i)
+        if b < 32 || b == 127 || b == 92 { return false }
+    }
+    for seg in std.text.split(p, "/") {
+        if seg == ".." || seg.is_empty() { return false }
+    }
+    true
+}
+
+fn repo_files(root: str) -> Vec<str> needs { std.sys.Process } fails { Refused } {
+    let stdout = git_run_raw(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?
+    let files = Vec.new<str>()
+    let seen = Set.new<str>()
+    for entry in split_nul(stdout) {
+        if seen.contains(entry) { continue }
+        seen.insert(entry.clone())
+        files.push(entry.clone())
+    }
+    files.sort()
+    files
+}
+
+fn repo_root() -> str needs { std.sys.Process } fails { Refused } {
+    git_run(".", ["rev-parse", "--show-toplevel"])?
+}

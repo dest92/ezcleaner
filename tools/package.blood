@@ -1,0 +1,5 @@
+Package {
+    name: "tools"
+    entry: "tools.main"
+    caps: [.Fs, .Process, .Env, .Stdio]
+}

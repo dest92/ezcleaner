@@ -1,0 +1,124 @@
+/// Pure repository checks for justfile recipes and pinned toolchain consistency.
+namespace tools
+
+fn is_recipe_char(b: u8) -> bool { is_lower(b) || is_digit(b) || b == 45 }
+
+fn parse_just_mentions(agents: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let i: u64 = 0
+    while i < agents.len() {
+        if std.text.matches_at(agents, i, "`just ") {
+            let j = i + 6
+            while j < agents.len() && is_ws(byte_at(agents, j)) { j = j + 1 }
+            let start = j
+            while j < agents.len() && is_recipe_char(byte_at(agents, j)) { j = j + 1 }
+            if j > start {
+                let name = sub(agents, start, j)
+                if !out.contains(name) { out.push(name) }
+            }
+            i = j
+        } else { i = i + 1 }
+    }
+    out
+}
+
+fn check_just_recipes(agents: str, justfile: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let defined = Set.new<str>()
+    let deps_map = Map.new<str, Vec<str>>()
+    for line in justfile.lines() {
+        if line.is_empty() || !is_lower(byte_at(line, 0)) { continue }
+        if line.starts_with("alias ") {
+            let rest = std.text.trim_start(sub(line, 6, line.len()))
+            let k: u64 = 0
+            while k < rest.len() && is_recipe_char(byte_at(rest, k)) { k = k + 1 }
+            if k > 0 && std.text.trim_start(sub(rest, k, rest.len())).starts_with(":=") {
+                defined.insert(sub(rest, 0, k))
+            }
+            continue
+        }
+        let colon = std.text.find(line, ":") catch { std.NotFound { .. } => continue }
+        let rhs = sub(line, colon + 1, line.len())
+        if std.text.trim_start(rhs).starts_with("=") { continue }
+        let lhs = sub(line, 0, colon)
+        let k: u64 = 0
+        while k < lhs.len() && is_recipe_char(byte_at(lhs, k)) { k = k + 1 }
+        if k == 0 { continue }
+        if k < lhs.len() && byte_at(lhs, k) != 32 && byte_at(lhs, k) != 9 { continue }
+        let name = sub(lhs, 0, k)
+        defined.insert(name.clone())
+        let deps = Vec.new<str>()
+        for tok in std.text.split_whitespace(rhs) {
+            if !tok.is_empty() && tok != "&&" { deps.push(tok.clone()) }
+        }
+        deps_map.insert(name, deps)
+    }
+    for m in parse_just_mentions(agents) {
+        if !defined.contains(m) {
+            out.push("AGENTS.md references 'just ${m}', which is missing from justfile.")
+        }
+    }
+    if !deps_map.contains("check-all") {
+        out.push("justfile: missing 'check-all' recipe.")
+        return out
+    }
+    let reached = Set.new<str>()
+    let stack = deps_map.get("check-all") catch { std.NotFound { .. } => Vec.new<str>() }
+    while !stack.is_empty() {
+        let cur = stack.pop() catch { std.NotFound { .. } => break }
+        if reached.contains(cur) { continue }
+        reached.insert(cur.clone())
+        if deps_map.contains(cur) {
+            for d in deps_map.get(cur) catch { std.NotFound { .. } => Vec.new<str>() } { stack.push(d.clone()) }
+        }
+    }
+    for g in required_gates() {
+        if !reached.contains(g) { out.push("justfile: 'check-all' must run '${g}'.") }
+    }
+    out
+}
+
+fn find_versions_after(s: str, prefix: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let i: u64 = 0
+    while i < s.len() {
+        if std.text.matches_at(s, i, prefix) {
+            let j = i + prefix.len()
+            while j < s.len() && (is_ws(byte_at(s, j)) || byte_at(s, j) == 34 || byte_at(s, j) == 39) { j = j + 1 }
+            let start = j
+            while j < s.len() && (is_digit(byte_at(s, j)) || byte_at(s, j) == 46) { j = j + 1 }
+            while j > start && byte_at(s, j - 1) == 46 { j = j - 1 }
+            let ver = sub(s, start, j)
+            if is_semver(ver) { out.push(ver) }
+            i = j
+        } else { i = i + 1 }
+    }
+    out
+}
+
+fn check_toolchain(ws: str, agents: str, ci: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let clean_ws = strip_blood(ws, false)
+    let .Some(pinned) = field_str(clean_ws, "toolchain") else {
+        out.push("workspace.blood: toolchain must be an exact version such as \"0.0.23\".")
+        return out
+    }
+    if !is_semver(pinned) {
+        out.push("workspace.blood: toolchain must be an exact version such as \"0.0.23\".")
+        return out
+    }
+    let ag_vers = find_versions_after(agents, "Blood ")
+    if ag_vers.is_empty() { out.push("AGENTS.md: missing pinned Blood version ${pinned}.") }
+    for v in ag_vers {
+        if v != pinned { out.push("AGENTS.md: Blood ${v} does not match workspace.blood toolchain ${pinned}.") }
+    }
+    let ci_vers = find_versions_after(ci, "BLOOD_VERSION:")
+    if ci_vers.is_empty() { out.push(".github/workflows/ci.yml: missing BLOOD_VERSION ${pinned}.") }
+    for v in ci_vers {
+        if v != pinned { out.push(".github/workflows/ci.yml: Blood ${v} does not match workspace.blood toolchain ${pinned}.") }
+    }
+    for v in find_versions_after(ci, "blood-") {
+        if v != pinned { out.push(".github/workflows/ci.yml: Blood ${v} does not match workspace.blood toolchain ${pinned}.") }
+    }
+    out
+}

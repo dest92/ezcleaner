@@ -57,7 +57,7 @@ pub layer std.sys.Clock.Hand(move w: std.sync.Shared<std.sync.Mutex<World>>): st
 pub layer std.sys.Random.Count(move w: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Random {
     defer release(move w)
 
-    fn bytes(count: u64) -> Vec<u8> fails { std.os.Errno } {
+    fn bytes(count: u64) -> Vec<u8> {
         std.sync.Shared.with_mutex(w, { mut s =>
             s.draws += 1
             Vec.filled<u8>(if s.short { 15 } else { count }, s.draws)

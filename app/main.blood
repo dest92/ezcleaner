@@ -1,15 +1,249 @@
-/// Composition root and window.
+/// Composition root: opens the window and runs the loop.
 namespace app
 
-@derive(Copy, Eq) pub enum Msg { Noop }
-@derive(Copy) pub struct State { ready: bool = false }
-
-fn draw(_s: State, mut v: ui.View<Msg>) {
-    v.col("root", ui.Box { gap: 8.0 }) { mut v => v.label(core.product()) }
+priv extern service Native {
+    fn mask(ix: u64, mut out: [u8]) -> u64 = "ez_mask"
+    fn font(ix: u64, mut out: [u8]) -> u64 = "ez_font"
+    fn render_in_software() -> u64 = "ez_render_in_software"
+    fn wait_for_input(ns: u64) = "ez_wait_for_input"
+    fn wait_for_frame(ns: u64) = "ez_wait_for_frame"
+    fn wait_plain(ns: u64) = "ez_wait_plain"
+    fn release() = "ez_release"
+    /// For tests: acts as if Windows had no precise timer.
+    fn deny_timer(on: u64) = "ez_deny_timer"
+    /// For tests: 1 while the timer is held.
+    fn holds_timer() -> u64 = "ez_holds_timer"
+    fn repeat_pointer() = "ez_repeat_pointer"
+    fn dress_window() = "ez_dress_window"
+    fn animations_enabled() -> u64 = "ez_animations_enabled"
 }
 
-fn on(mut s: State, move _msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.ready = true }
+/// Order of the masks in native.c; sizes in pixels as packed by assets/pack.py.
+priv const BAR_MASK: app.Mask = app.Mask { ix: 0, w: 400, h: 36 }
+priv const CHIP_MASK: app.Mask = app.Mask { ix: 1, w: 96, h: 52 }
+priv const GRIME_MASK: app.Mask = app.Mask { ix: 2, w: PAGE_W, h: PAGE_H }
+priv const SPLAT_MASK: app.Mask = app.Mask { ix: 3, w: 620, h: 460 }
+priv const STAMP_MASK: app.Mask = app.Mask { ix: 4, w: 480, h: 52 }
+priv const WEAR_MASK: app.Mask = app.Mask { ix: 5, w: 560, h: 110 }
+priv const HATCH_MASK: app.Mask = app.Mask { ix: 6, w: 392, h: 28 }
+priv const MARK_MASK: app.Mask = app.Mask { ix: 7, w: 150, h: 6 }
+priv const PACKED_MAX_BYTES: u64 = 128 * 1024
+priv const PATH_MAX_BYTES: u64 = 4096
+
+@derive(Copy)
+priv struct Mask {
+    ix: u64
+    w: u64
+    h: u64
+}
+
+/// How a mask becomes an image: ink where it is opaque, ink where it is clear, or ink already
+/// blended over the page color.
+@derive(Copy, Eq)
+priv enum Keep {
+    Ink
+    Holes
+    Page
+}
+
+/// The opacity of each pixel. Empty if the mask does not unpack: its texture is left out and the
+/// screens work without it.
+priv fn unpack(mask: app.Mask) -> Vec<u8> needs { app.Native } {
+    let packed: Vec<u8> = std.Vec.filled(PACKED_MAX_BYTES, 0u8)
+    let len = app.Native.mask(mask.ix, mut packed)
+    let alpha = std.compress.deflate.inflate_zlib(packed[0..len], .{}) catch {
+        std.compress.deflate.Error.Malformed | std.compress.deflate.Error.Truncated | std.compress.deflate.Error.OutputTooLarge
+        | std.compress.deflate.Error.ChecksumMismatch | std.compress.deflate.Error.BlockLimit | std.compress.deflate.Error.UnsupportedDictionary => return []
+    }
+    if alpha.len() == mask.w * mask.h { alpha } else { [] }
+}
+
+priv fn upload(mut w: ui.Window, mask: app.Mask, rgb: u32, keep: app.Keep) -> ui.ImageId needs { ui.WindowHost, app.Native } {
+    app.ink_image(mut w, app.unpack(mask), mask.w, rgb, keep)
+}
+
+priv fn ink_image(mut w: ui.Window, alpha: [u8], width: u64, rgb: u32, keep: app.Keep) -> ui.ImageId needs { ui.WindowHost } {
+    if alpha.is_empty() { return ui.ImageId.none() }
+    let rgba: Vec<u8> = Vec.with_capacity(alpha.len() * 4)
+    for a in alpha {
+        for shift in [16u32, 8u32, 0u32] { rgba.push(if keep is .Page { channel(BG, rgb, a, shift) } else { (rgb >> shift).to_u8() }) }
+        rgba.push(match keep {
+            .Ink => a
+            .Holes => 255 - a
+            .Page => 255
+        })
+    }
+    w.upload_image(rgba, width, alpha.len() / width)
+}
+
+/// One channel of `ink` laid over `paper` with opacity `alpha`, as a browser blends them.
+priv fn channel(paper: u32, ink: u32, alpha: u8, shift: u32) -> u8 {
+    let under = (paper >> shift) & 0xFF
+    let over = (ink >> shift) & 0xFF
+    ((under * (255 - alpha.to_u32()) + over * alpha.to_u32() + 127) / 255).to_u8()
+}
+
+priv fn load_textures(mut w: ui.Window) -> app.Textures needs { ui.WindowHost, app.Native } {
+    let worn = app.unpack(WEAR_MASK)
+    let wear: [ui.ImageId; 2] = [ui.ImageId.none(); 2]
+    for ix in 0..wear.len() {
+        wear[ix] = app.ink_image(mut w, app.cut_mask(worn, WEAR_MASK.w, ix * WEAR_SLICE, WEAR_SLICE, WEAR_MASK.h), WEAR_SLICE, BG, .Holes)
+    }
+    app.Textures {
+        bar: upload(mut w, BAR_MASK, RED, .Ink)
+        chip: upload(mut w, CHIP_MASK, INK, .Ink)
+        page: upload(mut w, GRIME_MASK, INK, .Page)
+        splat: app.ink_image(mut w, app.cut_mask(app.unpack(SPLAT_MASK), SPLAT_MASK.w, SPLAT_X, SPLAT_W, SPLAT_H), SPLAT_W, RED, .Ink)
+        stamp_red: upload(mut w, STAMP_MASK, RED, .Ink)
+        stamp_ink: upload(mut w, STAMP_MASK, INK, .Ink)
+        wear
+        hatch: upload(mut w, HATCH_MASK, HATCH_LIT, .Ink)
+        mark: upload(mut w, MARK_MASK, RED, .Ink)
+    }
+}
+
+/// The images that join the copies of the page. The window of the design does not show them.
+priv fn load_joints(mut w: ui.Window, mut tex: app.Textures) needs { ui.WindowHost, app.Native } {
+    let page = app.unpack(GRIME_MASK)
+    if page.is_empty() { return }
+    tex.page_right = app.ink_image(mut w, app.joint_right(page), JOINT, INK, .Page)
+    tex.page_below = app.ink_image(mut w, app.joint_below(page), PAGE_W + JOINT, INK, .Page)
+}
+
+priv fn load_fonts(mut r: ui.app.Runner<ui.app.Main, app.Msg>) needs { ui.WindowHost, app.Native } {
+    let faces: [u8; 3] = [FACE_TITLE, FACE_BODY, FACE_BOLD]
+    for i in 0..faces.len() {
+        let path: Vec<u8> = std.Vec.filled(PATH_MAX_BYTES, 0u8)
+        let len = app.Native.font(i, mut path)
+        // Without the file, pkg/ui keeps its default face: plainer, still readable.
+        if len > 0 { r.font(faces[i], std.text.from_utf8_lossy(path[0..len])) }
+    }
+}
+
+priv fn declare(mut shell: ui.app.Shell<ui.app.Main, app.Msg>) {
+    shell.window_with(ui.app.MAIN, core.product(), ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size.new(WINDOW_W, WINDOW_H)
+            min: .Some(ui.app.Size.new(MIN_W, MIN_H))
+        }
+    })
+}
+
+/// Where the pointer and the keyboard are, from the last frame on screen. A delete button that
+/// waits does not react, and a list is not a button.
+priv fn touch_of(scene: ui.Scene<app.Msg>, s: app.State) -> app.Touch {
+    let is_waiting = s.is_guarded() && !s.can_delete() && scene.eph.hover == app.delete_id(s.screen)
+    let hover = if is_waiting || scene.eph.hover == app.list_id(s.screen) { ui.NO_KEY } else { scene.eph.hover }
+    app.Touch {
+        hover
+        focus: if scene.focus_visible() { scene.eph.focus } else { ui.NO_KEY }
+        press: if scene.eph.press == hover || s.guard.is_armed() { hover } else { ui.NO_KEY }
+    }
+}
+
+/// Takes in the pointer and the keyboard, then draws a frame if one is due. At rest it does
+/// nothing, and while something or the pointer moves it takes one turn per frame.
+priv fn animate(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.App) needs { ui.WindowHost, app.Native } {
+    a.motion.enabled = app.Native.animations_enabled() == 1
+    let wakes = a.state.guard.wait_ns(ui.WindowHost.now_ns()) == .Some(0)
+    if wakes { a.send(.Wake, ui.WindowHost.now_ns()) }
+    if a.is_new_screen {
+        a.is_new_screen = false
+        app.Native.repeat_pointer()
+    }
+    let was_moving = a.motion.is_moving()
+    let pointer = a.pointer
+    let touched = app.follow_pointer(mut r, mut a)
+    let is_due = a.motion.wait_ns(ui.WindowHost.now_ns()) == 0
+    let draws = wakes || (was_moving && is_due) || (touched && !was_moving)
+    if draws {
+        a.motion.tick(ui.WindowHost.now_ns())
+        r.invalidate(ui.app.MAIN)
+    }
+    let now_ns = ui.WindowHost.now_ns()
+    match pause(draws, a.pointer != pointer, a.motion.wait_ns(now_ns), a.state.guard.wait_ns(now_ns)) {
+        .None => {}
+        .Frame(ns) => app.Native.wait_for_frame(ns)
+        .Input(ns) => app.Native.wait_for_input(ns)
+    }
+}
+
+/// Scrolls just enough to show the control the keyboard went to: pkg/ui leaves it out of sight.
+priv fn reveal(mut scene: ui.Scene<app.Msg>, mut a: app.App) -> bool {
+    let id = scene.focused()
+    if id == a.focus || !scene.focus_visible() { return false }
+    a.focus = id
+    let rest = app.rest_id(a.state.screen)
+    let (.Some(at), .Some(room)) = (scene.rect_of(id), scene.rect_of(rest)) else { return false }
+    let dy = app.scroll_to_show(at, room)
+    let now_ns = scene.now_ns
+    dy != 0.0 && scene.eph.scroll_by(rest, dy, scene.scroll_of(rest) + std.num.max(dy, 0.0), now_ns)
+}
+
+/// Notes whether the part that scrolls goes on above or below. Returns whether that changed.
+priv fn look_beyond(scene: ui.Scene<app.Msg>, mut a: app.App) -> bool {
+    let id = app.rest_id(a.state.screen)
+    let more = match (scene.rect_of(id), scene.rect_of(id.child("all"))) {
+        (.Some(room), .Some(all)) => [all.y < room.y - 0.5, all.y + all.h > room.y + room.h + 0.5]
+        _ => [false; 2]
+    }
+    if more == a.more { return false }
+    a.more = more
+    true
+}
+
+/// Lights what is touched, follows the size of the window and shows the hand. Returns whether
+/// something changed.
+priv fn follow_pointer(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.App) -> bool needs { ui.WindowHost, app.Native } {
+    let .Some(slot) = r.find_slot(ui.app.MAIN) else { return false }
+    let leased = r.take_slot(slot)
+    let touched = false
+    if move leased is .Some(w) {
+        defer r.restore_slot(slot, move w)
+        let touch = touch_of(w.session.scene, a.state)
+        touched = a.motion.touch(touch)
+        if a.resize(w.session.scene.vp(), ui.WindowHost.now_ns()) || app.reveal(mut w.session.scene, mut a) { touched = true }
+        if look_beyond(w.session.scene, mut a) { touched = true }
+        if app.needs_joints(a.fit) && a.tex.page_right.is_none() && !a.tex.page.is_none() { app.load_joints(mut w.sh, mut a.tex) }
+        a.pointer = [w.session.scene.eph.pointer_x, w.session.scene.eph.pointer_y]
+        let _ = w.sh.set_cursor(if touch.hover == ui.NO_KEY { .Default } else { .Pointer })
+    }
+    touched
+}
+
+/// Applies `msg`, and moves the keyboard to where a closed list was opened from.
+priv fn receive(mut a: app.App, move msg: app.Msg, now_ns: u64, mut cmds: ui.Cmds<app.Msg>) {
+    let before = a.state.screen
+    a.send(msg, now_ns)
+    if a.focus_after(before) is .Some(link) { cmds.focus(link) }
+}
+
+/// Runs until the window closes. Returns 0, or 2 if the window could not open.
+priv fn run() -> u8 needs { ui.WindowHost, app.Native } {
+    if app.Native.render_in_software() == 0 { return 2 }
+    defer app.Native.release()
+    let r = ui.app.Runner.open<ui.app.Main, app.Msg>()
+    defer r.close()
+    app.load_fonts(mut r)
+    app.declare(mut r.sh)
+    r.reconcile_windows()
+    if !r.is_open(ui.app.MAIN) { return 2 }
+    app.Native.dress_window()
+    let state = app.State.sample()
+    let a = app.App { state, motion: app.Motion.resting(state), report: app.Report.new(app.sample_preview()) }
+    let _ = r.with_window(ui.app.MAIN) { mut w => a.tex = app.load_textures(mut w) }
+    while r.next(
+        mut a,
+        { a, mut shell =>
+            app.declare(mut shell)
+            if a.motion.is_moving() || a.state.guard.wait_ns(0) is .Some(_) { shell.frame() }
+        },
+        { _, a, mut v => app.draw(a, mut v) },
+        { mut a, move msg, mut cmds => app.receive(mut a, move msg, ui.WindowHost.now_ns(), mut cmds) },
+    ) { app.animate(mut r, mut a) }
+    0
+}
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost } { ui.app.run(core.product(), 480.0, 640.0, State {}, draw, on) }
+    provide { ui.WindowHost, app.Native } { app.run() }
 }

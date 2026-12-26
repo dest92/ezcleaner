@@ -1,0 +1,86 @@
+/// Every word the lists show: sizes, results and reasons.
+namespace app
+
+/// Sizes are cut, never rounded up, so no text claims more than its bytes.
+pub fn bytes_text(bytes: u64) -> str {
+    if bytes < 1_000 { return "${bytes} bytes" }
+    if bytes < 1_000_000 { return "${bytes / 1_000} KB" }
+    if bytes < 1_000_000_000 { return "${bytes / 1_000_000} MB" }
+    let tenths = bytes / 100_000_000
+    "${tenths / 10},${tenths % 10} GB"
+}
+
+/// `word` in the plural unless there is one.
+pub fn many(count: u64, word: str) -> str { if count == 1 { "1 ${word}" } else { "${count} ${word}s" } }
+
+pub fn files_text(count: u64) -> str { app.many(count, "archivo") }
+
+pub fn category_name(c: core.Category) -> str {
+    match c {
+        .Temp => "temporales"
+        .Browser => "navegadores"
+        .App => "discord"
+        .Shader => "caché de gráficos"
+        .Thumbnails => "miniaturas"
+        .Nuget => "nuget"
+    }
+}
+
+priv fn owner_name(o: core.Owner) -> str {
+    match o {
+        .Chrome => "chrome"
+        .Edge => "edge"
+        .Discord => "discord"
+        .Nuget => "nuget"
+        .Dotnet => "dotnet"
+        .MsBuild => "msbuild"
+        .VisualStudio => "visual studio"
+    }
+}
+
+/// Why something is left alone. `close` is the program to close, if it is known. Each text is true
+/// for everything `platform` gives that reason for, also when it could not find out.
+pub fn reason_text(reason: core.Reason, close: Option<core.Owner>) -> str {
+    match reason {
+        .Unsafe => "no se pudo comprobar que fuera seguro."
+        .Busy => "lo está usando otro programa."
+        .Recent => "se creó o cambió hace menos de 7 días."
+        .Pending => "puede hacer falta al reiniciar windows."
+        .Active => match close {
+            .Some(owner) => "${owner_name(owner)} está abierto. se omite hasta que lo cierres."
+            .None => "su programa puede estar abierto."
+        }
+        .Changed => "cambió desde el análisis."
+        .Clock => "la fecha del archivo no es confiable."
+        .Personal => "puede ser carpeta personal o sincronizada."
+        .Denied => "sin permiso o de solo lectura."
+        .Io => "windows no pudo leerlo o borrarlo."
+    }
+}
+
+/// `count` rows left alone for `reason`, for the summary of a result.
+pub fn kept_text(count: u64, reason: core.Reason) -> str {
+    let one = count == 1
+    match reason {
+        .Unsafe => "${count} sin comprobar."
+        .Busy => "${count} en uso."
+        .Recent => if one { "1 reciente." } else { "${count} recientes." }
+        .Pending => if one { "1 que puede hacer falta al reiniciar." } else { "${count} que pueden hacer falta al reiniciar." }
+        .Active => "${count} con su programa quizás abierto."
+        .Changed => if one { "1 cambió desde el análisis." } else { "${count} cambiaron desde el análisis." }
+        .Clock => "${count} con fecha dudosa."
+        .Personal => "${count} en carpetas que pueden ser personales o sincronizadas."
+        .Denied => "${count} sin permiso o de solo lectura."
+        .Io => "${count} que windows no pudo leer o borrar."
+    }
+}
+
+pub fn blocked_text(b: app.Blocked) -> str {
+    match b {
+        .Elevated => "se detuvo: ezcleaner no limpia como administrador."
+        .Running => "se detuvo: ya hay otro ezcleaner abierto."
+        .Journal => "se detuvo: no se pudo guardar el registro."
+        .Clock => "se detuvo: cambió la hora de windows."
+        .Ticket => "se detuvo: el análisis venció."
+    }
+}

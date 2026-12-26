@@ -35,7 +35,7 @@ fn complete(mutants: Vec<Mutant>, least: u64) fails { Stop } {
 }
 
 fn lean() -> str needs { std.sys.Env, std.sys.Fs } {
-    let home = std.os.env("USERPROFILE") catch { std.NotFound { .. } => std.os.env("HOME") ?? "" }
+    let home = std.sys.Env.var("USERPROFILE") ?? std.sys.Env.var("HOME") ?? ""
     let elan = "${home}/.elan/bin/lean.exe"
     if std.sys.Fs.exists(elan) ?? false { elan } else { "lean" }
 }

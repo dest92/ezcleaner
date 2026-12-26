@@ -1,0 +1,295 @@
+/// The visual pieces every screen shares: colors, fonts, text and worn textures.
+namespace app
+
+/// How far the ink of the main button may reach past it: at rest, plus GROWTH when hovered.
+pub const GROWTH: f32 = 2.0
+pub const REACH_X: f32 = 5.0 + GROWTH
+pub const REACH_Y: f32 = 3.0 + GROWTH
+
+pub const FACE_TITLE: u8 = 16
+pub const FACE_BODY: u8 = 17
+pub const FACE_BOLD: u8 = 18
+
+pub const BG: u32 = 0x090909
+pub const INK: u32 = 0xE3E1DD
+pub const SOFT: u32 = 0x959390
+pub const RED: u32 = 0xE8304A
+/// What ink and red turn to under the pointer.
+pub const INK_LIT: u32 = 0xFFFFFF
+pub const RED_LIT: u32 = 0xFF7F8F
+pub const RULE: u32 = 0x2B2926
+pub const TAB_OFF: u32 = 0x4A4744
+/// The hatch when its row is hovered; it rests at HATCH_REST, which shows the design's #45423E.
+pub const HATCH_LIT: u32 = 0x6A665F
+pub const BOX_EDGE: u32 = 0x8A8784
+pub const LINK_LINE: u32 = 0x6B6865
+
+/// pkg/ui blends in linear light and the design in sRGB. This is the linear opacity that
+/// shows red or ink over the background as the design's 40% does.
+pub const DIMMED: f32 = 0.15
+pub const HATCH_REST: f32 = 0.41
+/// OpenMono is 0.6 em wide per character, and capitals are spaced 0.04 em further.
+priv const ADVANCE_EM: f32 = 0.6
+priv const SPACING_EM: f32 = 0.04
+
+/// Uploaded textures. An empty id draws nothing, so the screens also work without them.
+@derive(Copy)
+pub struct Textures {
+    pub bar: ui.ImageId = ui.ImageId.none()
+    pub chip: ui.ImageId = ui.ImageId.none()
+    /// The page itself, dust included: opaque, so nothing has to be painted under it.
+    pub page: ui.ImageId = ui.ImageId.none()
+    /// What joins a page to its copies on the right and below.
+    pub page_right: ui.ImageId = ui.ImageId.none()
+    pub page_below: ui.ImageId = ui.ImageId.none()
+    pub splat: ui.ImageId = ui.ImageId.none()
+    pub stamp_red: ui.ImageId = ui.ImageId.none()
+    pub stamp_ink: ui.ImageId = ui.ImageId.none()
+    /// The wear in two halves, to draw only what lies over a text. More pieces cost memory.
+    pub wear: [ui.ImageId; 2] = [ui.ImageId.none(); 2]
+    pub hatch: ui.ImageId = ui.ImageId.none()
+    pub mark: ui.ImageId = ui.ImageId.none()
+}
+
+/// Everything the window draws from.
+pub struct App {
+    pub state: app.State
+    pub motion: app.Motion
+    pub report: app.Report
+    pub browse: app.Browse = app.Browse {}
+    pub fit: app.Fit = app.Fit {}
+    /// Where the pointer was in the last turn.
+    pub pointer: [f32; 2] = [0.0; 2]
+    /// The control the keyboard was on in the last turn.
+    pub focus: ui.Id = ui.NO_KEY
+    /// The screen or its size changed and the pointer may be over something else without having moved.
+    pub is_new_screen: bool = false
+    /// Whether the part that scrolls goes on above and below what is in sight.
+    pub more: [bool; 2] = [false; 2]
+    pub tex: app.Textures = app.Textures {}
+}
+
+/// Applies `msg` and starts what it shows.
+pub fn App.send(mut a: app.App, msg: app.Msg, now_ns: u64) {
+    let before = a.state
+    app.update(mut a.state, msg, now_ns)
+    let is_new = app.screen_key(before.screen) != app.screen_key(a.state.screen)
+    if is_new {
+        a.is_new_screen = true
+        a.more = [false; 2]
+        a.prepare(before.screen)
+    }
+    let current = a.browse.current()
+    match msg {
+        .Step(step) => a.browse.step(step, a.report.lines)
+        .Scroll { dy, y } => {
+            a.browse.scroll(dy, a.report.lines.len())
+            a.browse.pointed = app.line_at(y, a.browse.top_pt, a.report.lines, a.browse.shown_h)
+        }
+        .Point(at) => a.browse.pointed = at
+        .Choose(ix) => a.browse.cursor = ix
+        .Read(by) => {
+            let to = std.num.max(0, a.browse.path_line.to_i64() + by).to_u64()
+            a.browse.path_line = std.num.min(to, app.path_end(a))
+        }
+        _ => {}
+    }
+    if a.browse.current() != current { a.browse.path_line = 0 }
+    a.motion.react(before, a.state, msg)
+    a.motion.scroll_to(a.browse.top_pt, is_new)
+}
+
+/// The link that opened the list, when `msg` just closed it: the keyboard goes back there.
+pub fn App.focus_after(a: app.App, before: app.Screen) -> Option<ui.Id> {
+    let is_back = (before is .Files && a.state.screen is .Clean) || (before is .Detail && a.state.screen is .Done)
+    if is_back { .Some(app.other_id(a.state.screen)) } else { .None }
+}
+
+/// Gives the screen that just opened its data. The result is sample data until `platform` cleans.
+priv fn App.prepare(mut a: app.App, from: app.Screen) {
+    if a.state.screen is .Clean { a.report.done = .None }
+    if from is .Confirm && a.state.screen is .Done { a.report.done = .Some(app.sample_done()) }
+    if a.state.screen is .Files || a.state.screen is .Done || a.state.screen is .Detail {
+        a.report.arrange(a.state.picked)
+        a.report.fit_paths(a.fit.path_chars())
+    }
+    a.browse = app.Browse { shown_h: a.list_h() }
+}
+
+priv fn App.summary_lines(a: app.App) -> u64 { app.lines_of(a.report.summary, a.fit.line_chars()) }
+
+priv fn App.list_h(a: app.App) -> f32 { a.fit.list_h(a.summary_lines()) }
+
+/// Height of a list and the full path under it.
+pub fn App.browser_h(a: app.App) -> f32 { a.fit.browser_h(a.summary_lines()) }
+
+/// Fits the screen to a window of another size. The list, the focus and what is typed stay where
+/// they are. Returns whether the size changed.
+pub fn App.resize(mut a: app.App, size: ui.Size, now_ns: u64) -> bool {
+    let fit = app.Fit.of(size)
+    if fit == a.fit { return false }
+    a.fit = fit
+    a.is_new_screen = true
+    // The delete button moved, maybe under a still pointer: its wait starts again.
+    if a.state.is_guarded() {
+        a.state.guard = core.Guard.open(now_ns)
+        a.motion.empty_main()
+    }
+    if a.state.screen is .Files || a.state.screen is .Detail { a.report.fit_paths(fit.path_chars()) }
+    a.browse.refit(a.list_h(), a.report.lines.len())
+    a.motion.scroll_to(a.browse.top_pt, true)
+    true
+}
+
+pub fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+/// `rest` turning into `lit` as `amount` goes from 0 to 1.
+pub fn blend(rest: u32, lit: u32, amount: f32) -> ui.Color {
+    if amount <= 0.0 { return color(rest) }
+    ui.Color.mix_srgb(color(rest), color(lit), amount)
+}
+
+pub fn fixed(w: f32, h: f32) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } } }
+
+pub fn font(face: u8, size_pt: f32, line_pt: f32) -> ui.Font {
+    ui.Font { face, size_pt, line_height: line_pt, trim_line_height: false, explicit_face: true }
+}
+
+/// Characters of `size_pt` text that fit in `w`.
+pub fn chars_in(w: f32, size_pt: f32) -> u64 { (w / (size_pt * ADVANCE_EM)).to_u64() }
+
+pub fn text_width(chars: u64, size_pt: f32) -> f32 { chars.to_f32() * size_pt * ADVANCE_EM }
+
+pub fn spaced_width(text: str, size_pt: f32) -> f32 { std.text.char_count(text).to_f32() * size_pt * (ADVANCE_EM + SPACING_EM) }
+
+/// Splits `text` at the last space that leaves at most `room` characters before it.
+pub fn wrap_at(text: str, room: u64) -> (str, str) {
+    if std.text.char_count(text) <= room { return (text.clone(), "") }
+    let first = ""
+    let rest = ""
+    for word in text.split(" ") {
+        let joined = if first.is_empty() { word.clone() } else { "${first} ${word}" }
+        if rest.is_empty() && std.text.char_count(joined) <= room {
+            first = joined
+        } else {
+            rest = if rest.is_empty() { word.clone() } else { "${rest} ${word}" }
+        }
+    }
+    (first, rest)
+}
+
+/// Text in a box `h` tall, as wide as its container.
+pub fn write(mut v: ui.View<app.Msg>, key: str, text: str, ink: ui.Color, h: f32 = 22.0, size_pt: f32 = 14.0, face: u8 = FACE_BODY) {
+    let style = v.style(ui.Style { color: .Some(ink), font: font(face, size_pt, if h < 22.0 { h } else { 22.0 }) })
+    v.text_box(key, text, .Fill, .Fixed { pt: h }, style)
+}
+
+/// Text only as wide as itself, for rows that mix colors.
+pub fn write_inline(mut v: ui.View<app.Msg>, key: str, text: str, ink: ui.Color) {
+    let style = v.style(ui.Style { color: .Some(ink), font: font(FACE_BODY, 14.0, 22.0) })
+    v.text_box(key, text, .Fixed { pt: text_width(std.text.char_count(text), 14.0) + 1.0 }, .Fixed { pt: 22.0 }, style)
+}
+
+/// Capitals spaced as in the design. pkg/ui ignores letter spacing on Windows, so each letter is
+/// placed on its own; `write` or the control behind them carries the text for screen readers.
+pub fn spaced(mut v: ui.View<app.Msg>, key: str, text: str, ink: ui.Color, size_pt: f32, face: u8) {
+    let advance = size_pt * (ADVANCE_EM + SPACING_EM)
+    let style = v.style(ui.Style { color: .Some(ink), font: font(face, size_pt, 20.0) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 20.0 } }) { mut v =>
+        v.decorative()
+        let ix: u64 = 0
+        for ch in text.chars() {
+            v.col_ix(ix, app.fixed(advance, 20.0)) { mut v => v.text("c", std.text.from_scalar(ch), style) }
+            ix += 1
+        }
+    }
+}
+
+/// More lines than any text has room for.
+priv const PARAGRAPH_LINES: u64 = 6
+
+/// Lines that `paragraph` makes of `text`.
+pub fn lines_of(text: str, room: u64) -> u64 {
+    let rest = text.clone()
+    for ix in 0..PARAGRAPH_LINES {
+        if rest.is_empty() { return ix }
+        let (_, after) = app.wrap_at(rest, room)
+        rest = after
+    }
+    PARAGRAPH_LINES
+}
+
+/// Body text in lines of `room` characters. pkg/ui ignores line height on Windows, so each line
+/// is placed.
+pub fn paragraph(mut v: ui.View<app.Msg>, key: str, text: str, ink: ui.Color, room: u64, h: f32 = 22.0, size_pt: f32 = 14.0) {
+    v.col(key, ui.Box {}) { mut v =>
+        let rest = text.clone()
+        for ix in 0..PARAGRAPH_LINES {
+            let (line, after) = app.wrap_at(rest, room)
+            if !line.is_empty() { v.row_ix(ix, ui.Box {}) { mut v => app.write(mut v, "line", line, ink, h, size_pt) } }
+            rest = after
+        }
+    }
+}
+
+/// A paragraph that opens with `lead` in a color of its own.
+pub fn passage(mut v: ui.View<app.Msg>, key: str, lead: str, lead_ink: ui.Color, text: str, ink: ui.Color, room: u64) {
+    let used = std.text.char_count(lead) + 1
+    let (same_line, after) = app.wrap_at(text, if used < room { room - used } else { 0 })
+    v.col(key, ui.Box {}) { mut v =>
+        if used > room + 1 {
+            app.paragraph(mut v, "lead", lead, lead_ink, room)
+        } else {
+            v.row("first", ui.Box { gap: 7.4 }) { mut v =>
+                app.write_inline(mut v, "lead", lead, lead_ink)
+                if !same_line.is_empty() { app.write_inline(mut v, "text", same_line, ink) }
+            }
+        }
+        if !after.is_empty() { app.paragraph(mut v, "rest", after, ink, room) }
+    }
+}
+
+/// Large title, `line_pt` tall per line, with the dry-ink texture over it and scaled by `stamp`.
+/// Worn holes show the background color.
+pub fn headline(mut v: ui.View<app.Msg>, a: app.App, key: str, text: str, ink: ui.Color, size_pt: f32, line_pt: f32, stamp: f32 = 1.0) {
+    let room = a.fit.title_chars()
+    let count = app.lines_of(text, room)
+    let widest = std.num.min(std.text.char_count(text), room)
+    let style = v.style(ui.Style { color: .Some(ink), font: font(FACE_TITLE, size_pt, line_pt) })
+    app.worn(mut v, a.tex, key, line_pt * count.to_f32(), app.title_w(widest, size_pt), stamp) { mut v =>
+        v.col("lines", ui.Box {}) { mut v =>
+            let rest = text.clone()
+            for ix in 0..count {
+                let (line, after) = app.wrap_at(rest, room)
+                v.row_ix(ix, ui.Box {}) { mut v =>
+                    v.text_box("text", line, .Fill, .Fixed { pt: line_pt }, style)
+                    v.describe_heading()
+                }
+                rest = after
+            }
+        }
+    }
+}
+
+/// At least as wide as `chars` of the title face.
+pub fn title_w(chars: u64, size_pt: f32) -> f32 { chars.to_f32() * size_pt * TITLE_EM }
+
+pub const WEAR_SLICE: u64 = 280
+priv const WEAR_SIZE: ui.Size = ui.Size { w: 280.0, h: 110.0 }
+/// The titles are narrower than this per character, in em.
+priv const TITLE_EM: f32 = 0.5
+
+/// Draws `text`, at most `w` wide, in a box `h` tall and wears it out.
+pub fn worn(mut v: ui.View<app.Msg>, tex: app.Textures, key: str, h: f32, w: f32, scale: f32, text: |mut ui.View<app.Msg>| -> ()) {
+    v.stack(key, ui.Box { h: .Fixed { pt: h }, style: v.style(ui.Style { clip_children: true, scale, anchor_x: 0.0 }) }) { mut v =>
+        text(mut v)
+        v.row("wear", ui.Box {}) { mut v =>
+            v.decorative()
+            for ix in 0..tex.wear.len() {
+                if (ix * WEAR_SLICE).to_f32() >= w { break }
+                v.col_ix(ix, app.fixed(WEAR_SIZE.w, WEAR_SIZE.h)) { mut v => v.image("slice", WEAR_SIZE, tex.wear[ix]) }
+            }
+        }
+    }
+}
+
