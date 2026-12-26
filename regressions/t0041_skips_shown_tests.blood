@@ -1,0 +1,25 @@
+/// t0041 (contract S22): what the scan left out reaches the screen with its reason.
+namespace regressions.t0041
+
+test "t0041 every skip is shown with its path, reason and program to close" {
+    let w = regressions.cleaner.world(regressions.cleaner.World { unknown: 3 })
+    defer regressions.cleaner.release(move w)
+    provide { platform.Ticks.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Survey.Script(w.share()), platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        std.sync.Shared.with_mutex(w, { mut s =>
+            s.skipped = [
+                platform.Skip { category: .App, path: .Some("cache"), reason: .Active, close: .Some(.Discord) },
+                platform.Skip { category: .Temp, reason: .Pending },
+            ]
+        })
+        let p = platform.Cleaner.scan([.Temp])?
+        assert p.skipped.len() == 2 && p.unknown == 3
+        let first = p.skipped[0]
+        assert first.category is .App && first.path == .Some("cache")
+        assert first.reason is .Active && first.close == .Some(.Discord)
+        let second = p.skipped[1]
+        assert second.category is .Temp && second.path is .None
+        assert second.reason is .Pending && second.close is .None
+    }
+    assert regressions.cleaner.ran(w).is_empty()
+}

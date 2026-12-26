@@ -1,0 +1,142 @@
+/// What a front end uses: scan, show, confirm, clean. The rows on screen and the rows that
+/// are cleaned are the same list, held here and reached only with a one-use ticket.
+namespace platform
+
+/// Proof that the user confirmed the live preview. 128 random bits, good for one `clean`.
+@derive(Copy, Eq)
+pub struct Ticket { priv hi: u64, priv lo: u64 }
+
+/// One file or empty directory offered for cleaning.
+pub struct Row { pub category: core.Category, pub path: str, pub bytes: u64 }
+
+/// Everything a scan decided. `ticket` is missing when there is nothing to clean or the
+/// scan was cancelled. `unknown` counts rows that an earlier crash left unresolved.
+pub struct Preview {
+    pub ticket: Option<Ticket>
+    pub rows: Vec<Row>
+    pub skipped: Vec<Skip>
+    pub unknown: u64
+}
+
+/// What happened to one row. `Requested` is not a claim that space was freed.
+@derive(Copy, Eq)
+pub enum Outcome { Requested, Skipped { reason: core.Reason }, Unknown, Unattempted }
+
+/// Why nothing, or nothing more, is done.
+@derive(Copy, Eq, Show)
+pub enum Blocked { Elevated, Running, Journal, Clock, Ticket }
+
+/// One outcome per row, in order. `stopped` is the condition that ended the run early.
+pub struct Done { pub outcomes: Vec<Outcome>, pub stopped: Option<Blocked> }
+
+/// The rows of one scan and what it left out.
+pub struct Plan { pub rows: Vec<Row>, pub skipped: Vec<Skip> }
+
+pub shareable service Cleaner {
+    /// Replaces the live preview, even when it fails.
+    fn scan(categories: [core.Category]) -> Preview fails { Blocked };
+    /// Voids the ticket. A run stops after its current row.
+    fn cancel();
+    /// Cleans the rows of the preview that `t` belongs to. Fails only before the first deletion.
+    fn clean(t: Ticket) -> Done fails { Blocked };
+}
+
+/// The scan, seen from here. Ages count from `at`; `go` answers false once it is cancelled.
+pub shareable service Survey {
+    fn survey(categories: [core.Category], at: Moment, go: () -> bool) -> Plan fails { Blocked };
+}
+
+/// The run, seen from here. `at` is the sample from the start of the scan.
+pub shareable service Engine {
+    fn run(plan: Plan, at: Moment, go: () -> bool) -> Done fails { Blocked };
+    /// Rows of an earlier run whose result was never written.
+    fn unknown() -> u64 fails { Blocked };
+}
+
+priv const LIFE_MS: u64 = 900_000
+
+priv struct Live { ticket: Ticket, plan: Plan, at: Moment, ended_ms: u64 }
+
+/// `turn` changes with every scan, cancel and clean. Work goes on only while it is still the
+/// turn it began with.
+priv struct Desk { turn: u64 = 0, live: Option<Live> = .None }
+
+/// The one session of the app. Closing it forgets the ticket.
+pub layer Cleaner.Live: Cleaner needs { Survey, Engine, Ticks, std.sys.Clock, std.sys.Random } {
+    let desk: std.sync.Shared<std.sync.Mutex<Desk>> = std.sync.Shared.new_mutex<Desk>(Desk {})
+    defer forget(move desk)
+
+    fn scan(categories: [core.Category]) -> Preview fails { Blocked } {
+        let turn = advance(desk)
+        let at = now()?
+        let plan = Survey.survey(categories, at, { => mine(desk, turn) })?
+        let end = now()?
+        if !at.steady(end) { fail Blocked.Clock }
+        let unknown = Engine.unknown()?
+        let rows: Vec<Row> = plan.rows.clone()
+        let skipped: Vec<Skip> = plan.skipped.clone()
+        let ticket: Option<Ticket> = if rows.is_empty() { .None } else { draw() }
+        if ticket is .Some(t) {
+            let live = Live { ticket: t, plan: move plan, at, ended_ms: end.ticks_ms }
+            if !offer(desk, turn, move live) { ticket = .None }
+        }
+        Preview { ticket, rows, skipped, unknown }
+    }
+
+    fn cancel() { let _ = advance(desk) }
+
+    fn clean(t: Ticket) -> Done fails { Blocked } {
+        let (live, turn) = take(desk, t, Ticks.now_ms())?
+        Engine.run(live.plan, live.at, { => mine(desk, turn) })?
+    }
+}
+
+priv fn forget(move desk: std.sync.Shared<std.sync.Mutex<Desk>>) { std.sync.Shared.release_mutex(move desk) }
+
+/// Starts a turn: whatever was live or running before is over.
+priv fn advance(desk: std.sync.Shared<std.sync.Mutex<Desk>>) -> u64 {
+    std.sync.Shared.with_mutex(desk, { mut d =>
+        d.turn += 1
+        d.live = .None
+        d.turn
+    })
+}
+
+priv fn mine(desk: std.sync.Shared<std.sync.Mutex<Desk>>, turn: u64) -> bool { std.sync.Shared.with_mutex(desk, { mut d => d.turn == turn }) }
+
+/// False when the scan was cancelled or replaced while it worked.
+priv fn offer(desk: std.sync.Shared<std.sync.Mutex<Desk>>, turn: u64, move live: Live) -> bool {
+    std.sync.Shared.with_mutex(desk, { mut d =>
+        if d.turn != turn { return false }
+        d.live = .Some(move live)
+        true
+    })
+}
+
+/// Consumes the live ticket before any work. A stranger leaves it alone; an expired one is void.
+priv fn take(desk: std.sync.Shared<std.sync.Mutex<Desk>>, t: Ticket, now_ms: u64) -> (Live, u64) fails { Blocked } {
+    let turn: u64 = 0
+    let held: Option<Live> = std.sync.Shared.with_mutex(desk, { mut d =>
+        let ours = match d.live { .Some(l) => l.ticket == t, .None => false }
+        if !ours { return .None }
+        d.turn += 1
+        turn = d.turn
+        std.mem.take(mut d.live)
+    })
+    match held {
+        .Some(live) => {
+            if now_ms < live.ended_ms || now_ms - live.ended_ms >= LIFE_MS { fail Blocked.Ticket }
+            (move live, turn)
+        }
+        .None => { fail Blocked.Ticket }
+    }
+}
+
+/// No random bytes, no ticket.
+priv fn draw() -> Option<Ticket> needs { std.sys.Random } {
+    try {
+        let b = std.sys.Random.bytes(16)?
+        if b.len() != 16 { return .None }
+        .Some(Ticket { hi: le(b.view_of(), 0, 8), lo: le(b.view_of(), 8, 8) })
+    } catch { std.os.Errno { .. } => .None }
+}

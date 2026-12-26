@@ -1,0 +1,125 @@
+/// A scripted scan and run behind the real `Cleaner`, with a clock moved by hand.
+namespace regressions.cleaner
+
+/// A run records every row it was handed, so a test can prove that nothing ran.
+pub struct World {
+    pub ticks_ms: u64 = 1_000_000
+    pub utc_ms: i64 = 2_000_000_000_000
+    /// How far UTC alone moves while the scan works.
+    pub jump_ms: i64 = 0
+    pub rows: u64 = 2
+    pub skipped: Vec<platform.Skip> = []
+    pub broken: Option<platform.Blocked> = .None
+    pub unknown: u64 = 0
+    pub ran: Vec<str> = []
+    /// Calls of `Random`, so every ticket differs; `short` cuts its answer.
+    pub draws: u8 = 0
+    pub short: bool = false
+    /// Press cancel while the scan, or the first row, is being worked on.
+    pub cancel_scan: bool = false
+    pub cancel_run: bool = false
+    pub busy: bool = false
+}
+
+pub fn world(move w: World) -> std.sync.Shared<std.sync.Mutex<World>> { std.sync.Shared.new_mutex<World>(move w) }
+
+pub fn release(move w: std.sync.Shared<std.sync.Mutex<World>>) { std.sync.Shared.release_mutex(move w) }
+
+/// The rows that reached the run.
+pub fn ran(w: std.sync.Shared<std.sync.Mutex<World>>) -> Vec<str> { std.sync.Shared.with_mutex(w, { mut s => s.ran.clone() }) }
+
+/// Enough turns for the other thread to act, and an end when it never does.
+priv const SPINS: u64 = 20_000_000
+
+/// Tells the test that work is under way, then waits for its cancel, but not for ever.
+priv fn wait_cancel(w: std.sync.Shared<std.sync.Mutex<World>>, go: () -> bool) {
+    std.sync.Shared.with_mutex(w, { mut s => s.busy = true })
+    for _ in 0..SPINS {
+        if !go() { return }
+    }
+}
+
+pub layer platform.Ticks.Hand(move w: std.sync.Shared<std.sync.Mutex<World>>): platform.Ticks {
+    defer release(move w)
+
+    fn now_ms() -> u64 { std.sync.Shared.with_mutex(w, { mut s => s.ticks_ms }) }
+}
+
+pub layer std.sys.Clock.Hand(move w: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Clock {
+    defer release(move w)
+
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sync.Shared.with_mutex(w, { mut s => s.utc_ms }) * 1_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+/// Different bytes on every call.
+pub layer std.sys.Random.Count(move w: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Random {
+    defer release(move w)
+
+    fn bytes(count: u64) -> Vec<u8> fails { std.os.Errno } {
+        std.sync.Shared.with_mutex(w, { mut s =>
+            s.draws += 1
+            Vec.filled<u8>(if s.short { 15 } else { count }, s.draws)
+        })
+    }
+}
+
+pub layer platform.Survey.Script(move w: std.sync.Shared<std.sync.Mutex<World>>): platform.Survey {
+    defer release(move w)
+
+    fn survey(_c: [core.Category], _at: platform.Moment, go: () -> bool) -> platform.Plan
+        fails { platform.Blocked } {
+        if std.sync.Shared.with_mutex(w, { mut s => s.cancel_scan }) { wait_cancel(w, go) }
+        std.sync.Shared.with_mutex(w, { mut s =>
+            s.ticks_ms += 3_000
+            s.utc_ms += 3_000 + s.jump_ms
+        })
+        if std.sync.Shared.with_mutex(w, { mut s => s.broken }) is .Some(why) { fail why }
+        let rows: Vec<platform.Row> = [platform.Row { category: .Temp, path: "row${i}", bytes: 1 }
+            for i in 0..std.sync.Shared.with_mutex(w, { mut s => s.rows })]
+        platform.Plan { rows, skipped: std.sync.Shared.with_mutex(w, { mut s => s.skipped.clone() }) }
+    }
+}
+
+pub layer platform.Engine.Spy(move w: std.sync.Shared<std.sync.Mutex<World>>): platform.Engine {
+    defer release(move w)
+
+    fn run(plan: platform.Plan, _at: platform.Moment, go: () -> bool) -> platform.Done
+        fails { platform.Blocked } {
+        let outcomes: Vec<platform.Outcome> = []
+        for r in plan.rows {
+            if !go() { outcomes.push(.Unattempted); continue }
+            std.sync.Shared.with_mutex(w, { mut s => s.ran.push(r.path.clone()) })
+            outcomes.push(.Requested)
+            if std.sync.Shared.with_mutex(w, { mut s => s.cancel_run }) { wait_cancel(w, go) }
+        }
+        platform.Done { outcomes, stopped: .None }
+    }
+
+    fn unknown() -> u64 fails { platform.Blocked } { std.sync.Shared.with_mutex(w, { mut s => s.unknown }) }
+}
+
+/// Why `clean` refused, or `.None` when it ran.
+pub fn refusal(t: platform.Ticket) -> Option<platform.Blocked> needs { platform.Cleaner } {
+    try {
+        let _ = platform.Cleaner.clean(t)?
+        .None
+    } catch { why => .Some(why) }
+}
+
+/// Why `scan` refused, or `.None` when it answered.
+pub fn scan_refusal() -> Option<platform.Blocked> needs { platform.Cleaner } {
+    try {
+        let _ = platform.Cleaner.scan([.Temp])?
+        .None
+    } catch { why => .Some(why) }
+}
+
+/// Cancels once the scan or the run says it is busy.
+pub fn cancel_when_busy(w: std.sync.Shared<std.sync.Mutex<World>>) needs { platform.Cleaner } {
+    for _ in 0..SPINS {
+        if std.sync.Shared.with_mutex(w, { mut s => s.busy }) { return platform.Cleaner.cancel() }
+    }
+}
