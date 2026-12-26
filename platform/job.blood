@@ -1,0 +1,37 @@
+/// The one entry point for a UI worker.
+///
+///     fork { platform.work(requests, events, cancel) }   // with platform.Windows provided
+///     start:    cancel.store(false); requests.try_send(categories)
+///     progress: `.Running` events; drain `events.try_recv()` on a timer
+///     cancel:   cancel.store(true); the result still arrives, marked `cancelled`
+///     result:   exactly one `.Done`, `.Blocked` or `.Failed` for each request
+///     shutdown: cancel.store(true), close `requests` and `events`, then join
+namespace platform
+
+/// `.Failed` means the known folders could not be verified, so nothing was scanned.
+/// `.Blocked` means there is no result to show: the app runs elevated or the clock moved.
+pub enum Event { Running { progress: Progress }, Done { report: Report }, Blocked { why: Blocked }, Failed }
+
+/// Serves scan requests until `requests` closes. `events` should be bounded: progress is
+/// dropped when it is full, the result waits for room.
+pub fn work(requests: std.sync.Channel<Vec<core.Category>>, events: std.sync.Channel<Event>,
+    cancel: std.sync.Atomic<bool>) needs { Disk, Folders, Machine, std.sys.Clock } {
+    loop {
+        let categories: Vec<core.Category> = try { requests.recv()? } catch {
+            std.sync.ChannelClosed { .. } => break
+        }
+        let result: Event = try {
+            let report = scan(roots()?, categories.view_of(), { p =>
+                let _ = events.try_send(.Running(p))
+                !cancel.load(.Relaxed)
+            })?
+            .Done(move report)
+        } catch {
+            NoFolder { .. } => .Failed,
+            Blocked.Elevated => .Blocked(.Elevated),
+            Blocked.Clock => .Blocked(.Clock),
+        }
+        // `.Err` only when the UI has gone and closed `events`.
+        let _ = events.send(move result)
+    }
+}

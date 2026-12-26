@@ -1,0 +1,11 @@
+/// t0017 (review 0010 B5): a cache left out is listed with its reason and the program
+/// to close, not silently missing.
+namespace regressions.t0017
+
+test "t0017 a running owner is reported" {
+    let report = regressions.scan.report([], .App, "Discord.EXE", "")?
+    assert report.skipped.len() == 1
+    let gone = report.skipped[0]
+    assert gone.category is .App && gone.reason is .Active && gone.close == .Some(.Discord)
+    assert report.found[0].total.skipped(.Active) == 1
+}

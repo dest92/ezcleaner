@@ -1,0 +1,5 @@
+Package {
+    name: "gate"
+    caps: []
+    test_caps: [.Fs, .Process, .Env, .Stdio]
+}

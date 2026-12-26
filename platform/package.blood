@@ -1,5 +1,38 @@
 Package {
     name: "platform"
     caps: [.Fs, .Clock]
+    test_caps: [.Env, .Process, .Scheduler]
     deps: [Dep { name: "core" }]
+    ffi: Ffi {
+        symbols: [
+            "CreateFileW",
+            "ez_open_at",
+            "GetTickCount64",
+            "GetTokenInformation",
+            "CloseHandle",
+            "GetFileInformationByHandleEx",
+            "GetFinalPathNameByHandleW",
+            "GetVolumeInformationByHandleW",
+            "GetDriveTypeW",
+            "GetLastError",
+            "GetCurrentProcess",
+            "OpenProcessToken",
+            "GetUserProfileDirectoryW",
+            "SHGetKnownFolderPath",
+            "CoTaskMemFree",
+            "lstrcpynW",
+            "CreateToolhelp32Snapshot",
+            "Process32FirstW",
+            "Process32NextW",
+            "RegGetValueW",
+            "RegOpenKeyExW",
+            "RegEnumKeyExW",
+            "RegEnumValueW",
+            "RegCloseKey",
+        ]
+        windows: Link {
+            c_sources: ["native/open.c"]
+            libs: ["kernel32", "advapi32", "userenv", "shell32", "ole32", "ntdll"]
+        }
+    }
 }

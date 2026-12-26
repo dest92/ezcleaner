@@ -1,0 +1,37 @@
+/// t0035 (review 0016 F6): a group that does not count is reported as left, never shows in
+/// the progress and is not opened any further.
+namespace regressions.t0035
+
+priv fn temp() -> str { "${regressions.scan.LOCAL}\\Temp" }
+
+test "t0035 a new empty folder is one item left" {
+    let t = regressions.scan.temp_total([
+        regressions.scan.Node { dir: temp(), name: "new", shape: .Dir, at: regressions.scan.NOW_S },
+    ])?
+    assert t.skipped(.Recent) == 1 && t.dirs == 0
+}
+
+test "t0035 no file is opened once its group is out" {
+    let t = regressions.scan.temp_total([
+        regressions.scan.Node { dir: temp(), name: "g", shape: .Dir },
+        regressions.scan.Node { dir: "${temp()}\\g", name: "new", at: regressions.scan.NOW_S },
+        regressions.scan.Node { dir: "${temp()}\\g", name: "linked" },
+    ])?
+    // Opening `linked` would have refused it as unsafe.
+    assert t.files == 0 && t.skipped(.Recent) == 2 && t.skipped(.Unsafe) == 0
+}
+
+test "t0035 progress only counts groups that count" {
+    let nodes: Vec<regressions.scan.Node> = [
+        regressions.scan.Node { dir: temp(), name: "g", shape: .Dir },
+        regressions.scan.Node { dir: "${temp()}\\g", name: "old" },
+        regressions.scan.Node { dir: "${temp()}\\g", name: "new", at: regressions.scan.NOW_S },
+        regressions.scan.Node { dir: temp(), name: "after", shape: .Dir },
+    ]
+    let most: u64 = 0
+    let _ = regressions.scan.watched(nodes, { p =>
+        if p.files > most { most = p.files }
+        true
+    })?
+    assert most == 0
+}

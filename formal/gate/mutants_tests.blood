@@ -1,0 +1,84 @@
+/// Each weakened guard: the exact text in the source, and what replaces it.
+namespace gate
+
+struct Mutant { id: str, what: str, find: str, put: str }
+
+fn m(id: str, what: str, find: str, put: str = "") -> Mutant {
+    Mutant { id: id.clone(), what: what.clone(), find: find.clone(), put: put.clone() }
+}
+
+/// Weakenings of `Model.lean`. M01 to M17 are those of review 0007.
+fn model_mutants() -> Vec<Mutant> {
+    [
+        m("M01", "allow ignores confirmation", " && f.confirmed &&", " &&"),
+        m("M02", "allow ignores isolation", " || f.isolated)", " || true)"),
+        m("M03", "undo always refuses", "then .restore r.before else", "then .refuse else"),
+        m("M04", "future time counts as recent", "newest > now then .invalid", "newest > now then .recent"),
+        m("M05", "clock rollback accepted", "decide (a.utc ≤ b.utc) &&"),
+        m("M06", "file ID ignored", "decide (o.id = r.saved.id) &&"),
+        m("M07", "hard links accepted", "  decide (o.info.links = 1) &&\n  decide (c o.id", "  decide (c o.id"),
+        m("M08", "guarded target accepted", "  decide (o.info.guarded = false) &&\n  decide (o.info.form = .file", "  decide (o.info.form = .file"),
+        m("M09", "busy target accepted", "  !o.busy &&\n"),
+        m("M10", "link or full folder accepted", "decide (o.info.form = .file ∨ o.info.form = .emptyDir) &&"),
+        m("M11", "catalog root accepted", "decide (c o.id = none) &&"),
+        m("M12", "ancestor checked by ID only", "decide (d.id = expected) &&", "decide (d.id = expected) || "),
+        m("M13", "any ticket accepted", "if n = s.epoch then s.shown", "if n = n then s.shown"),
+        m("M14", "row never leaves the queue", "todo := rest", "todo := r :: rest"),
+        m("M15", "reset reuses tickets", "idle s.fs (s.epoch + 1)", "idle s.fs 0"),
+        m("M17", "unknown evidence accepted", "  decide (o.evidence = some true) &&\n  decide (o.info.guarded = false) &&\n  decide (o.info.form = .file", "  decide (o.info.guarded = false) &&\n  decide (o.info.form = .file"),
+        m("N01", "missing creation time accepted", "m.created = 0 ∨ "),
+        m("N02", "missing write time accepted", "m.written = 0 ∨ "),
+        m("N03", "missing change time accepted", " ∨ m.changed = 0"),
+        m("N04", "change time ignored", "(max m.written m.changed)", "m.written"),
+        m("N05", "write time ignored", "(max m.written m.changed)", "m.changed"),
+        m("N06", "creation time ignored", "max m.created (max m.written m.changed)", "max m.written m.changed"),
+        m("N07", "week shortened by a second", "≥ 604800", "≥ 604799"),
+        m("N08", "UTC jump forward accepted", "decide (b.utc - a.utc ≤ b.ticks - a.ticks + 1000)", "true"),
+        m("N09", "UTC lag accepted", "decide (b.ticks - a.ticks ≤ b.utc - a.utc + 1000)", "true"),
+        m("N10", "tick rollback accepted", " && decide (a.ticks ≤ b.ticks) &&", " &&"),
+        m("N11", "link ancestor accepted", "decide (d.info.form = .dir) &&"),
+        m("N12", "guarded ancestor accepted", "decide (d.info.guarded = false) &&"),
+        m("N13", "unknown ancestor accepted", "decide (d.evidence = some true) &&"),
+        m("N14", "multi-link ancestor accepted", " &&\n  decide (d.info.links = 1)"),
+        m("N15", "busy ancestor accepted", "some d => !d.busy", "some _ => true"),
+        m("N16", "swapped ancestor accepted", "decide (d.id = expected) &&"),
+        m("N17", "moved target or ancestor accepted", "decide (parent = h.id) && "),
+        m("N18", "chain may end anywhere", "decide (c h.id = some k)", "true"),
+        m("N19", "changed file accepted", "decide (o.info = r.saved.info)", "true"),
+        m("N20", "elevation ignored", " && decide (f.elevated = admin f.kind) &&", " &&"),
+        m("N21", "recent sibling ignored", " &&\n    decide (k.age o.info = .week)"),
+        m("N22", "Temp group ignored", "p.group.all (calm fs k)", "true"),
+        m("N23", "undo ignores the live value", "decide (live = r.after)", "true"),
+        m("N24", "change ignores the expected value", "decide (live = expected)", "true"),
+        m("N25", "scan accepts linked sibling", "decide (o.info.form ≠ .reparse) &&"),
+        m("X01", "preview skips the checks", "checked c fs r o && eligible", "eligible"),
+        m("X02", "preview ignores age", "checked c fs r o && eligible p.kind (k.age o.info) &&", "checked c fs r o &&"),
+        m("X03", "missing group member accepted", "  | none => false\n  | some o =>\n    decide (o.evidence", "  | none => true\n  | some o =>\n    decide (o.evidence"),
+        m("X06", "new scan keeps the queue", "else none, []⟩", "else none, s.todo⟩"),
+        m("X07", "confirmed preview stays usable", "s.epoch + 1, none, rows⟩", "s.epoch + 1, s.shown, rows⟩"),
+        m("X08", "wrong ticket keeps the queue", "s.shown.getD [] else []", "s.shown.getD [] else s.todo"),
+        m("X12", "handler needs isolation", " || decide (f.kind = .managed)"),
+        m("C01", "clock unchecked when the scan ends", "if steady k e then", "if true then"),
+        m("C02", "age measured when cleaning", "r.scanned.age o.info", "x.clock.age o.info"),
+    ]
+}
+
+/// Weakenings of the Blood policy. The same text must exist once in the production core.
+fn policy_mutants() -> Vec<Mutant> {
+    [
+        m("P01", "S01 route", "f.advanced == admin", "true"),
+        m("P02", "S01 token", "f.elevated == admin", "true"),
+        m("P03", "S07 eligibility", "eligible(f.kind, f.age)", "true"),
+        m("P04", "S08 checks", "f.checked", "true"),
+        m("P05", "S08 snapshot", "f.unchanged", "true"),
+        m("P06", "S08 consent", "f.confirmed", "true"),
+        m("P07", "S10 isolation", "f.isolated", "true"),
+        m("P08", "S07 future time", "newest > now_s { return .Invalid }", "newest > now_s { return .Recent }"),
+        m("P09", "S07 week limit", ">= WEEK_S", "> WEEK_S"),
+        m("P10", "S07 missing creation time", "created_s == 0", "false"),
+        m("P11", "S07 missing write time", "written_s == 0", "false"),
+        m("P12", "S07 missing change time", "changed_s == 0", "false"),
+        m("P13", "S07 write time ignored", "written_s > newest", "false"),
+        m("P14", "S07 change time ignored", "changed_s > newest", "false"),
+    ]
+}

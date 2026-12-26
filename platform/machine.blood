@@ -1,0 +1,107 @@
+/// Read-only facts about the running machine: processes, pending restart operations and
+/// the identity of directories.
+namespace platform
+
+/// The source could not be read, so whatever depends on it is skipped.
+@derive(Copy)
+pub struct Unreadable {}
+
+/// One string of a pending restart list. `Literal` is a path that can be compared as
+/// written. `Doubtful` is anything else; `known` is the part before the doubt, or empty.
+pub enum Target { Literal { path: str }, Doubtful { known: str } }
+
+/// A directory, however it is spelled.
+@derive(Copy, Eq)
+pub struct FileId { pub volume: u64, pub high: u64, pub low: u64 }
+
+/// What the scan needs to know about the machine besides the directories.
+pub service Machine {
+    /// Image names of the running processes.
+    fn running() -> Vec<str> fails { Unreadable };
+    /// Every path Windows will change at the next restart.
+    fn pending() -> Vec<Target> fails { Unreadable };
+    /// The registered cloud sync roots of every user. No registration is an empty list.
+    fn sync_roots() -> Vec<str> fails { Unreadable };
+    /// Identity of `dir`, links followed, then of each directory above it.
+    fn lineage(dir: str) -> Vec<FileId> fails { Fault };
+    /// Milliseconds since the machine started.
+    fn ticks_ms() -> u64;
+    /// Whether this process runs elevated.
+    fn elevated() -> bool fails { Unreadable };
+}
+
+/// Literal when it is `\??\`, optionally preceded by `*` and digits, by `!`, or both in
+/// that order, then a drive path of ordinary components without `~`. A `.` or `..` component
+/// could lead anywhere, so nothing of such an entry is known.
+pub fn pending_target(raw: str) -> Target {
+    let rest = after_marks(raw)
+    if !rest.starts_with("\\??\\") { return .Doubtful("") }
+    let p: str = rest[4..].clone()
+    if p.len() < 3 || !drive_letter(p.byte(0)) || p.byte(1) != ':' || p.byte(2) != '\\' {
+        return .Doubtful("")
+    }
+    for part in p.split("\\") { if part == "." || part == ".." { return .Doubtful("") } }
+    let known: str = p[0..2].clone()
+    if p.len() == 3 { return .Literal(move known) }
+    let tail: str = p[3..].clone()
+    for part in tail.split("\\") {
+        if !core.name_ok(part) || part.contains("~") { return .Doubtful(move known) }
+        known.push("\\")
+        known.push(part)
+    }
+    .Literal(move known)
+}
+
+priv fn drive_letter(c: u8) -> bool { (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') }
+
+priv fn after_marks(raw: str) -> str {
+    let at: u64 = 0
+    if raw.starts_with("*") {
+        at = 1
+        while at < raw.len() && raw.byte(at) >= '0' && raw.byte(at) <= '9' { at += 1 }
+        // A `*` without digits is no known mark.
+        if at == 1 { return raw.clone() }
+    }
+    if at < raw.len() && raw.byte(at) == '!' { at += 1 }
+    raw[at..].clone()
+}
+
+/// Parses a `REG_MULTI_SZ`. Empty strings are the destinations of deletions.
+pub fn pending_targets(data: [u8]) -> Vec<Target> {
+    let out: Vec<Target> = []
+    let units: Vec<u16> = []
+    for i in 0..data.len() / 2 {
+        let unit = data[2 * i].to_u16() | (data[2 * i + 1].to_u16() << 8)
+        if unit != 0 {
+            units.push(unit)
+        } else if !units.is_empty() {
+            out.push(decoded_target(units.view_of()))
+            units.clear()
+        }
+    }
+    if !units.is_empty() || data.len() % 2 != 0 { out.push(.Doubtful("")) }
+    out
+}
+
+/// A repaired name would name another file, so invalid UTF-16 leaves nothing known.
+priv fn decoded_target(units: [u16]) -> Target {
+    try { pending_target(std.utf16.utf16_to_utf8_strict(units)?) } catch {
+        std.Malformed { .. } => .Doubtful("")
+    }
+}
+
+/// True when a literal entry equals, contains or lies inside `path`.
+pub fn touched(targets: [Target], path: str) -> bool {
+    for t in targets {
+        if t is .Literal { path: p } && overlaps(path, p) { return true }
+    }
+    false
+}
+
+/// True when an entry that cannot be read literally could still concern `path`.
+pub fn doubtful(targets: [Target], path: str) -> bool {
+    for t in targets {
+        if t is .Doubtful { known } && (known.is_empty() || overlaps(path, known)) { return true }
+    }
+    false
+}

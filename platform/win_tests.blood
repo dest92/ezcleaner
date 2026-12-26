@@ -1,0 +1,263 @@
+/// Real NTFS, only inside a TempDir the test created.
+namespace platform
+
+priv fn sh(line: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = std.sys.Process.run(std.sys.Command.win_shell("cmd.exe", line))?
+}
+
+priv fn junction(link: str, target: str) needs { std.sys.Process }
+    fails { std.sys.IoError, std.sys.Nonzero } {
+    sh("mklink /J \"${link}\" \"${target}\"")?
+}
+
+priv fn write(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, "1234")?
+}
+
+/// `<t>\AppData\Local`, ready to hold category roots.
+priv fn home(t: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let local = "${t}\\AppData\\Local"
+    std.sys.Fs.make_dir_all("${local}\\Temp")?
+    local
+}
+
+/// Scans `local` for real, with every file made to look a week old or not.
+priv fn run(local: str, c: core.Category, now_s: u64) -> core.Total
+    needs { Kernel32 } fails { NoFolder, Blocked } {
+    provide { Volumes.Win, Disk.Win, Machine.Quiet, Folders.Fake(local, "", "Z:\\Docs", ""), std.sys.Clock.At(now_s) } {
+        let report = scan(roots()?, [c], { _p => true })?
+        report.found[0].total.clone()
+    }
+}
+
+priv const LATER_S: u64 = 4_000_000_000
+priv const EARLIER_S: u64 = 1_000_000_000
+
+@target(os: "windows")
+test "junctions are counted and never followed" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let local = home(t.path())?
+        let outside = t.join("outside")?
+        std.sys.Fs.make_dir_all(outside)?
+        write("${outside}\\victim")?
+        write("${local}\\Temp\\mine")?
+        std.sys.Fs.make_dir_all("${local}\\Temp\\sub")?
+        junction("${local}\\Temp\\j", outside)?
+        junction("${local}\\Temp\\sub\\deep", outside)?
+        let r = run(local, .Temp, LATER_S)?
+        assert r.files == 1 && r.bytes == 4 && r.links == 2 && r.skipped(.Unsafe) == 0
+        assert std.sys.Fs.read_text("${outside}\\victim")? == "1234"
+    }
+}
+
+@target(os: "windows")
+test "a root that is a junction, or sits below one, is refused" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let local = home(t.path())?
+        let outside = t.join("outside")?
+        std.sys.Fs.make_dir_all("${outside}\\GPUCache")?
+        std.sys.Fs.make_dir_all("${outside}\\v3-cache")?
+        write("${outside}\\victim")?
+        junction("${local}\\D3DSCache", outside)?
+        junction("${local}\\NuGet", outside)?
+        for c in [core.Category.Shader, .Nuget] {
+            let r = run(local, c, LATER_S)?
+            assert r.files == 0 && r.skipped(.Unsafe) == 1
+        }
+    }
+}
+
+@target(os: "windows")
+test "a missing folder is empty and a future timestamp is skipped" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let local = home(t.path())?
+        let none = run(local, .Nuget, LATER_S)?
+        assert none.files == 0 && none.skipped(.Unsafe) == 0 && none.skipped(.Io) == 0
+        write("${local}\\Temp\\a")?
+        assert run(local, .Temp, EARLIER_S)?.skipped(.Clock) == 1
+        let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000_000
+        assert run(local, .Temp, now + 60)?.skipped(.Recent) == 1
+        assert run(local, .Temp, now + 604_800 + 60)?.files == 1
+    }
+}
+
+@target(os: "windows")
+test "paths longer than 260 characters are measured" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let local = home(t.path())?
+        let deep = "${local}\\Temp"
+        for _i in 0..6u64 { deep.push("\\a_directory_name_of_fifty_characters_for_long_path") }
+        std.sys.Fs.make_dir_all(deep)?
+        write("${deep}\\leaf")?
+        assert deep.len() > 300
+        assert run(local, .Temp, LATER_S)?.files == 1
+    }
+}
+
+@target(os: "windows")
+test "a folder that cannot be listed is reported and taints its group" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let local = home(t.path())?
+        let locked = "${local}\\Temp\\g\\locked"
+        std.sys.Fs.make_dir_all(locked)?
+        write("${local}\\Temp\\g\\a")?
+        // S-1-1-0 is Everyone; RD denies listing. Restored before the TempDir is removed.
+        sh("icacls \"${locked}\" /deny *S-1-1-0:(RD)")?
+        let r = run(local, .Temp, LATER_S)?
+        sh("icacls \"${locked}\" /remove:d *S-1-1-0")?
+        assert r.files == 0 && r.skipped(.Denied) == 2
+    }
+}
+
+@target(os: "windows")
+test "hard links, extra streams and read-only files stay; an empty directory counts" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let local = home(t.path())?
+        let temp = "${local}\\Temp"
+        write("${temp}\\plain")?
+        write("${temp}\\twice")?
+        sh("mklink /H \"${temp}\\again\" \"${temp}\\twice\"")?
+        write("${temp}\\extra")?
+        sh("echo x> \"${temp}\\extra:hidden\"")?
+        write("${temp}\\frozen")?
+        sh("attrib +R \"${temp}\\frozen\"")?
+        std.sys.Fs.make_dir_all("${temp}\\empty")?
+        std.sys.Fs.make_dir_all("${temp}\\marked")?
+        sh("echo x> \"${temp}\\marked:hidden\"")?
+        let r = run(local, .Temp, LATER_S)?
+        sh("attrib -R \"${temp}\\frozen\"")?
+        assert r.files == 1 && r.dirs == 1
+        assert r.skipped(.Unsafe) == 4 && r.skipped(.Denied) == 1
+    }
+}
+
+/// Changes the tree right after `victim`'s parent has been listed.
+priv layer Disk.Churn(parent: str, victim: str, target: str): Disk needs { Disk, std.sys.Fs, std.sys.Process } {
+    fn list(dir: Dir) -> Vec<Entry> fails { Fault } {
+        let out = Disk.list(dir)?
+        if dir.path == parent {
+            try {
+                std.sys.Fs.remove_tree(victim)?
+                if !target.is_empty() { junction(victim, target)? }
+            } catch {
+                std.sys.IoError { .. } => { fail Fault.Refused(.Io) }
+                std.sys.Nonzero { .. } => { fail Fault.Refused(.Io) }
+            }
+        }
+        out
+    }
+    ..
+}
+
+@target(os: "windows")
+test "a folder that vanishes or becomes a junction during the scan is not read" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let local = home(t.path())?
+        let outside = t.join("outside")?
+        std.sys.Fs.make_dir_all(outside)?
+        write("${outside}\\victim")?
+        for target in ["", outside.clone()] {
+            std.sys.Fs.make_dir_all("${local}\\Temp\\g\\v")?
+            write("${local}\\Temp\\g\\a")?
+            let g = "${local}\\Temp\\g"
+            let r = core.Total.new()
+            provide { Volumes.Win, Disk.Win, Machine.Quiet, Disk.Churn(g, "${g}\\v", target),
+                Folders.Fake(local, "", "Z:\\Docs", ""), std.sys.Clock.At(LATER_S) } {
+                r = scan(roots()?, [.Temp], { _p => true })?.found[0].total.clone()
+            }
+            let why: core.Reason = if target.is_empty() { .Changed } else { .Unsafe }
+            assert r.files == 0 && r.skipped(why) == 2
+        }
+        assert std.sys.Fs.read_text("${outside}\\victim")? == "1234"
+    }
+}
+
+/// Rewrites `file` right after `parent` has been listed.
+priv layer Disk.Rewrite(parent: str, file: str): Disk needs { Disk, std.sys.Fs } {
+    fn list(dir: Dir) -> Vec<Entry> fails { Fault } {
+        let out = Disk.list(dir)?
+        if dir.path == parent {
+            try { std.sys.write_text(file, "a much longer body than before")? } catch {
+                std.sys.IoError { .. } => { fail Fault.Refused(.Io) }
+            }
+        }
+        out
+    }
+    ..
+}
+
+@target(os: "windows")
+test "a file written during the scan keeps the size it was listed with" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let local = home(t.path())?
+        let temp = "${local}\\Temp"
+        write("${temp}\\a")?
+        let r = core.Total.new()
+        provide { Volumes.Win, Disk.Win, Machine.Quiet, Disk.Rewrite(temp, "${temp}\\a"), Folders.Fake(local, "", "Z:\\Docs", ""),
+            std.sys.Clock.At(LATER_S) } {
+            r = scan(roots()?, [.Temp], { _p => true })?.found[0].total.clone()
+        }
+        assert r.files == 1 && r.bytes == 4
+    }
+}
+
+@target(os: "windows")
+test "the known folders of this user agree and give a root" {
+    provide { Kernel32, Shell32, Userenv, Folders.Win } {
+        let r = roots()?
+        assert r.path(core.Root { base: .Local, parts: ["Temp"] }).is_some()
+    }
+}
+
+/// The real machine, with ticks that stand still like the scripted clock.
+layer Machine.Still: Machine needs { Machine } {
+    fn ticks_ms() -> u64 { 0 }
+    ..
+}
+
+@target(os: "windows")
+test "a junction from a personal folder into Temp is found by identity" {
+    provide { std.sys.Host, Kernel32, Advapi32, Userenv } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let local = home(t.path())?
+        std.sys.Fs.make_dir_all("${local}\\Temp\\inner")?
+        write("${local}\\Temp\\a")?
+        let docs = t.join("docs")?
+        junction(docs, "${local}\\Temp\\inner")?
+        provide { Volumes.Win, Disk.Win, Machine.Win, Machine.Still, Folders.Fake(local, "", docs, ""),
+            std.sys.Clock.At(LATER_S) } {
+            let r = scan(roots()?, [.Temp], { _p => true })?
+            assert r.found[0].total.files == 0
+            assert r.skipped.len() == 1 && r.skipped[0].reason is .Personal
+        }
+    }
+}
+
+@target(os: "windows")
+test "processes and the pending list can be read" {
+    provide { Kernel32, Advapi32, Userenv, Machine.Win } {
+        assert !Machine.elevated()?
+        assert Machine.ticks_ms() > 0
+        assert Machine.running()?.len() > 1
+        let _ = Machine.pending()?
+        let _ = Machine.sync_roots()?
+        assert Machine.lineage("C:\\Windows")?.len() == 2
+    }
+}

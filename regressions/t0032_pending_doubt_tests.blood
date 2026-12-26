@@ -1,0 +1,52 @@
+/// t0032 (review 0016 F3, review 0014): a pending restart entry that cannot be read
+/// exactly leaves what it could concern, in every category.
+namespace regressions.t0032
+
+priv fn shader_files(listed: str) -> u64 fails { platform.NoFolder, platform.Blocked } {
+    let root: str = "${regressions.scan.LOCAL}\\D3DSCache"
+    let report = regressions.scan.report([regressions.scan.Node { dir: root, name: "a" }],
+        .Shader, "", listed)?
+    report.found[0].total.files
+}
+
+test "t0032 invalid UTF-16 leaves nothing known" {
+    // `\??\C:\` followed by a lone surrogate and the terminator.
+    let units: Vec<u16> = std.utf16.utf8_to_utf16("\\??\\C:\\")
+    units.push(0xD800)
+    units.push(0)
+    let data: Vec<u8> = []
+    for u in units.view_of() {
+        data.push((u & 0xFF).to_u8())
+        data.push((u >> 8).to_u8())
+    }
+    assert platform.doubtful(platform.pending_targets(data.view_of()).view_of(), "Q:\\any")
+}
+
+test "t0032 marks need digits, drives need a letter and dots lead anywhere" {
+    for raw in ["*\\??\\C:\\a", "\\??\\1:\\a", "\\??\\C:\\x\\..\\Users", "\\??\\C:\\x\\.\\y"] {
+        let one: Vec<platform.Target> = [platform.pending_target(raw)]
+        assert one[0] is .Doubtful { .. }
+        assert platform.doubtful(one.view_of(), "C:\\Users\\u\\AppData\\Local\\Temp")
+    }
+}
+
+test "t0032 a doubtful entry also leaves a cache it could concern" {
+    let root: str = "${regressions.scan.LOCAL}\\D3DSCache"
+    assert shader_files("")? == 1
+    assert shader_files("\\??\\${root}\\x~1")? == 0
+    assert shader_files("gibberish")? == 0
+    assert shader_files("\\??\\D:\\x~1")? == 1
+}
+
+test "t0032 thumbnails are compared file by file" {
+    let root: str = "${regressions.scan.LOCAL}\\Microsoft\\Windows\\Explorer"
+    for listed in ["\\??\\${root}\\thumbcache_1.db", "\\??\\${root}\\other"] {
+        let report = regressions.scan.report([
+            regressions.scan.Node { dir: root.clone(), name: "thumbcache_1.db" },
+            regressions.scan.Node { dir: root.clone(), name: "thumbcache_2.db" },
+        ], .Thumbnails, "", listed)?
+        let t = report.found[0].total.clone()
+        let hit: u64 = if listed.ends_with(".db") { 1 } else { 0 }
+        assert t.files == 2 - hit && t.skipped(.Pending) == hit
+    }
+}

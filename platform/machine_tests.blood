@@ -1,0 +1,50 @@
+namespace platform
+
+priv fn utf16(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for u in std.utf16.utf8_to_utf16(text).view_of() {
+        out.push((u & 0xFF).to_u8())
+        out.push((u >> 8).to_u8())
+    }
+    out
+}
+
+test "a pending list is split, empty destinations included" {
+    let raw: str = "\\??\\C:\\a\u{0}\u{0}*1\\??\\C:\\b\u{0}!\\??\\C:\\c\u{0}"
+    let all = pending_targets(utf16(raw).view_of())
+    assert all.len() == 3
+    assert touched(all.view_of(), "C:\\a") && touched(all.view_of(), "c:\\B")
+    assert touched(all.view_of(), "C:\\c\\inside") && touched(all.view_of(), "C:\\")
+    assert !touched(all.view_of(), "C:\\ab") && !touched(all.view_of(), "D:\\a")
+    assert pending_targets(utf16("").view_of()).is_empty()
+}
+
+test "a cut off list could be anything" {
+    let cut = pending_targets(utf16("\\??\\C:\\a").view_of())
+    assert doubtful(cut.view_of(), "D:\\z")
+}
+
+test "only the exact grammar is literal" {
+    for raw in ["C:\\t", "!*1\\??\\C:\\t", "\\??\\UNC\\host\\c$$\\t",
+        "\\??\\Volume{1}\\t", "\\Device\\HarddiskVolume2\\t", "*x\\??\\C:\\t"] {
+        assert pending_target(raw) is .Doubtful { .. }
+    }
+    for raw in ["\\??\\C:\\t", "*12\\??\\C:\\t", "!\\??\\C:\\t", "*1!\\??\\C:\\t"] {
+        assert pending_target(raw) is .Literal { .. }
+    }
+}
+
+test "a doubtful entry keeps what precedes the doubt" {
+    for doubt in ["a~1\\x", "a.\\x", "a\\\\x"] {
+        let one: Vec<Target> = [pending_target("\\??\\C:\\t\\${doubt}")]
+        assert doubtful(one.view_of(), "C:\\t") && !doubtful(one.view_of(), "C:\\u")
+        assert !doubtful(one.view_of(), "D:\\t") && !touched(one.view_of(), "C:\\t")
+    }
+}
+
+test "a sync root must be a literal string" {
+    assert tree_path(1, utf16("C:\\Sync\u{0}").view_of())? == "C:\\Sync"
+    assert tree_path(2, utf16("C:\\Sync").view_of())? == "C:\\Sync"
+    for bad in ["", "%USERPROFILE%\\Sync"] { assert (try tree_path(1, utf16(bad).view_of())).is_err() }
+    assert (try tree_path(4, utf16("C:\\Sync").view_of())).is_err()
+}

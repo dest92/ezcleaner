@@ -1,0 +1,18 @@
+/// t0018: a subfolder the scan refuses to enter may hide recent work, so its whole
+/// first-level Temp folder is not eligible (S18).
+namespace regressions.t0018
+
+priv fn with_child(name: str, shape: core.Shape) -> Vec<regressions.scan.Node> {
+    let temp: str = "${regressions.scan.LOCAL}\\Temp"
+    [
+        regressions.scan.Node { dir: temp.clone(), name: "app", shape: .Dir },
+        regressions.scan.Node { dir: "${temp}\\app", name: "old" },
+        regressions.scan.Node { dir: "${temp}\\app", name: name.clone(), shape },
+    ]
+}
+
+test "t0018 an unsafe name or placeholder disqualifies its Temp group" {
+    for t in [regressions.scan.temp_total(with_child("x.", .Dir))?, regressions.scan.temp_total(with_child("cloud", .Odd))?] {
+        assert t.files == 0 && t.bytes == 0 && t.skipped(.Unsafe) == 2
+    }
+}
