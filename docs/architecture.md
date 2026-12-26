@@ -1,12 +1,10 @@
 # Architecture
 
-Target `app → platform → core`. The [app](../app/main.blood) currently uses
-`core.product()` directly. These [contract](safety.md) interfaces compiled
-in an isolated workspace with a stub Windows implementation.
+Dependencies go one way: `app -> platform -> core`. The rules are in [safety.md](safety.md). v1 has no elevated code; [advanced.md](advanced.md) is not approved.
 
 ## Decision core
 
-`core` has `caps: []`. These total functions are the Lean model boundary.
+`core` has `caps: []`. These total functions are the boundary of the Lean model. They stay as they are even though v1 uses only part of them.
 
 ```blood
 namespace core
@@ -32,166 +30,85 @@ pub fn allow(f: Facts) -> bool {
 }
 ```
 
-Platform maps verified facts, never caller flags. Unknown categories fail
-before conversion. `Temp` and `Cache` cover Main. `AdminTemp` covers Windows
-Temp, `AdminFile` covers Prefetch and `Managed` covers the other Advanced items.
-`Week` means at least 604800 seconds, `Recent` means 0–604799. `Unused` applies
-only to Windows-managed actions. `checked` includes all applicable platform
-checks (including S17–S21), `unchanged` compares the snapshot, `confirmed` validates the ticket
-and `isolated` excludes lower-rights races. Scan uses `eligible`. Each cleanup
-mutation requires `allow`. Proving the function leaves the Windows premises to test.
+In v1, `kind` is `Temp` for the Temp category and `Cache` for the rest, also for empty directories. `advanced` and `isolated` are always false, and `elevated` is the real token state, so `allow` refuses an elevated run too. `checked` means every rule of the contract passed, `unchanged` that the object equals the scan, `confirmed` that its ticket was consumed. The scan uses `eligible`; every deletion requires `allow`. Proving the function does not prove what Windows reports.
 
-## Platform and UI
+The Lean engine model also counts change time in the age. It is stricter than the contract, never looser.
+
+## Interface
+
+`core` holds the shared words. `platform` owns snapshots, tickets, handles, the journal and every Win32 call.
+
+```blood
+namespace core
+
+@derive(Copy, Eq) pub enum Category { Temp, Browser, App, Shader, Thumbnails, Nuget }
+@derive(Copy, Eq) pub enum Owner { Chrome, Edge, Discord, Nuget, Dotnet, MsBuild, VisualStudio }
+@derive(Copy, Eq) pub enum Reason {
+    Unsafe, Busy, Recent, Pending, Active, Changed, Clock, Personal, Denied, Io
+}
+```
 
 ```blood
 namespace platform
 
-@derive(Copy, Eq) pub struct Rules {
-    temp: bool, browser: bool, app: bool, shader: bool, thumbnails: bool,
-    nuget: bool = false
-}
-@derive(Copy, Eq) pub enum Advanced {
-    Previous, Updates, Delivery, Prefetch, Bin, Dumps, Minidumps, WindowsTemp
-}
-@derive(Copy, Eq) pub enum Choice { Main { rules: Rules }, One { item: Advanced } }
 @derive(Copy, Eq) pub struct Ticket { priv hi: u64, priv lo: u64 }
-pub struct Row { path: str, category: str, bytes: u64 }
-pub struct Preview { ticket: Ticket, rows: Vec<Row>, can_clean: bool }
-@derive(Copy, Eq) pub enum Reason {
-    Unsafe, Busy, Recent, Pending, Active, Changed, Clock, Personal, Denied, Io
+pub struct Row { category: core.Category, path: str, bytes: u64 }
+pub struct Skip {
+    category: core.Category, path: Option<str>, reason: core.Reason, close: Option<core.Owner>
 }
-pub enum Outcome { Requested, Skipped { reason: Reason }, Unknown, Unattempted }
+pub struct Preview { ticket: Option<Ticket>, rows: Vec<Row>, skipped: Vec<Skip>, unknown: u64 }
+pub enum Outcome { Requested, Skipped { reason: core.Reason }, Unknown, Unattempted }
+@derive(Copy, Eq) pub enum Blocked { Elevated, Running, Journal, Clock, Ticket }
+pub struct Done { outcomes: Vec<Outcome>, stopped: Option<Blocked> }
 pub service Cleaner {
-    fn scan(choice: Choice) -> Preview fails { std.sys.IoError }
+    fn scan(categories: [core.Category]) -> Preview fails { Blocked }
     fn cancel()
-    fn clean(t: Ticket) -> Vec<Outcome> fails { std.sys.IoError }
-    fn elevated(item: Advanced, t: Ticket) -> Preview fails { std.sys.IoError }
+    fn clean(t: Ticket) -> Done fails { Blocked }
 }
 ```
 
-`platform` owns snapshots, tickets, handles, the journal and all Win32 calls.
-`scan` replaces the live preview even on failure. Reject an empty Main set.
-Any toggle rescans and binds the new set to a fresh ticket. `clean` takes no paths.
-Reject invalid tickets or `can_clean = false` before work. Once started,
-return one outcome per row in order. App renders localized reasons, including
-the affected path from the row. Keep diagnostic details out of the reason enum.
+- `scan` replaces the live preview, even when it fails. It gives no ticket when there are no rows. `unknown` counts rows a crash left unresolved.
+- `close` is set exactly when `reason` is `Active` and the program is known. With several owners, it names the first one found running.
+- `clean` takes no path. It fails only before the first deletion, with `Ticket` for one that is not live. Later stops go in `stopped`, with one outcome per row in order.
+- `cancel` voids the ticket. During a run it takes effect after the current row; the rest are `Unattempted`.
+- `app` turns enums into text, sends the ticket only on confirmation and cancels on dismissal.
 
-`app` draws the selection and sends its ticket only on confirmation. Cancel
-on dismissal. The compiled handler was `fn on(mut s: State, move msg: Msg) needs { platform.Cleaner }`.
-In `main`, `provide { ui.WindowHost, platform.Win, platform.Windows }` and use
-an inline closure for `ui.app.run`. `Windows` implements `Cleaner` using private
-operations on the `Win` extern service.
-
-## Advanced boundary
-
-1. Main stays unelevated. An administrator installs a separate minimal helper
-   at a fixed path under Program Files. **Before offering Advanced and before
-   UAC**, verify the expected image and pin its non-reparse path. Require
-   [trusted ownership and permissions](safety.md#isolation) on the image
-   and every ancestor including the volume root. No non-admin writes.
-   Missing, portable, writable or unverifiable means Advanced unavailable.
-   Only confirmation of `One` requests UAC. Accept exactly an `Advanced` ID
-   and fixed-width ticket. Reject extra or malformed input. No paths, patterns,
-   commands, inherited handles or user-supplied configuration.
-2. Use the launch ticket only to match the request. It cannot authorize a
-   privileged write. Require the same user/session and an elevated interactive
-   token. Require [trusted DLL paths](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-security)
-   and allowlisted machine registrations. Ignore caller environment, working
-   directory and per-user COM overrides. Reject an elevated Main launch.
-3. `elevated` independently resolves, scans and checks that one item. Use a
-   system dialog loaded from System32 after startup for the authoritative
-   preview and loss warning. Require
-   explicit confirmation of a new local ticket. UAC consent alone is insufficient.
-   Revalidate, execute once, journal and exit. No persistent broker.
-4. For a Windows-managed action the preview unit is one category on one verified
-   volume for one user. Show the entire scope, handler and estimate, including
-   count for the bin. Requery before execution. Any change requires a new preview.
-   [GetSpaceUsed](https://learn.microsoft.com/en-us/windows/win32/api/emptyvc/nf-emptyvc-iemptyvolumecache-getspaceused)
-   and [Purge](https://learn.microsoft.com/en-us/windows/win32/api/emptyvc/nf-emptyvc-iemptyvolumecache-purge)
-   expose amounts. Equal totals cannot establish file identity. Disclose that
-   Windows selects the contents at execution. Never substitute an aggregate
-   for a file-level engine preview.
-
-**Build gate (S15).** Inspect the helper's normal and delay imports with
-`llvm-readobj --coff-imports`. No `pkg/ui`, UI/graphics DLLs or dynamic CRT.
-Permit only audited system dependencies with protected resolution before
-entry. Verify transitive dependencies too. A check inside `main` comes
-[too late](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-search-order).
-Check the installed image against the trusted release manifest before launch.
-
-## Handler evidence
-
-Read-only inspection on build 26100 of `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches`
-and machine `CLSID\…\InprocServer32` found these [registrations](https://learn.microsoft.com/en-us/windows/win32/lwef/disk-cleanup).
-No handler or cleanup command ran. Use only the named in-process
-`IEmptyVolumeCache` handler on one explicit volume. Never run `cleanmgr` or
-write `StateFlags*`. Reject unknown registrations, arguments or scope changes.
-
-| Registered category | Server |
+| `Reason` | Used for |
 | --- | --- |
-| Previous Installations | `setupcln.dll` |
-| Update Cleanup | `scavengeui.dll` |
-| Delivery Optimization Files | `domgmt.dll` |
-| Recycle Bin | `shell32.dll` |
-| System error memory dump files | `dataclen.dll`, `0x23C`, every top-level `%WINDIR%\*.dmp` |
-| System error minidump files | `dataclen.dll`, `0x27D`, recursive `%WINDIR%\Minidump\*.dmp` including matching directories and their contents |
+| `Unsafe` | Name, link, cloud entry, stream, hard link or unverified root |
+| `Busy`, `Denied`, `Io` | Sharing violation; access denied or read-only; any other error |
+| `Recent`, `Clock` | Under seven days; missing or future file time |
+| `Pending`, `Active` | Pending restart; running owner or unreadable process list |
+| `Changed`, `Personal` | Differs from the scan; touches, or may touch, a personal or sync folder |
 
-**Deferred beyond v1.** `Windows Error Reporting Files` recursively covers
-`%ALLUSERSPROFILE%\Microsoft\Windows\WER` including ReportQueue (`*.*`, `0x7D`)
-and registers `wermgr.exe -purgestores`. Its reach needs a VM test.
-
-No dedicated Prefetch or Windows Temp key was present. `Temporary Files`
-also targets logs and user Temp. Exclude that mixed handler. Validate exact
-scope in a disposable VM before enabling any handler. `Previous Installations`
-has no registered folder list. Its exact scope is unverified.
+A disqualified Temp group is one `Skip` with the group's path and the first reason found.
 
 ## Blood 0.0.23
 
-- `blood guide ffi` verified `extern service`, exact `Ffi.symbols`,
-  `windows: Link { c_sources: [...], libs: [...] }` and `Dep.allow_ffi`.
-  Grant only the required capabilities. Keep Windows ABI details in platform.
-- `blood map --sig 'std.sys.Fs.*'` plus `blood show --sig std.sys.Fs`
-  found `lstat`, `stat_fd` and path-based `remove`. `Stat.file_id()` is
-  optional. `nlink` can be zero and `changed` can fall back to creation time.
-  `win_is_symlink_or_junction` excludes cloud placeholders.
-- `blood map --sig 'std.os.*'` found `DirFd.open_dir_at_nofollow`,
-  `DirFd.unlink_at` and `with_win32_handle`. The callback borrows a pinned
-  handle. Unlink still takes a name. None of these supplies the whole
-  access, sharing, stream and same-handle disposition contract.
+- `blood guide ffi` covers `extern service`, exact `Ffi.symbols`, `windows: Link { ... }` and `Dep.allow_ffi`. Grant only what is needed.
+- `std.sys.Fs` deletes by path. `nlink` can be zero, `changed` can fall back to creation time, and `win_is_symlink_or_junction` leaves out cloud placeholders.
+- `std.os.DirFd` opens children relative to a handle, but `unlink_at` still takes a name. Nothing in `std` gives the access, sharing, stream and same-handle deletion the contract needs, so `platform` calls Win32.
 
 ## Native evidence
 
-2026-12-26, Windows build 26100 x64, unelevated, fixed NTFS, Blood `#5451f8f8`.
-Scratch `blood check` and `blood build app.main -o probe.exe` passed with
-`pkg/ui`. Initial `blood test --engine native --show-output` passed 5/5
-(two prototype smoke tests and three NTFS probes). The revised interfaces
-above compiled again. Both revised tests passed, covering the stub service
-and a separate truth table for all 1,280 inputs to `allow` (11 allowed).
-This checks the finite decision, independently of the pending Lean proof.
+Windows build 26100 x64, fixed NTFS, unelevated, 2026-12-26. Every change was made in new temporary folders; system state was only read.
 
-The three NTFS probes used `std.r#test.TempDir.new_in` under `target/` with a C fixture linked
-to `kernel32` and `ntdll`. Both sides of the junction were inside that TempDir.
-
-| Probe | Observed result |
+| Probe | Result |
 | --- | --- |
-| Save `dir\x` ID, rename `dir`, replace it with a junction to `other` containing its own `x`. | `Fs.lstat(dir)` reported `Symlink`. `Fs.open` with `.ReadNonBlockNoFollow` on `dir\x` succeeded. `stat_fd` matched `other\x` and differed from the saved ID. Both sentinels survived. |
-| Hold a reader sharing read only. Request `DELETE` with no sharing. Close reader and test `FileDispositionInfo` on a read-only fixture, then on a normal control. | Open failed with 32 (sharing violation). Read-only open succeeded but disposition failed with 5 (access denied). Bytes survived. Normal disposition and close removed the control. |
-| Hold parent sharing read only, try rename, open `x` relative to parent via `NtCreateFile` with `DELETE` and share zero. Create `x:extra` with all share flags. | Rename failed with 32. Stream creation succeeded. `FileStreamInfo` went from one stream to two. An earlier unaligned buffer failed with 998. Explicit 8-byte alignment fixed the query. |
+| Parent held for attributes only, read shared | It can be moved out of Temp; the child still matches and was deleted in its new place |
+| Same plus list access, read shared | Move fails with 32, but so does another program's save by rename |
+| Same plus list access, read and write shared (the contract) | Move fails with 32; saves by rename and by `ReplaceFileW` work |
+| Whole contract order: pins from `C:\` down, relative opens, exclusive target, disposition | A file and an empty directory were removed; their sibling stayed |
+| Exclusive open of a directory we pinned | Fails with a sharing violation, so contention is tested first |
+| Process with only its working directory in a folder | Its files can be deleted; an exclusive open of the folder fails with 32 |
+| Target held by a reader, or by a view of a closed handle | Exclusive open fails with 32 |
+| Read-only file | Opens, but disposition fails with 5 |
+| New stream while the file is open without sharing | Succeeds: an accepted risk |
+| Directory replaced by a junction | A path open reaches the other tree, so paths are never reused |
+| `FileStreamInfo` | 38 on a directory without streams, `::$DATA` on an empty file, 998 when the buffer is not 8-byte aligned |
+| Old file moved on the same volume | Creation and write times stay old |
+| Names | `GetSystemWindowsDirectoryW` gives `C:\WINDOWS`, the listing `Windows` |
+| Pending restart list | One pair, whose source starts with `*1\??\` |
+| 7,357 Temp groups | 7,252 have no recent file; 213 also have no recent directory |
 
-Review 0003 reproduction on the same build, in fresh NTFS temporary directories.
-With the parent held, try a sibling save by replacement rename and move the
-parent out of Temp. With attributes alone the moved child still matched ID,
-basic and standard information. Relative open and disposition removed it in
-the simulated Documents tree. An empty directory returned 38 for `FileStreamInfo`.
-
-| Parent access | Sharing | Parent move | Sibling save |
-| --- | --- | --- | --- |
-| Read attributes | Read | Succeeded | Succeeded |
-| Also list directory | Read | Blocked (32) | Blocked (32) |
-| Also list directory | Read and write | Blocked (32) | Succeeded |
-
-Recompiled the review 0003 snippets. The new Temp-only selection test and
-the unchanged decision table passed. The [architecture eval](../regressions/review-0003.md)
-failed on the original string reason and passed with `Reason`. Passing a string
-now fails `type_mismatch`. [S01–S21](safety.md#required-evidence) still need
-executable implementation tests before enabling the corresponding features.
+These are probes, not tests. The [ordered tests](safety.md#tests-before-the-engine-may-delete-outside-a-tempdir) are still to be written.

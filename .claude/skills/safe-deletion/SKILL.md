@@ -5,12 +5,14 @@ description: Use when changing or reviewing ezcleaner cleanup rules, filesystem 
 
 # Safe deletion
 
-- [ ] Map changes to [S01–S21](../../../docs/safety.md#required-evidence). Write failing regressions first. Use only MemFs, your own TempDir or `target/` fixtures, including link targets. Fake handlers and elevation.
-- [ ] Keep [core decisions](../../../docs/architecture.md#decision-core) pure, total and aligned with Lean. Verify Blood signatures. Keep Win32 in platform.
-- [ ] Keep Main unelevated and NuGet off by default. Check pending restarts, owning processes and both clocks. Skip the first-level Temp subtree for a busy or under-seven-day sibling.
-- [ ] Reject redirects, personal trees, ambiguous names, links, ADS and cloud entries. Never hydrate. Bind chosen rules and rows to one ticket. Close scan handles.
-- [ ] Reopen by held parent with directory-list access, sharing read/write only. Compare identity, size and times. Dispose only by verified handle. Never recurse on delete. Use closed skip reasons.
-- [ ] Keep Advanced unchecked. Verify [helper and ancestors](../../../docs/architecture.md#advanced-boundary) before UAC. Pass only ID and ticket. Recompute and reconfirm the loss. Require S10 isolation for elevated engine work.
-- [ ] Block Previous Windows on personal files or incomplete checks. Disclose Windows-managed scope. Use one volume in process. No WER, `DownloadsFolder`, `cleanmgr` or `StateFlags` writes.
-- [ ] Flush all group intents before its first mutation. Journal results. Stop on journal failure and never resume after a crash.
-- [ ] Run `just check-all`. Hand off the exact SHA for independent [review](../../../docs/team.md).
+The contract is [safety.md](../../../docs/safety.md). This list is a reminder, not a substitute.
+
+- [ ] v1 only: no elevated code, handler or item from [advanced.md](../../../docs/advanced.md).
+- [ ] Map the change to an ID in the [ordered tests](../../../docs/safety.md#tests-before-the-engine-may-delete-outside-a-tempdir). Write the failing test first. Use MemFs, your own TempDir or `target/`, also for link targets.
+- [ ] Keep `eligible`, `allow` and `Facts` identical to [the core](../../../docs/architecture.md#decision-core). A change needs the Lean model first.
+- [ ] Skip on doubt, and report every skip with category, reason and the program to close. Only `Blocked` stops a run.
+- [ ] Scan without exclusive opens. In Temp, any skipped or recent file or directory protects its whole group. Test contention at clean time, before pinning.
+- [ ] Pin from the volume root with list access, sharing read and write but not delete. Compare, then delete by that same handle. Never by path, recursively or twice.
+- [ ] Check pending restarts and owners before every batch, and the clock before every deletion.
+- [ ] Flush a batch's intents before its first deletion. Never replay after a crash.
+- [ ] Run `just check-all` and hand off the exact SHA to a [reviewer](../../../docs/team.md) of another model family.

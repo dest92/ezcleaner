@@ -8,19 +8,18 @@ Blood checks capability grants and the [spike](../progress.md) reached Win32
 and opened a native window. The compiler is pre-alpha. Check signatures and
 compile small probes before relying on host behavior.
 
-Keep Main unelevated. Reopen and compare previewed identities at clean time
-so a 100,000-file scan needs handles only for the active walk. The
-[junction and stream probes](../architecture.md#native-evidence) justify
-handle-relative deletion. Accept the last-instant metadata or stream race
-for user cleanup. Require isolation against weaker writers for elevated deletion.
+**v1 is unelevated only.** It cleans the user's own Temp and caches and changes
+reversible per-user settings, as the [safety contract](../safety.md) says.
+Elevated and Windows-managed cleanup waits in [advanced.md](../advanced.md)
+until a disposable VM proves it. No helper, background service or network.
 
-Offer [Advanced](../safety.md#advanced) separately. Request UAC for one item
-through a [small separate helper](../architecture.md#advanced-boundary) without
-UI imports. The loader can resolve dependencies before application checks.
-Disable Advanced unless the helper and all ancestors are admin-writable only.
-Use approved in-process handlers for one volume, never `cleanmgr` or `StateFlags` writes.
-Keep Win32 in platform and the finite policy in capability-free core for
-Lean verification. No background service or network dependency.
+Reopen and compare the previewed objects at clean time, so a scan of 100,000
+files does not hold 100,000 handles. Delete only through a verified handle
+under pinned parents. The [probes](../architecture.md#native-evidence) show why
+paths are not enough. Accept a last-instant stream or metadata change.
+
+Keep Win32 in `platform` and the finite policy in capability-free `core`,
+where Lean can model it.
 
 ## Rendering
 
