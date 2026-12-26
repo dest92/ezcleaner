@@ -1,0 +1,203 @@
+/// Pure repository checks: file-size, line-endings, spec-names, architecture, regressions.
+namespace tools
+
+const MAX_LINES: u64 = 300
+
+fn required_gates() -> Vec<str> {
+    [
+        "check", "lint", "test",
+        "size-check", "line-endings", "spec-names", "just-recipes",
+        "toolchain", "architecture", "deletion-gateway", "features",
+        "regressions", "links",
+    ]
+}
+
+fn check_file_size(rel: str, text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    if !rel.ends_with(".blood") { return out }
+    let lines: u64 = 0
+    for i in 0..text.len() {
+        if byte_at(text, i) == 10 { lines = lines + 1 }
+    }
+    if !text.is_empty() && byte_at(text, text.len() - 1) != 10 { lines = lines + 1 }
+    if lines > MAX_LINES {
+        out.push("${rel}: ${lines} lines; split by responsibility (max ${MAX_LINES}).")
+    }
+    out
+}
+
+fn check_line_endings(rel: str, data: [u8]) -> Vec<str> {
+    let out = Vec.new<str>()
+    let has_cr = false
+    let has_crlf = false
+    for i in 0..data.len() {
+        if data[i] == 0 { return out }
+        if data[i] == 13 {
+            has_cr = true
+            if i + 1 < data.len() && data[i + 1] == 10 { has_crlf = true }
+        }
+    }
+    if has_crlf { out.push("${rel}: CRLF line endings; convert to LF.") }
+    else if has_cr { out.push("${rel}: CR line endings; convert to LF.") }
+    out
+}
+
+fn is_spec_name(name: str) -> bool {
+    if name == "TEMPLATE.md" { return true }
+    if name.len() < 9 || !name.ends_with(".md") { return false }
+    if byte_at(name, 0) != 102 { return false }
+    for i in 1..4 { if !is_digit(byte_at(name, i)) { return false } }
+    if byte_at(name, 4) != 45 { return false }
+    let stem_end = name.len() - 3
+    for i in 5..stem_end {
+        let b = byte_at(name, i)
+        if !(is_lower(b) || is_digit(b) || b == 45) { return false }
+    }
+    true
+}
+
+struct ArchInputs { ws: str, core_pkg: str, plat_pkg: str, app_pkg: str, tools_pkg: str }
+
+fn base_name(rel: str) -> str {
+    let p = rel.replace("\\", "/")
+    let slash = std.text.rfind(p, "/") catch { std.NotFound { .. } => return p }
+    sub(p, slash + 1, p.len())
+}
+
+fn dir_name(rel: str) -> str {
+    let p = rel.replace("\\", "/")
+    let slash = std.text.rfind(p, "/") catch { std.NotFound { .. } => return "" }
+    sub(p, 0, slash)
+}
+
+fn check_spec_names(rels: [str]) -> Vec<str> {
+    let out = Vec.new<str>()
+    let seen = Vec.new<str>()
+    for rel in rels {
+        if dir_name(rel) != "docs/specs" { continue }
+        let name = base_name(rel)
+        let dup = for s in seen {
+            if std.text.eq_fold(s, name) {
+                out.push("${rel}: case-insensitive collision with ${s}.")
+                break true
+            }
+        } else { false }
+        if !dup { seen.push(name.clone()) }
+        if !is_spec_name(name) {
+            out.push("${rel}: invalid spec name; expected lowercase fNNN-slug.md (or TEMPLATE.md).")
+        }
+    }
+    out
+}
+
+fn check_pkg_deps(pkg: str, manifest: str, allowed: [str], mut out: Vec<str>) {
+    let text = strip_blood(manifest, false)
+    if pkg == "core" {
+        match bracket_body(text, "caps") {
+            .Some(body) if std.text.trim(body).is_empty() => (),
+            _ => out.push("core/package.blood: core must declare caps: []."),
+        }
+    }
+    if pkg == "tools" {
+        let caps_body = bracket_body(text, "caps") ?? ""
+        for tok in std.text.split(caps_body.replace(",", " "), " ") {
+            let c = std.text.trim(tok)
+            if c.is_empty() { continue }
+            if c != ".Fs" && c != ".Process" && c != ".Env" && c != ".Stdio" {
+                out.push("tools/package.blood: disallowed cap '${c}'.")
+            }
+        }
+    }
+    let deps_body = bracket_body(text, "deps") ?? ""
+    for dep in dep_names(deps_body) {
+        let ok = false
+        for a in allowed { if a == dep { ok = true } }
+        if !ok { out.push("${pkg} -> ${dep}: forbidden dependency.") }
+    }
+}
+
+fn check_architecture(a: ArchInputs) -> Vec<str> {
+    let out = Vec.new<str>()
+    let clean_ws = strip_blood(a.ws, false)
+    let .Some(members_body) = bracket_body(clean_ws, "members") else {
+        out.push("workspace.blood: missing members list.")
+        return out
+    }
+    for m in quoted_values(members_body) {
+        if m != "core" && m != "platform" && m != "app" && m != "regressions" && m != "tools" {
+            out.push("workspace.blood: unexpected member '${m}'; update architecture check.")
+        }
+    }
+    check_pkg_deps("core", a.core_pkg, [], mut out)
+    check_pkg_deps("platform", a.plat_pkg, ["core"], mut out)
+    check_pkg_deps("app", a.app_pkg, ["platform", "core", "ui", "ui.app"], mut out)
+    check_pkg_deps("tools", a.tools_pkg, [], mut out)
+    out
+}
+
+/// Shared regression eval filename parser: `<id>_<slug>_tests.blood`.
+fn eval_id_of(name: str) -> Option<str> {
+    if !name.ends_with("_tests.blood") { return .None }
+    let stem = sub(name, 0, name.len() - 12)
+    let under = std.text.find(stem, "_") catch { std.NotFound { .. } => return .None }
+    let id = sub(stem, 0, under)
+    let slug = sub(stem, under + 1, stem.len())
+    if id.len() != 4 && id.len() != 5 { return .None }
+    if !is_lower(byte_at(id, 0)) { return .None }
+    for i in 1..id.len() { if !is_digit(byte_at(id, i)) { return .None } }
+    if slug.is_empty() || byte_at(slug, 0) == 95 || byte_at(slug, slug.len() - 1) == 95 { return .None }
+    for i in 0..slug.len() {
+        let b = byte_at(slug, i)
+        if !(is_lower(b) || is_digit(b) || b == 95) { return .None }
+        if b == 95 && i > 0 && byte_at(slug, i - 1) == 95 { return .None }
+    }
+    .Some(id)
+}
+
+fn is_eval_path(rel: str) -> bool {
+    let p = rel.replace("\\", "/")
+    dir_name(p) == "regressions" && eval_id_of(base_name(p)) is .Some(_)
+}
+
+fn has_test_with_id(code: str, eval_id: str) -> bool {
+    let i: u64 = 0
+    while i < code.len() {
+        if matches_word(code, i, "test") {
+            let j = i + 4
+            while j < code.len() && is_ws(byte_at(code, j)) { j = j + 1 }
+            if j < code.len() && byte_at(code, j) == 34 {
+                let k = j + 1
+                while k < code.len() && byte_at(code, k) != 34 { k = k + 1 }
+                if k < code.len() {
+                    let title = sub(code, j + 1, k)
+                    let t: u64 = 0
+                    while t < title.len() {
+                        if matches_word(title, t, eval_id) { return true }
+                        t = t + 1
+                    }
+                }
+                i = k + 1
+                continue
+            }
+        }
+        i = i + 1
+    }
+    false
+}
+
+fn check_regression(rel: str, text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let p = rel.replace("\\", "/")
+    if dir_name(p) != "regressions" || !p.ends_with(".blood") { return out }
+    let name = base_name(p)
+    if name == "package.blood" { return out }
+    let .Some(eval_id) = eval_id_of(name) else {
+        out.push("${rel}: invalid eval filename; expected <id>_<slug>_tests.blood.")
+        return out
+    }
+    let code = strip_blood(text, false)
+    if !has_test_with_id(code, eval_id) {
+        out.push("${rel}: no test named with eval id '${eval_id}'.")
+    }
+    out
+}

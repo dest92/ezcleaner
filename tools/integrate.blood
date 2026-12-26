@@ -1,0 +1,276 @@
+/// Hash-verified integration into main. See docs/rdd.md.
+namespace tools
+
+@derive(Copy) pub enum GateMode { Real, AlwaysPass, AlwaysFail }
+struct RegCheck { root: str, main_sha: str, base: str, head: str, candidate: str }
+
+fn is_review_path(rel: str) -> bool {
+    let p = rel.replace("\\", "/")
+    if !p.starts_with("docs/qa/review-") || !p.ends_with(".md") { return false }
+    let rest = sub(p, 15, p.len() - 3)
+    if rest.len() < 6 { return false }
+    for i in 0..4 { if !is_digit(byte_at(rest, i)) { return false } }
+    if byte_at(rest, 4) != 45 { return false }
+    for i in 5..rest.len() {
+        let b = byte_at(rest, i)
+        if !(is_lower(b) || is_digit(b) || b == 45) { return false }
+    }
+    true
+}
+
+fn parse_ls_remote(output: str) -> str fails { Refused } {
+    let trimmed = std.text.trim(output)
+    if trimmed.is_empty() {
+        fail Refused { msg: "ls-remote returned empty output for origin refs/heads/main." }
+    }
+    let fields = std.text.split_whitespace(trimmed)
+    if fields.is_empty() || !is_hex40(fields[0]) {
+        fail Refused { msg: "ls-remote returned unexpected output: '${trimmed}'." }
+    }
+    fields[0].clone()
+}
+
+fn is_trailer_line(line: str) -> bool {
+    let colon = std.text.find(line, ":") catch { std.NotFound { .. } => return false }
+    if colon == 0 { return false }
+    for i in 0..colon {
+        let b = byte_at(line, i)
+        if !(is_alnum(b) || b == 45) { return false }
+    }
+    true
+}
+
+/// Extract validated `Regression-Change: <path> <meaningful reason>` entries from real trailers only.
+fn regression_change_trailers(commit_msg: str) -> Set<str> {
+    let allowed = Set.new<str>()
+    let lines = commit_msg.lines()
+    let end = lines.len()
+    while end > 0 && std.text.trim(lines[end - 1]).is_empty() { end = end - 1 }
+    let start = end
+    while start > 0 && !std.text.trim(lines[start - 1]).is_empty() { start = start - 1 }
+    if start == end { return allowed }
+    for i in start..end {
+        if !is_trailer_line(lines[i]) { return allowed }
+    }
+    for i in start..end {
+        if !lines[i].starts_with("Regression-Change:") { continue }
+        let rest = std.text.trim(sub(lines[i], 18, lines[i].len()))
+        let words = std.text.split_whitespace(rest)
+        if words.len() < 3 { continue }
+        let path = words[0].clone()
+        let reason = std.text.trim(sub(rest, path.len(), rest.len()))
+        if reason.len() >= 6 { allowed.insert(path.clone()) }
+    }
+    allowed
+}
+
+fn changed_files(root: str, old: str, new: str) -> Vec<str> needs { std.sys.Process } fails { Refused } {
+    let out = git_run(root, ["diff", "--no-renames", "--name-only", old.clone(), new.clone()])?
+    let res = Vec.new<str>()
+    for line in out.lines() {
+        let t = std.text.trim(line)
+        if !t.is_empty() { res.push(t) }
+    }
+    res
+}
+
+fn deleted_files(root: str, old: str, new: str) -> Set<str> needs { std.sys.Process } fails { Refused } {
+    let res = Set.new<str>()
+    let out = git_run(root, ["diff", "--no-renames", "--diff-filter=D", "--name-only", old.clone(), new.clone()])?
+    for line in out.lines() {
+        let t = std.text.trim(line)
+        if !t.is_empty() { res.insert(t) }
+    }
+    res
+}
+
+fn eval_blobs(root: str, commit: str) -> Map<str, str> needs { std.sys.Process } fails { Refused } {
+    let found = Map.new<str, str>()
+    let out = git_run(root, ["ls-tree", "-r", commit.clone(), "--", "regressions"])?
+    for line in out.lines() {
+        if line.is_empty() { continue }
+        let tab = std.text.find(line, "\t") catch { std.NotFound { .. } => continue }
+        let meta = sub(line, 0, tab)
+        let path = sub(line, tab + 1, line.len())
+        if is_eval_path(path) {
+            let parts = std.text.split_whitespace(meta)
+            if parts.len() >= 3 { found.insert(path.clone(), parts[2].clone()) }
+        }
+    }
+    found
+}
+
+fn find_field_line(text: str, prefix: str) -> Option<str> {
+    for line in text.lines() {
+        if line.starts_with(prefix) {
+            return .Some(std.text.trim(sub(line, prefix.len(), line.len())))
+        }
+    }
+    .None
+}
+
+fn verify_review(root: str, base: str, head: str) -> str needs { std.sys.Process } fails { Refused } {
+    let deleted = deleted_files(root, base, head)?
+    let reports = Vec.new<str>()
+    for p in changed_files(root, base, head)? {
+        if is_review_path(p) {
+            if deleted.contains(p) {
+                fail Refused { msg: "${p}: review report was deleted." }
+            }
+            reports.push(p.clone())
+        }
+    }
+    reports.sort()
+    let idx = reports.len()
+    while idx > 0 {
+        idx = idx - 1
+        let path = reports[idx]
+        let .Some(text) = git_try(root, ["show", "${head}:${path}"]) else {
+            fail Refused { msg: "${path}: could not read review report at ${head}." }
+        }
+        let .Some(verdict) = find_field_line(text, "Verdict: ") else {
+            fail Refused { msg: "${path}: needs 'Verdict: PASS|FAIL' and 'Reviewed-Commit: <40 hex>'." }
+        }
+        let .Some(reviewed) = find_field_line(text, "Reviewed-Commit: ") else {
+            fail Refused { msg: "${path}: needs 'Verdict: PASS|FAIL' and 'Reviewed-Commit: <40 hex>'." }
+        }
+        if verdict != "PASS" && verdict != "FAIL" {
+            fail Refused { msg: "${path}: needs 'Verdict: PASS|FAIL' and 'Reviewed-Commit: <40 hex>'." }
+        }
+        if !is_hex40(reviewed) {
+            fail Refused { msg: "${path}: Reviewed-Commit must be 40 hex chars." }
+        }
+        if verdict != "PASS" {
+            fail Refused { msg: "${path}: latest verdict is FAIL." }
+        }
+        if git_try(root, ["merge-base", reviewed.clone(), head.clone()]) != .Some(reviewed.clone()) {
+            fail Refused { msg: "${path}: reviewed commit ${reviewed} is not in the branch." }
+        }
+        let extra = Vec.new<str>()
+        for p in changed_files(root, reviewed, head)? {
+            if !p.starts_with("docs/qa/") { extra.push(p.clone()) }
+        }
+        if !extra.is_empty() {
+            extra.sort()
+            let joined = std.text.join(extra, ", ")
+            fail Refused { msg: "unreviewed changes after ${sub(reviewed, 0, 12)}: ${joined}" }
+        }
+        return reviewed
+    }
+    fail Refused { msg: "no docs/qa/review-NNNN-<slug>.md report in the branch." }
+}
+
+fn verify_regressions(rc: RegCheck) needs { std.sys.Process } fails { Refused } {
+    let shas = git_run(rc.root, ["log", "--format=%H", "${rc.base}..${rc.head}"])?
+    let allowed = Set.new<str>()
+    for sha in shas.lines() {
+        let s = std.text.trim(sha)
+        if s.is_empty() { continue }
+        let msg = git_run(rc.root, ["log", "-n", "1", "--format=%B", s])?
+        for p in regression_change_trailers(msg).items_view() { allowed.insert(p.clone()) }
+    }
+    let after = eval_blobs(rc.root, rc.candidate)?
+    for (path, blob) in eval_blobs(rc.root, rc.main_sha)?.entries() {
+        let after_blob = after.lookup(path)
+        if after_blob != .Some(blob.clone()) && !allowed.contains(path) {
+            let state = if after.contains(path) { "changed" } else { "deleted" }
+            fail Refused { msg: "${path}: regression eval ${state} without a 'Regression-Change: <path> <reason>' trailer (at least 2 words)." }
+        }
+    }
+}
+
+/// Removes only `<root>/.worktrees/_candidate`.
+fn remove_candidate(work: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if !work.ends_with("/.worktrees/_candidate") && !work.ends_with("\\.worktrees\\_candidate") { return }
+    try { std.sys.Fs.remove_tree(work)? } catch { std.sys.IoError { kind, path } => {
+        if !(kind is .NotFound) { std.sys.Stdio.eprintln("warn: could not remove ${path}") }
+    } }
+}
+
+fn run_gate(work: str, mode: GateMode) -> bool needs { std.sys.Process } {
+    match mode {
+        .AlwaysPass => true,
+        .AlwaysFail => false,
+        .Real => {
+            let out = try { run_proc(work, "just", ["check-all"], 300_000_000_000)? } catch { Refused { .. } => return false }
+            exit_ok(out)
+        },
+    }
+}
+
+fn integrate_with(root: str, branch: str, head: str, mode: GateMode, push: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused } {
+    integrate_hook(root, branch, head, push) { work => run_gate(work, mode) }?
+}
+
+fn integrate_hook(root: str, branch: str, head: str, push: bool, gate: str -> bool from { gate }) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused } {
+    if !is_hex40(head) { fail Refused { msg: "pass the full 40-character reviewed branch tip." } }
+    if git_run(root, ["symbolic-ref", "--short", "HEAD"])? != "main" {
+        fail Refused { msg: "run from the main checkout." }
+    }
+    if !git_run(root, ["status", "--porcelain"])?.is_empty() {
+        fail Refused { msg: "the main checkout is not clean." }
+    }
+    if git_run(root, ["rev-parse", "refs/heads/${branch}"])? != head {
+        fail Refused { msg: "${branch} moved: its tip is not ${head}." }
+    }
+    let main_sha = git_run(root, ["rev-parse", "refs/heads/main"])?
+    if push {
+        git_run(root, ["fetch", "origin", "main"])?
+        if git_run(root, ["rev-parse", "FETCH_HEAD"])? != main_sha {
+            fail Refused { msg: "origin/main and local main differ; reconcile them first." }
+        }
+    }
+    let base = git_run(root, ["merge-base", main_sha.clone(), head.clone()])?
+    if base == head { fail Refused { msg: "${branch} is already integrated." } }
+    verify_review(root, base, head)?
+    let main_changed = Set.new<str>()
+    for p in changed_files(root, base, main_sha)? { main_changed.insert(p.clone()) }
+    let overlap = Vec.new<str>()
+    for p in changed_files(root, base, head)? {
+        if main_changed.contains(p) { overlap.push(p.clone()) }
+    }
+    if !overlap.is_empty() {
+        overlap.sort()
+        let joined = std.text.join(overlap, ", ")
+        fail Refused { msg: "main changed the same files; merge main and re-review: ${joined}" }
+    }
+    let work = std.path.join(root, ".worktrees/_candidate")
+    let exists = try { std.sys.Fs.exists(work)? } catch { std.sys.IoError { .. } => false }
+    if exists { fail Refused { msg: "${work} exists; another integration is running or was interrupted." } }
+    git_run(root, ["worktree", "add", "--detach", work.clone(), main_sha.clone()])?
+    let res = try {
+        git_run(work, ["merge", "--no-ff", "-m", "Merge branch '${branch}'\n\nReviewed-Tip: ${head}", head.clone()])?
+        let candidate = git_run(work, ["rev-parse", "HEAD"])?
+        verify_regressions(RegCheck { root: root.clone(), main_sha: main_sha.clone(), base: base.clone(), head: head.clone(), candidate: candidate.clone() })?
+        if !gate(work) { fail Refused { msg: "the gate failed on the merged candidate." } }
+        if !git_run(work, ["status", "--porcelain"])?.is_empty() || git_run(work, ["rev-parse", "HEAD"])? != candidate {
+            fail Refused { msg: "the gate modified the candidate." }
+        }
+        candidate
+    } catch {
+        e => {
+            let _ = git_try(root, ["worktree", "remove", "--force", work.clone()])
+            remove_candidate(work)
+            let _ = git_try(root, ["worktree", "prune"])
+            fail e
+        },
+    }
+    let _ = git_try(root, ["worktree", "remove", "--force", work.clone()])
+    remove_candidate(work)
+    let _ = git_try(root, ["worktree", "prune"])
+    if git_run(root, ["rev-parse", "refs/heads/main"])? != main_sha || git_run(root, ["rev-parse", "refs/heads/${branch}"])? != head {
+        fail Refused { msg: "main or the branch moved during the gate; run it again." }
+    }
+    git_run(root, ["merge", "--ff-only", res.clone()])?
+    if git_run(root, ["rev-parse", "HEAD"])? != res {
+        fail Refused { msg: "main is not the verified candidate." }
+    }
+    if push {
+        git_run(root, ["-c", "ezcleaner.integrating=true", "push", "origin", "${res}:refs/heads/main"])?
+        let remote = parse_ls_remote(git_run(root, ["ls-remote", "origin", "refs/heads/main"])?)?
+        if remote != res {
+            fail Refused { msg: "pushed ${res} but origin/main is ${remote}." }
+        }
+    }
+    res
+}

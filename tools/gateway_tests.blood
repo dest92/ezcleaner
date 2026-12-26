@@ -1,0 +1,40 @@
+/// Pure tests for tools.gateway deletion-gateway rules.
+namespace tools
+
+test "deletion-gateway allows platform, non-fs methods, comments and strings" {
+    assert check_deletion_gateway("platform/fs.blood", "fn wipe(p: str) { std.sys.Fs.remove(p)?; DeleteFileW(p); RegSetValueExW(p) }").is_empty()
+    let pure = "/// Never call std.sys.Fs.remove or DeleteFileW or RegSetValueExW.\n/* std.sys.Fs.rename /* nested */ std.sys.Fs.truncate */\nfn ok() -> str {\n    map.remove(\"k\")\n    buf.truncate(1)\n    let r = r#\"std.sys.Fs.remove_tree\"#\n    \"std.sys.Fs.remove DeleteFileW RegDeleteKeyW\"\n}\n"
+    assert check_deletion_gateway("core/pure.blood", pure).is_empty()
+    assert check_deletion_gateway("app/view.blood", "fn ro() { std.sys.Fs.open(p, std.sys.OpenHow.Read)? }").is_empty()
+}
+
+test "deletion-gateway allows MemFs and TempDir tests only for Fs mutations" {
+    assert check_deletion_gateway("regressions/t0001_mem_tests.blood", "test \"t0001 mem\" { provide { std.sys.MemFs } { std.sys.Fs.remove(\"/a\")? } }").is_empty()
+    assert check_deletion_gateway("core/fs_tests.blood", "test \"tmp\" { let t = std.test.TempDir.with_prefix(\"x\")?; std.sys.Fs.remove_tree(t.path())? }").is_empty()
+    assert check_deletion_gateway("regressions/t0002_w_tests.blood", "test \"t0002\" { provide { std.sys.MemFs } { DeleteFileW(p) } }").len() == 1
+    assert check_deletion_gateway("regressions/t0003_real_tests.blood", "test \"t0003\" { std.sys.Fs.remove(\"/real\")? }").len() == 1
+}
+
+test "deletion-gateway rejects core/app Fs mutations and Win32 symbols" {
+    assert check_deletion_gateway("core/bad.blood", "fn bad() { std.sys.Fs.remove(\"/x\")? }").len() == 1
+    assert check_deletion_gateway("app/bad.blood", "fn bad() { std.sys.Fs.rename(\"/a\", \"/b\")? }").len() == 1
+    assert check_deletion_gateway("app/bad2.blood", "fn bad() { std.sys.write_text(\"/a\", \"hi\")? }").len() == 1
+    assert check_deletion_gateway("app/bad3.blood", "fn bad() { std.sys.Fs.open(\"/a\", std.sys.OpenHow.Truncate)? }").len() == 1
+    assert check_deletion_gateway("app/bad4.blood", "fn bad() { std.os.Libc.unlink(\"/a\")? }").len() == 1
+    assert check_deletion_gateway("app/bad5.blood", "fn bad() { std.fs_ops.write_atomic(\"/a\", b\"x\")? }").len() == 1
+    assert check_deletion_gateway("app/w1.blood", "fn bad() { DeleteFileW(p) }").len() == 1
+    assert check_deletion_gateway("core/r1.blood", "fn bad() { RegSetValueExW(k) }").len() == 1
+    assert check_deletion_gateway("core/url.blood", "fn bad() { let u = \"https://x\"; std.sys.Fs.remove(\"/a\")? }").len() == 1
+    let mixed = "fn sneaky() { std.sys.Fs.remove(\"/real\")? }\ntest \"ok\" { provide { std.sys.MemFs } { std.sys.Fs.remove(\"/a\")? } }\n"
+    assert check_deletion_gateway("core/mixed.blood", mixed).len() == 1
+}
+
+test "deletion-gateway restricts tools/ to removing .worktrees/_candidate only" {
+    let ok = "fn remove_candidate(work: str) needs { std.sys.Fs, std.sys.Stdio } {\n    if !work.ends_with(\"/.worktrees/_candidate\") { return }\n    try { std.sys.Fs.remove_tree(work)? } catch { _ => () }\n}\n"
+    assert check_deletion_gateway("tools/integrate.blood", ok).is_empty()
+    assert check_deletion_gateway("tools/integrate.blood", "fn wipe(p: str) { std.sys.Fs.remove_tree(p)? }").len() == 1
+    assert check_deletion_gateway("tools/gates.blood", "fn wipe(p: str) { std.sys.Fs.remove(p)? }").len() == 1
+    assert check_deletion_gateway("tools/integrate.blood", "fn wipe(p: str) { DeleteFileW(p) }").len() == 1
+    assert check_deletion_gateway("tools/helper_tests.blood", "fn h(tmp: std.test.TempDir) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.remove(tmp.join(\"a\")?)? }").is_empty()
+    assert check_deletion_gateway("tools/helper_tests.blood", "fn h(p: str) { std.sys.Fs.remove(p)? }").len() == 1
+}

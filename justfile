@@ -5,6 +5,9 @@ alias file-size := size-check
 default:
     @just --list
 
+tools-build:
+    $ErrorActionPreference = 'Stop'; $exe = 'target/tools/ezt.exe'; $need = -not (Test-Path $exe); if (-not $need) { $t = (Get-Item $exe).LastWriteTimeUtc; $src = @(Get-ChildItem tools -Filter '*.blood') + @(Get-Item 'workspace.blood'); if ($src | Where-Object { $_.LastWriteTimeUtc -gt $t }) { $need = $true } }; if ($need) { blood build tools.main -o $exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+
 check:
     blood check
 
@@ -16,44 +19,38 @@ test:
 
 blood-gates: check lint test
 
-harness-test:
-    python scripts/tests/test_integrate.py
+size-check: tools-build
+    ./target/tools/ezt.exe check file-size
 
-check-test:
-    python scripts/tests/test_check.py
+line-endings: tools-build
+    ./target/tools/ezt.exe check line-endings
 
-size-check:
-    python scripts/check.py file-size
+spec-names: tools-build
+    ./target/tools/ezt.exe check spec-names
 
-line-endings:
-    python scripts/check.py line-endings
+just-recipes: tools-build
+    ./target/tools/ezt.exe check just-recipes
 
-spec-names:
-    python scripts/check.py spec-names
+toolchain: tools-build
+    ./target/tools/ezt.exe check toolchain
 
-just-recipes:
-    python scripts/check.py just-recipes
+architecture: tools-build
+    ./target/tools/ezt.exe check architecture
 
-toolchain:
-    python scripts/check.py toolchain
+deletion-gateway: tools-build
+    ./target/tools/ezt.exe check deletion-gateway
 
-architecture:
-    python scripts/check.py architecture
+features: tools-build
+    ./target/tools/ezt.exe check features
 
-deletion-gateway:
-    python scripts/check.py deletion-gateway
+regressions: tools-build
+    ./target/tools/ezt.exe check regressions
 
-features:
-    python scripts/check.py features
+links: tools-build
+    ./target/tools/ezt.exe check links
 
-regressions:
-    python scripts/check.py regressions
-
-links:
-    python scripts/check.py links
-
-integrate branch sha:
-    python scripts/integrate.py {{branch}} {{sha}}
+integrate branch sha: tools-build
+    ./target/tools/ezt.exe integrate {{branch}} {{sha}}
 
 [parallel]
-check-all: blood-gates harness-test check-test size-check line-endings spec-names just-recipes toolchain architecture deletion-gateway features regressions links
+check-all: blood-gates size-check line-endings spec-names just-recipes toolchain architecture deletion-gateway features regressions links

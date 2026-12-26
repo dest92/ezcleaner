@@ -34,7 +34,7 @@ if ($add.Count -gt 0) {
     $env:PATH = (($add + $current) -join ';')
 }
 
-$required = @('blood', 'clang', 'lld-link', 'python', 'just')
+$required = @('blood', 'clang', 'lld-link', 'just')
 $missingTools = @()
 foreach ($tool in $required) {
     if (-not (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) {

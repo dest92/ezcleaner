@@ -1,0 +1,173 @@
+/// Pure deletion-gateway check: only platform/ may delete/mutate files or call Win32 delete/registry-write APIs.
+/// Tests may perform Fs mutations inside test blocks that use MemFs or TempDir.
+/// tools/ may remove only `.worktrees/_candidate` via remove_candidate.
+namespace tools
+
+@derive(Copy) struct Span { start: u64, end: u64 }
+
+fn fs_mut_symbols() -> Vec<str> {
+    [
+        "Fs.remove", "Fs.remove_os", "Fs.remove_tree", "Fs.rename", "Fs.rename_os",
+        "Fs.truncate", "Fs.exchange", "Fs.write", "Fs.write_os", "Fs.write_all",
+        "Fs.write_at", "Fs.write_atomic", "Fs.write_atomic_os", "Fs.write_durable",
+        "Fs.write_durable_os", "Fs.copy_file", "Fs.copy_file_with", "Fs.create_dir",
+        "Fs.create_dir_os", "Fs.create_dir_mode", "Fs.create_dir_mode_os",
+        "Fs.make_dir_all", "Fs.symlink", "Fs.link_os", "Fs.set_times",
+        "Fs.set_times_nofollow", "Fs.set_times_fd",
+        "std.sys.write_text", "std.sys.write_at_non_append_fd", "std.fs_ops.write_atomic",
+        "TempFile.remove", "TempFile.write_all",
+        "Libc.unlink", "Libc.unlink_cstr", "Libc.rename", "Libc.rename_cstr",
+        "OpenHow.WriteOnly", "OpenHow.WriteOnlyNoFollow", "OpenHow.ReadWrite",
+        "OpenHow.ReadWriteCreate", "OpenHow.ReadWriteCreateNoFollow", "OpenHow.ReadCreate",
+        "OpenHow.Truncate", "OpenHow.Append", "OpenHow.CreateNew",
+        "OpenHow.ReadWriteNoFollow", "OpenHow.ReadWriteCreateNew", "OpenHow.ReadWriteCreateTrunc",
+    ]
+}
+
+fn win32_danger_symbols() -> Vec<str> {
+    [
+        "DeleteFile", "DeleteFileA", "DeleteFileW", "DeleteFileTransacted", "DeleteFileTransactedA", "DeleteFileTransactedW",
+        "RemoveDirectory", "RemoveDirectoryA", "RemoveDirectoryW", "RemoveDirectoryTransacted", "RemoveDirectoryTransactedA", "RemoveDirectoryTransactedW",
+        "MoveFile", "MoveFileA", "MoveFileW", "MoveFileEx", "MoveFileExA", "MoveFileExW",
+        "MoveFileWithProgress", "MoveFileWithProgressA", "MoveFileWithProgressW",
+        "MoveFileTransacted", "MoveFileTransactedA", "MoveFileTransactedW",
+        "ReplaceFile", "ReplaceFileA", "ReplaceFileW", "CopyFile", "CopyFileA", "CopyFileW",
+        "CopyFileEx", "CopyFileExA", "CopyFileExW", "CopyFile2", "SetFileInformationByHandle",
+        "SetEndOfFile", "SHFileOperation", "SHFileOperationA", "SHFileOperationW",
+        "SHEmptyRecycleBin", "SHEmptyRecycleBinA", "SHEmptyRecycleBinW", "IFileOperation",
+        "SHDeleteKey", "SHDeleteKeyA", "SHDeleteKeyW", "SHDeleteValue", "SHDeleteValueA", "SHDeleteValueW",
+        "RegSetValue", "RegSetValueA", "RegSetValueW", "RegSetValueEx", "RegSetValueExA", "RegSetValueExW",
+        "RegSetKeyValue", "RegSetKeyValueA", "RegSetKeyValueW",
+        "RegDeleteValue", "RegDeleteValueA", "RegDeleteValueW",
+        "RegDeleteKey", "RegDeleteKeyA", "RegDeleteKeyW", "RegDeleteKeyEx", "RegDeleteKeyExA", "RegDeleteKeyExW",
+        "RegDeleteKeyValue", "RegDeleteKeyValueA", "RegDeleteKeyValueW",
+        "RegDeleteTree", "RegDeleteTreeA", "RegDeleteTreeW",
+        "RegCreateKey", "RegCreateKeyA", "RegCreateKeyW", "RegCreateKeyEx", "RegCreateKeyExA", "RegCreateKeyExW",
+        "RegCreateKeyTransacted", "RegCreateKeyTransactedA", "RegCreateKeyTransactedW",
+        "RegRestoreKey", "RegRestoreKeyA", "RegRestoreKeyW", "RegReplaceKey", "RegReplaceKeyA", "RegReplaceKeyW",
+        "RegSaveKey", "RegSaveKeyA", "RegSaveKeyW", "RegSaveKeyEx", "RegSaveKeyExA", "RegSaveKeyExW",
+        "RegRenameKey",
+    ]
+}
+
+fn in_spans(pos: u64, spans: [Span]) -> bool {
+    for sp in spans {
+        if pos >= sp.start && pos <= sp.end { return true }
+    }
+    false
+}
+
+/// Return the opening `{` index of a `fn` body, skipping `needs { ... }` and `fails { ... }` clauses.
+fn fn_body_open(code: str, fn_idx: u64) -> Option<u64> {
+    let paren = std.text.find_from(code, "(", fn_idx) catch { std.NotFound { .. } => return .None }
+    let close_paren = matching_delim(code, paren, 40, 41)
+    let j = close_paren + 1
+    while j < code.len() {
+        let c = byte_at(code, j)
+        if c == 123 { return .Some(j) }
+        if matches_word(code, j, "needs") || matches_word(code, j, "fails") || matches_word(code, j, "from") {
+            let clause = std.text.find_from(code, "{", j) catch { std.NotFound { .. } => return .None }
+            let clause_end = matching_delim(code, clause, 123, 125)
+            j = clause_end + 1
+            continue
+        }
+        j = j + 1
+    }
+    .None
+}
+
+fn safe_test_spans(code: str, is_test_file: bool) -> Vec<Span> {
+    let out = Vec.new<Span>()
+    let i: u64 = 0
+    while i < code.len() {
+        if matches_word(code, i, "test") {
+            let j = i + 4
+            while j < code.len() && is_ws(byte_at(code, j)) { j = j + 1 }
+            if j < code.len() && byte_at(code, j) == 34 {
+                let k = j + 1
+                while k < code.len() && byte_at(code, k) != 34 { k = k + 1 }
+                j = k + 1
+                while j < code.len() && (is_ws(byte_at(code, j)) || byte_at(code, j) == 10) { j = j + 1 }
+                if j < code.len() && byte_at(code, j) == 123 {
+                    let close = matching_delim(code, j, 123, 125)
+                    let body = sub(code, j, close + 1)
+                    if body.contains("MemFs") || body.contains("TempDir") {
+                        out.push(Span { start: j, end: close })
+                    }
+                    i = j + 1
+                    continue
+                }
+            }
+        } else if is_test_file && matches_word(code, i, "fn") {
+            let .Some(open) = fn_body_open(code, i) else { break }
+            let sig = sub(code, i, open)
+            if sig.contains("TempDir") {
+                let close = matching_delim(code, open, 123, 125)
+                out.push(Span { start: open, end: close })
+                i = close + 1
+                continue
+            }
+        }
+        i = i + 1
+    }
+    out
+}
+
+fn candidate_fn_spans(code: str, orig_no_comments: str) -> Vec<Span> {
+    let out = Vec.new<Span>()
+    let i: u64 = 0
+    while i < code.len() {
+        if matches_word(code, i, "fn") {
+            let j = i + 2
+            while j < code.len() && is_ws(byte_at(code, j)) { j = j + 1 }
+            if matches_word(code, j, "remove_candidate") {
+                let .Some(open) = fn_body_open(code, i) else { break }
+                let close = matching_delim(code, open, 123, 125)
+                let orig_body = sub(orig_no_comments, open, close + 1)
+                if orig_body.contains(".worktrees/_candidate") || orig_body.contains(".worktrees\\_candidate") {
+                    out.push(Span { start: open, end: close })
+                }
+                i = close + 1
+                continue
+            }
+        }
+        i = i + 1
+    }
+    out
+}
+
+fn scan_symbol_list(code: str, syms: [str]) -> Vec<(u64, str)> {
+    let hits = Vec.new<(u64, str)>()
+    for sym in syms {
+        let i: u64 = 0
+        while i < code.len() {
+            let at = std.text.find_from(code, sym, i) catch { std.NotFound { .. } => break }
+            let before_ok = at == 0 || !is_ident(byte_at(code, at - 1))
+            let end = at + sym.len()
+            let after_ok = end >= code.len() || !is_ident(byte_at(code, end))
+            if before_ok && after_ok { hits.push((at, sym.clone())) }
+            i = at + sym.len()
+        }
+    }
+    hits
+}
+
+fn check_deletion_gateway(rel: str, text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let p = rel.replace("\\", "/")
+    if !p.ends_with(".blood") || p.starts_with("platform/") { return out }
+    let code = strip_blood(text, true)
+    for (pos, sym) in scan_symbol_list(code, win32_danger_symbols()) {
+        out.push("${rel}:${line_of(text, pos)}: Win32 symbol '${sym}' allowed only in platform/.")
+    }
+    let test_spans = safe_test_spans(code, p.ends_with("_tests.blood"))
+    let cand_spans = if p == "tools/integrate.blood" {
+        candidate_fn_spans(code, strip_blood(text, false))
+    } else { Vec.new<Span>() }
+    for (pos, sym) in scan_symbol_list(code, fs_mut_symbols()) {
+        if in_spans(pos, test_spans) { continue }
+        if sym == "Fs.remove_tree" && in_spans(pos, cand_spans) { continue }
+        out.push("${rel}:${line_of(text, pos)}: '${sym}' allowed only in platform/ (or tests using MemFs/TempDir).")
+    }
+    out
+}
