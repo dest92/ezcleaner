@@ -1,0 +1,86 @@
+namespace uix
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Scan
+    Step
+    Toggle { ix: u64 }
+    Light { on: bool }
+    ToggleLight
+    Quit
+}
+
+pub struct Row {
+    pub name: str
+    pub bytes: u64
+    pub picked: bool = true
+}
+
+pub struct State {
+    pub rows: Vec<Row> = []
+    pub done: u64 = 0
+    pub todo: u64 = 0
+    pub light: bool = false
+}
+
+pub fn theme_of(s: State) -> ui.tokens.Theme { if s.light { .Light } else { .Dark } }
+
+fn draw_row(r: Row, ix: u64, th: ui.tokens.Theme, mut v: ui.View<Msg>) {
+    v.row_ix(ix, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        let state: ui.kit.CheckState = if r.picked { .Checked } else { .Unchecked }
+        ui.kit.checkbox(mut v, "pick", r.name, state, Msg.Toggle { ix }, th)
+        v.spacer("gap", .Fill, .Hug)
+        v.text("size", "${r.bytes} B", ui.StyleId.none())
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = if s.light { ui.Theme.light() } else { ui.Theme.dark() }
+    let page = v.style(ui.Style { bg: .Some(t.bg), color: .Some(t.text), pad: ui.Insets.all(16.0) })
+    let card = v.style(ui.Style { bg: .Some(t.surface), radius: 8.0, pad: ui.Insets.all(8.0) })
+    let th = theme_of(s)
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: page }) { mut v =>
+        v.label("Cleanup")
+        ui.kit.switch(mut v, "light", "Light theme", s.light, Msg.ToggleLight, th)
+        let frac: f32 = if s.todo == 0 { 0.0 } else { s.done.to_f64().to_f32() / s.todo.to_f64().to_f32() }
+        ui.kit.progress_bar(mut v, "progress", frac, 0.0, th)
+        v.scroll("list", ui.Box { h: .Fill, gap: 4.0, style: card }) { mut v =>
+            for ix in 0..s.rows.len() { draw_row(s.rows[ix], ix, th, mut v) }
+        }
+        v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            v.button("scan", "Scan", Msg.Scan)
+            v.button("quit", "Quit", Msg.Quit)
+        }
+    }
+}
+
+/// One bounded unit of work. Keep each step short: it runs on the UI thread.
+fn scan_step(mut s: State) {
+    s.rows.push(Row { name: "item ${s.done}", bytes: s.done * 100 })
+    s.done += 1
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Scan => {
+            s.rows.clear()
+            s.done = 0
+            s.todo = 3
+            cmds.after(std.time.millis(1), Msg.Step)
+        }
+        .Step => {
+            if s.done < s.todo { scan_step(mut s) }
+            if s.done < s.todo { cmds.after(std.time.millis(1), Msg.Step) }
+        }
+        .Toggle { ix } => s.rows[ix].picked = !s.rows[ix].picked
+        .Light { on } => s.light = on
+        .ToggleLight => s.light = !s.light
+        .Quit => cmds.quit()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.app.run("Cleanup", 480.0, 640.0, State {}, draw, on)
+    }
+}
