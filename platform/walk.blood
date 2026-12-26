@@ -207,9 +207,8 @@ priv fn count(mut walk: Walk, dir: Dir, e: Entry, mut total: core.Total, mut ski
     if !grouped { found(mut walk, 1, e.bytes) }
 }
 
-/// Adds a row, unless its group is already out.
+/// Adds a row. `plan_cut` takes it back when its group turns out to be disqualified.
 priv fn offer(mut walk: Walk, path: str, name: str, place: u64, seen: Seen, dir: bool) {
-    if walk.seen.category.grouped() && walk.tainted is .Some(_) { return }
     let row = Row { category: walk.seen.category, path: path.clone(), bytes: if dir { 0 } else { seen.bytes } }
     walk.plan.items.push(Item { row, name: name.clone(), place, seen, dir })
 }

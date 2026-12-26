@@ -38,6 +38,7 @@ test "t0047 a change before the first row leaves every row" {
         let cases: Vec<(str, str, core.Reason)> = [
             ("pending", "\\??\\@\\1", .Pending), ("pending", "*1\\??\\@", .Pending), ("pending", "what", .Pending),
             ("running", "Chrome.EXE", .Active), ("unreadable", "", .Active), ("documents", "@", .Personal),
+            ("unlisted", "", .Pending), ("unsynced", "", .Personal), ("redirected", "", .Unsafe),
         ]
         for i in 0..cases.len() {
             let (what, target, why) = cases[i]
@@ -99,5 +100,26 @@ test "t0047 a restart entry for a new name inside a group keeps that group only"
         } { regressions.run.clean(y, w, d, [.Temp]) }
         assert r.of("a\\x")? == .Skipped(.Pending) && r.of("b\\x")? == .Requested
         assert regressions.run.there("${dir}\\a\\x") && !regressions.run.there("${dir}\\b\\x")
+    }
+}
+
+@target(os: "windows")
+test "t0047 a restart entry for one thumbnail file keeps that file only" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        let dir = "${y.path}\\AppData\\Local\\Microsoft\\Windows\\Explorer"
+        for f in ["thumbcache_16.db", "thumbcache_32.db", "iconcache_16.db"] { regressions.run.put("${dir}\\${f}")? }
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        let r: regressions.run.Ran = provide {
+            regressions.run.Plot.Act("pending", "\\??\\${dir}\\thumbcache_16.db", 0, w.share())
+        } { regressions.run.clean(y, w, d, [.Thumbnails]) }
+        assert r.rows.len() == 2 && r.of("_16.db")? == .Skipped(.Pending) && r.of("_32.db")? == .Requested
+        assert regressions.run.there("${dir}\\iconcache_16.db") && regressions.run.there("${dir}\\thumbcache_16.db")
+        assert !regressions.run.there("${dir}\\thumbcache_32.db")
     }
 }

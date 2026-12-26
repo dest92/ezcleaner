@@ -101,18 +101,20 @@ test "t0045 one changed file keeps its whole Temp group and no other" {
         for late in [false, true] {
             let y = regressions.run.yard(regressions.run.made(t.path(), "${late}")?)?
             let dir = "${y.path}\\AppData\\Local\\Temp"
-            for f in ["a\\mine", "a\\near", "b\\other"] { regressions.run.put("${dir}\\${f}")? }
+            for f in ["a\\early", "a\\mine", "a\\near", "b\\other"] { regressions.run.put("${dir}\\${f}")? }
             let w = regressions.run.world(regressions.run.World {})
             defer regressions.run.release(move w)
             let d = regressions.journal.disk(regressions.journal.Disk {})
             defer regressions.journal.release(move d)
-            let at: u64 = if late { 1 } else { 0 }
+            let at: u64 = if late { 3 } else { 0 }
             let r: regressions.run.Ran = provide { regressions.run.Plot.Act("rewritten", "${dir}\\a\\mine", at, w.share()) } {
                 regressions.run.clean(y, w, d, [.Temp])
             }
             assert r.of("a\\mine")? is .Skipped && r.of("a\\near")? is .Skipped && r.of("b\\other")? == .Requested
             assert regressions.run.there("${dir}\\a\\mine") && regressions.run.there("${dir}\\a\\near")
             assert !regressions.run.there("${dir}\\b\\other")
+            // Known before the first batch, the change saves the whole group.
+            assert regressions.run.there("${dir}\\a\\early") == !late
         }
     }
 }
@@ -134,9 +136,28 @@ test "t0045 a file that appears in a confirmed group or empty folder keeps it" {
             let r: regressions.run.Ran = provide { regressions.run.Plot.Act("late", "${dir}\\empty", 0, w.share()) } {
                 regressions.run.clean(y, w, d, [c])
             }
-            assert r.of("\\empty")? == .Skipped(.Changed) && regressions.run.there("${dir}\\empty\\late")
+            assert r.of("\\empty")? == .Skipped(.Changed) && regressions.run.there("${dir}\\empty\\zz-late")
             // A cache loses its other rows, a Temp group none.
             assert regressions.run.there("${dir}\\old") == (c is .Temp)
         }
+    }
+}
+
+@target(os: "windows")
+test "t0045 one more file at the end of a group keeps all of it" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        let dir = "${y.path}\\AppData\\Local\\Temp\\a"
+        regressions.run.put("${dir}\\old")?
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        let r: regressions.run.Ran = provide { regressions.run.Plot.Act("late", dir, 0, w.share()) } {
+            regressions.run.clean(y, w, d, [.Temp])
+        }
+        assert r.of("\\old")? == .Skipped(.Changed) && regressions.run.there("${dir}\\old")
     }
 }

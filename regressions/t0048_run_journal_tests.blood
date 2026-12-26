@@ -19,6 +19,8 @@ test "t0048 whichever write or flush fails, every file that went is known or rep
             let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Shader]) }
             let gone = 3 - std.sys.Fs.list(dir)?.len()
             assert gone == (if step < 6 { 0 } else { 3 })
+            // Without a started journal there is no run at all.
+            assert r.outcomes.len() == (if step < 4 { 0 } else { 3 })
             assert r.stopped == (if step == 8 { .None } else { .Some(platform.Stop.Journal) })
             // The power goes too, with nothing of the last write on disk.
             let end = regressions.journal.told(regressions.journal.after_cut(d, 0)).get()?
@@ -44,6 +46,26 @@ test "t0048 a full disk cannot reserve, and does not matter after that" {
             assert r.stopped == (if short == 1 { .Some(platform.Stop.Journal) } else { .None })
             assert regressions.run.there(file) == (short == 1)
         }
+    }
+}
+
+@target(os: "windows")
+test "t0048 a clock step before a batch leaves no intent behind" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        regressions.run.put("${y.path}\\AppData\\Local\\D3DSCache\\a")?
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        let r: regressions.run.Ran = provide { regressions.run.Plot.Act("clock", "", 1, w.share()) } {
+            regressions.run.clean(y, w, d, [.Shader])
+        }
+        assert r.stopped == .Some(.Clock) && r.outcomes == [platform.Outcome.Unattempted]
+        // The reservation and the start, each with its flush.
+        assert std.sync.Shared.with_mutex(d, { mut s => s.ops }) == 4
     }
 }
 

@@ -69,9 +69,11 @@ test "t0027 a running program, a loaded DLL, a working folder and an open file k
             assert r.of(f)? == .Skipped(.Busy) && regressions.run.there("${local}\\Temp\\${f}")
         }
         assert r.of("free\\a")? == .Requested && !regressions.run.there("${local}\\Temp\\free\\a")
-        // A view without a handle only shows when Windows refuses. One question before the open
-        // and one before the deletion, for each of the two rows: nothing is tried twice.
+        // A view without a handle only shows when Windows refuses.
         assert r.of("\\view")? == .Skipped(.Denied) && regressions.run.there("${local}\\D3DSCache\\view")
         assert r.of("\\near")? == .Requested && !regressions.run.there("${local}\\D3DSCache\\near")
+        // One question for each object tested in Temp (2 cwd, 2 dll, 2 exe, 2 free, 1 open), and two
+        // for each of the three rows that were opened to be deleted: nothing is tried twice.
+        assert std.sync.Shared.with_mutex(w, { mut s => s.fenced }) == 15
     }
 }

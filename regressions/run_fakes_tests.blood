@@ -11,11 +11,14 @@ pub struct World {
     pub running: Vec<str> = []
     pub pending: Vec<str> = []
     pub unreadable: bool = false
+    pub unlisted: bool = false
+    pub unsynced: bool = false
+    pub redirected: bool = false
     pub elevated: bool = false
     pub documents: str = ""
     /// Times the fence was asked: before an open for deletion, and again before the deletion.
     pub fenced: u64 = 0
-    /// While the first target is open: move this folder away, and save a file in it by renaming.
+    /// While the parents of the first row are held: move this folder away, and save a file in it by renaming.
     pub probe: str = ""
     pub moved: bool = false
     pub saved: bool = false
@@ -46,9 +49,13 @@ pub layer platform.Machine.Told(move w: std.sync.Shared<std.sync.Mutex<World>>):
         std.sync.Shared.with_mutex(w, { mut s => s.running.clone() })
     }
     fn pending() -> Vec<platform.Target> fails { platform.Unreadable } {
+        if std.sync.Shared.with_mutex(w, { mut s => s.unlisted }) { fail platform.Unreadable {} }
         [platform.pending_target(raw) for raw in std.sync.Shared.with_mutex(w, { mut s => s.pending.clone() })]
     }
-    fn sync_roots() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn sync_roots() -> Vec<str> fails { platform.Unreadable } {
+        if std.sync.Shared.with_mutex(w, { mut s => s.unsynced }) { fail platform.Unreadable {} }
+        []
+    }
     fn elevated() -> bool fails { platform.Unreadable } { std.sync.Shared.with_mutex(w, { mut s => s.elevated }) }
     ..
 }
@@ -59,7 +66,9 @@ pub layer platform.Folders.Home(home: str, move w: std.sync.Shared<std.sync.Mute
 
     fn known(f: platform.Folder, _fallback: bool) -> str fails { platform.NoFolder } {
         match f {
-            .Local => "${home}\\AppData\\Local",
+            .Local => if std.sync.Shared.with_mutex(w, { mut s => s.redirected }) { "${home}\\Other" } else {
+                "${home}\\AppData\\Local"
+            },
             .Roaming => "${home}\\AppData\\Roaming",
             .Documents => {
                 let d = std.sync.Shared.with_mutex(w, { mut s => s.documents.clone() })
@@ -79,8 +88,8 @@ priv layer platform.Fence.Count(move w: std.sync.Shared<std.sync.Mutex<World>>):
     fn holds(way: [platform.FileId]) -> bool {
         let n = std.sync.Shared.with_mutex(w, { mut s => s.fenced += 1; s.fenced })
         let probe = std.sync.Shared.with_mutex(w, { mut s => s.probe.clone() })
-        // The second question about a row comes with its target and all its parents held.
-        if n == 2 && !probe.is_empty() {
+        // Before the target is open, because an open child alone also keeps its folder in place.
+        if n == 1 && !probe.is_empty() {
             let moved = (try std.sys.Fs.rename(probe, "${probe}-away")).is_ok()
             let saved = (try std.sys.Fs.write("${probe}\\new", [2])).is_ok()
                 && (try std.sys.Fs.rename("${probe}\\new", "${probe}\\saved")).is_ok()
@@ -125,6 +134,9 @@ priv fn act(what: str, target: str, w: std.sync.Shared<std.sync.Mutex<World>>) n
         "pending" => std.sync.Shared.with_mutex(w, { mut s => s.pending = [target.clone()] }),
         "running" => std.sync.Shared.with_mutex(w, { mut s => s.running = [target.clone()] }),
         "unreadable" => std.sync.Shared.with_mutex(w, { mut s => s.unreadable = true }),
+        "unlisted" => std.sync.Shared.with_mutex(w, { mut s => s.unlisted = true }),
+        "unsynced" => std.sync.Shared.with_mutex(w, { mut s => s.unsynced = true }),
+        "redirected" => std.sync.Shared.with_mutex(w, { mut s => s.redirected = true }),
         "elevated" => std.sync.Shared.with_mutex(w, { mut s => s.elevated = true }),
         "documents" => std.sync.Shared.with_mutex(w, { mut s => s.documents = target.clone() }),
         "clock" => std.sync.Shared.with_mutex(w, { mut s => s.ahead_ms += 691_200_000 }),
@@ -153,7 +165,7 @@ pub fn change(what: str, f: str) needs { std.sys.Fs, std.sys.Process } fails { s
             sh("icacls \"${f[0..f.rfind("\\") ?? 0]}\" /deny *S-1-1-0:(DC)")?
             sh("icacls \"${f}\" /deny *S-1-1-0:(DE)")?
         }
-        "late" => put("${f}\\late")?,
+        "late" => put("${f}\\zz-late")?,
         "missing" => std.sys.Fs.rename(f, "${f}.gone")?,
         // The same path now leads to the same objects somewhere else.
         "junction" => {

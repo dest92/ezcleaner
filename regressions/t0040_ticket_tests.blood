@@ -137,7 +137,8 @@ test "t0040 a scan cancelled while it works gives no ticket" {
     defer regressions.cleaner.release(move w)
     provide { platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
         platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
-        assert platform.Cleaner.scan([.Temp], { _p => false })?.ticket is .None
+        let p = platform.Cleaner.scan([.Temp, .Shader], { p => p.category is .Temp })?
+        assert p.ticket is .None && p.rows.len() == 2
     }
     assert regressions.cleaner.ran(w).is_empty()
 }
