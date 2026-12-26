@@ -1,0 +1,171 @@
+/// The registry of the current user, and the only file able to change a setting of Windows.
+/// The lock is checked in the functions that do it, right before the calls.
+namespace platform
+
+/// Off until the Orchestrator releases the settings. Nothing else opens it, not even a test.
+priv const SETTINGS_UNLOCKED: bool = false
+
+// HKEY_CURRENT_USER
+priv const CURRENT_USER: i64 = -2_147_483_647
+// KEY_QUERY_VALUE, then with KEY_SET_VALUE, both with KEY_WOW64_64KEY.
+priv const LOOK: u32 = 0x101
+priv const CHANGE: u32 = 0x103
+priv const VALUE_BYTES: u64 = 64
+
+/// Every call that changes a setting or tells programs about it.
+priv shareable extern service SettingsApi {
+    fn set_value(key: u64, @ptr name: [u16], reserved: u32, kind: u32, @ptr data: [u8], bytes: u32) -> i32
+        = "RegSetValueExW";
+    fn delete_value(key: u64, @ptr name: [u16]) -> i32 = "RegDeleteValueW";
+    fn flush_key(key: u64) -> i32 = "RegFlushKey";
+    fn set_pointer(action: u32, zero: u32, @ptr values: [u32], flags: u32) -> i32 = "SystemParametersInfoW";
+    fn tell(window: i64, message: u32, zero: u64, @ptr area: [u16], flags: u32, wait_ms: u32,
+        mut result: Cell) -> i64 = "SendMessageTimeoutW";
+}
+
+pub layer Registry.Win: Registry needs { Kernel32, Advapi32, Userenv, User32, SettingsApi } {
+    fn unlocked() -> bool { SETTINGS_UNLOCKED }
+
+    fn user() -> Vec<u8> fails { Why } { user_sid()? }
+
+    fn managed(t: core.Tweak) -> bool fails { Why } {
+        for (key, name) in t.policies() {
+            for hive in [CURRENT_USER, LOCAL_MACHINE] {
+                if policy_set(hive, key, name)? { return true }
+            }
+        }
+        false
+    }
+
+    fn contrast() -> bool fails { Why } {
+        // HIGHCONTRASTW: its size, the flags, then a pointer that is not followed.
+        let data: Vec<u64> = [16, 0]
+        // SPI_GETHIGHCONTRAST, HCF_HIGHCONTRASTON
+        if User32.get_params(0x42, 16, mut data, 0) == 0 { fail Why.Unreadable }
+        (data[0] >> 32) & 1 != 0
+    }
+
+    fn read(t: core.Tweak, spot: u64) -> Option<core.Value> fails { Why } {
+        let s = spot_of(t, spot)?
+        let key = open_user_key(s.key, LOOK)?
+        defer close_key(key)
+        stored(key, s.name)?
+    }
+
+    fn write(t: core.Tweak, spot: u64, v: Option<core.Value>) fails { Why } { change(t, spot, v)? }
+
+    fn flush(t: core.Tweak) fails { Why } { flush_keys(t)? }
+
+    fn announce(t: core.Tweak, now: Vec<Option<core.Value>>) -> core.See { tell_programs(t, now) }
+}
+
+priv fn spot_of(t: core.Tweak, spot: u64) -> core.Spot fails { Why } {
+    let all = t.spots()
+    if spot >= all.len() { fail Why.Unexpected }
+    core.Spot { key: all[spot].key.clone(), name: all[spot].name.clone(), on: all[spot].on.clone() }
+}
+
+/// Opens a key that exists. This call cannot create one.
+priv fn open_user_key(path: str, access: u32) -> u64 needs { Advapi32 } fails { Why } {
+    let wide = std.sys.utf8_to_utf16_nul(path)
+    let key = Cell {}
+    let code = Advapi32.open_key(CURRENT_USER, wide.view_of(), 0, access, mut key)
+    // ERROR_FILE_NOT_FOUND
+    if code != 0 { fail if code == 2 { Why.Missing } else { Why.Unreadable } }
+    key.value
+}
+
+/// The bytes as stored. `RegGetValueW` would add a missing terminator.
+priv fn stored(key: u64, name: str) -> Option<core.Value> needs { Advapi32 } fails { Why } {
+    let wide = std.sys.utf8_to_utf16_nul(name)
+    let data: Vec<u8> = Vec.filled<u8>(VALUE_BYTES, 0)
+    let kind = Dword {}
+    let size = Dword { value: VALUE_BYTES.to_u32() }
+    let code = Advapi32.query(key, wide.view_of(), 0, mut kind, mut data, mut size)
+    if code == 2 { return .None }
+    // ERROR_MORE_DATA: longer than anything we accept.
+    if code == 234 { fail Why.Unexpected }
+    if code != 0 || size.value.to_u64() > VALUE_BYTES { fail Why.Unreadable }
+    .Some(core.Value { kind: kind.value, data: [b for b in data[0..size.value.to_u64()]] })
+}
+
+/// Any value there counts, whatever it says. One that cannot be read is not "no policy".
+priv fn policy_set(hive: i64, path: str, name: str) -> bool needs { Advapi32 } fails { Why } {
+    let wide = std.sys.utf8_to_utf16_nul(path)
+    let key = Cell {}
+    let code = Advapi32.open_key(hive, wide.view_of(), 0, LOOK, mut key)
+    if code == 2 { return false }
+    if code != 0 { fail Why.Unreadable }
+    defer close_key(key.value)
+    try { stored(key.value, name)? is .Some } catch { Why.Unexpected => true, _ => ? }
+}
+
+/// The one function that changes a value: the lock, the table, then the call.
+priv fn change(t: core.Tweak, spot: u64, v: Option<core.Value>) needs { Advapi32, SettingsApi } fails { Why } {
+    if !SETTINGS_UNLOCKED { fail Why.Locked }
+    let s = spot_of(t, spot)?
+    if !s.permits(v) { fail Why.Unexpected }
+    let key = open_user_key(s.key, CHANGE)?
+    defer close_key(key)
+    let name = std.sys.utf8_to_utf16_nul(s.name)
+    let code = match v {
+        .Some(x) => SettingsApi.set_value(key, name.view_of(), 0, x.kind, x.data.view_of(), x.data.len().to_u32()),
+        .None => SettingsApi.delete_value(key, name.view_of()),
+    }
+    if code != 0 { fail Why.Unwritable }
+}
+
+/// Every spot of a setting lives in one key.
+priv fn flush_keys(t: core.Tweak) needs { Advapi32, SettingsApi } fails { Why } {
+    if !SETTINGS_UNLOCKED { fail Why.Locked }
+    let key = open_user_key(spot_of(t, 0)?.key, LOOK)?
+    defer close_key(key)
+    if SettingsApi.flush_key(key) != 0 { fail Why.Unwritable }
+}
+
+/// Never fails: the setting is stored by now, and a sign-out shows it in any case.
+priv fn tell_programs(t: core.Tweak, now: Vec<Option<core.Value>>) -> core.See needs { SettingsApi } {
+    if !SETTINGS_UNLOCKED { return .SignOut }
+    if t == .Dark {
+        let area = std.sys.utf8_to_utf16_nul("ImmersiveColorSet")
+        let result = Cell {}
+        // HWND_BROADCAST, WM_SETTINGCHANGE, SMTO_ABORTIFHUNG
+        let _ = SettingsApi.tell(0xFFFF, 0x1A, 0, area.view_of(), 2, 200, mut result)
+    }
+    if t == .Mouse {
+        // Absent values have no documented number, so only a sign-out applies them.
+        match pointer(now) {
+            .None => return .SignOut,
+            .Some(p) => {
+                // SPI_SETMOUSE, SPIF_SENDCHANGE. Not SPIF_UPDATEINIFILE: the values are stored already.
+                if SettingsApi.set_pointer(4, 0, p.view_of(), 2) == 0 { return .SignOut }
+            }
+        }
+    }
+    t.see()
+}
+
+/// The order Windows wants: both thresholds, then the speed.
+priv fn pointer(now: Vec<Option<core.Value>>) -> Option<Vec<u32>> {
+    let out: Vec<u32> = []
+    for i in [1u64, 2, 0] {
+        match core.number(now[i]) { .Some(n) => out.push(n), .None => return .None }
+    }
+    .Some(out)
+}
+
+/// The SID of this process. TOKEN_USER is a pointer and the attributes, then the SID itself.
+priv fn user_sid() -> Vec<u8> needs { Kernel32, Userenv } fails { Why } {
+    let token = Cell {}
+    // TOKEN_QUERY
+    if Userenv.open_token(Kernel32.current_process(), 8, mut token) == 0 { fail Why.Unreadable }
+    defer close_token(token.value)
+    let data: Vec<u8> = Vec.filled<u8>(256, 0)
+    let size = Dword {}
+    // TokenUser
+    if Userenv.token_info(token.value, 1, mut data, 256, mut size) == 0 { fail Why.Unreadable }
+    // A SID is 8 bytes and 4 for each of its at most 15 parts, whose count is in its second byte.
+    let end = 24 + 4 * data[17].to_u64()
+    if data[16] != 1 || data[17] == 0 || data[17] > 15 || size.value.to_u64() != end { fail Why.Unreadable }
+    [b for b in data[16..end]]
+}

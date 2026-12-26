@@ -1,0 +1,50 @@
+/// t0070 (contract S13): the exact values that may ever be written, and those we may find.
+namespace regressions.t0070
+
+test "t0070 the table holds these seven values and nothing else" {
+    let seen: Vec<str> = []
+    for t in core.every_tweak() {
+        for s in t.spots() { seen.push("${s.key}|${s.name}|${s.on.kind}|${s.on.data[0]}|${s.on.data.len()}") }
+    }
+    assert seen == [
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced|HideFileExt|4|0|4",
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced|Hidden|4|1|4",
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize|AppsUseLightTheme|4|0|4",
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize|SystemUsesLightTheme|4|0|4",
+        "Control Panel\\Mouse|MouseSpeed|1|48|4",
+        "Control Panel\\Mouse|MouseThreshold1|1|48|4",
+        "Control Panel\\Mouse|MouseThreshold2|1|48|4",
+    ]
+}
+
+priv fn permits(t: core.Tweak, kind: u32, data: Vec<u8>) -> bool {
+    t.spots()[0].permits(.Some(core.Value { kind, data: data.clone() }))
+}
+
+test "t0070 only documented types and data are permitted" {
+    for t in core.every_tweak() { for s in t.spots() { assert s.permits(.None) && s.permits(.Some(s.on.clone())) } }
+    assert permits(.Extensions, 4, [1, 0, 0, 0]) && !permits(.Extensions, 4, [2, 0, 0, 0])
+    assert permits(.Hidden, 4, [2, 0, 0, 0]) && !permits(.Hidden, 4, [3, 0, 0, 0])
+    assert !permits(.Dark, 4, [2, 0, 0, 0])
+    // Another type, another length, or anything in the upper bytes.
+    let odd: Vec<Vec<u8>> = [[], [1], [1, 0, 0], [1, 0, 0, 0, 0], [1, 1, 0, 0], [1, 0, 1, 0], [1, 0, 0, 1]]
+    for data in odd { assert !permits(.Extensions, 4, data) }
+    assert !permits(.Extensions, 11, [1, 0, 0, 0]) && !permits(.Extensions, 1, [0x31, 0, 0, 0])
+    // Text: one to four digits, at most one terminator, at the end.
+    let good: Vec<Vec<u8>> = [[0x31, 0], [0x31, 0, 0, 0], [0x31, 0, 0x32, 0, 0x33, 0, 0x34, 0, 0, 0]]
+    for data in good { assert permits(.Mouse, 1, data) }
+    let bad: Vec<Vec<u8>> = [[], [0, 0], [0x31], [0x31, 1], [0x2D, 0, 0x31, 0], [0x3A, 0], [0x2F, 0], [0x31, 0, 0, 0, 0, 0],
+        [0x31, 0, 0, 0, 0x31, 0], [0x31, 0, 0x32, 0, 0x33, 0, 0x34, 0, 0x35, 0]]
+    for data in bad { assert !permits(.Mouse, 1, data) }
+    assert !permits(.Mouse, 2, [0x31, 0]) && !permits(.Mouse, 4, [1, 0, 0, 0])
+}
+
+test "t0070 the policies and what the user has to do" {
+    let names: Vec<str> = []
+    for t in core.every_tweak() { for (key, name) in t.policies() { names.push("${key.split("\\").len()}${name}") } }
+    assert names == ["6NoFolderOptions", "6NoFolderOptions", "6NoThemesTab", "6NoDispAppearancePage", "6NoColorChoice"]
+    assert core.Tweak.Extensions.see() == .NewWindow && core.Tweak.Hidden.see() == .NewWindow
+    assert core.Tweak.Dark.see() == .Reopen && core.Tweak.Mouse.see() == .Now
+    assert core.number(regressions.settings.text("10")) == .Some(10u32) && core.number(.None) is .None
+    assert core.number(regressions.settings.dword(1)) is .None
+}

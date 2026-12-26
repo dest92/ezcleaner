@@ -1,0 +1,151 @@
+/// The records of the settings: two slots for each, one sector per record. A new record
+/// replaces the older one, so the last one survives whatever happens to the write.
+namespace platform
+
+pub const SETTINGS_BYTES: u64 = 4_096
+priv const SLOT: u64 = 512
+// "EZS" and the format version, little endian.
+priv const SETTINGS_MAGIC: u64 = 0x0153_5A45
+priv const USER_AT: u64 = 40
+priv const USER_BYTES: u64 = 68
+priv const CELLS_AT: u64 = 112
+priv const CELL: u64 = 24
+
+@derive(Copy, Eq)
+priv enum State { Open, On, Closed, Stuck }
+
+priv struct Rec {
+    seq: u64
+    tweak: core.Tweak
+    state: State
+    user: Vec<u8>
+    before: Vec<Option<core.Value>>
+    after: Vec<Option<core.Value>>
+}
+
+/// `Hurt` is a usable record next to a damaged slot.
+priv enum Last { Nothing, Clean { r: Rec }, Hurt { r: Rec }, Damaged }
+
+priv fn State.code(s: State) -> u64 { match s { .Open => 1, .On => 2, .Closed => 3, .Stuck => 4 } }
+
+priv fn tweak_code(t: core.Tweak) -> u64 { match t { .Extensions => 0, .Hidden => 1, .Dark => 2, .Mouse => 3 } }
+
+/// What `t` becomes.
+priv fn target(t: core.Tweak) -> Vec<Option<core.Value>> { [.Some(s.on.clone()) for s in t.spots()] }
+
+priv fn push_word(mut out: Vec<u8>, v: u64) { for i in 0..8u64 { out.push((v >> (8 * i) & 0xFF).to_u8()) } }
+
+priv fn seal(r: Rec) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for v in [SETTINGS_MAGIC, r.seq, tweak_code(r.tweak), r.state.code(), r.user.len()] { push_word(mut out, v) }
+    for b in r.user { out.push(b) }
+    out.resize_u8(CELLS_AT, 0)
+    for all in [r.before.clone(), r.after.clone()] {
+        for v in all {
+            let end = out.len() + CELL
+            if v is .Some(x) {
+                push_word(mut out, 1 | (x.data.len() << 8) | (x.kind.to_u64() << 32))
+                for b in x.data { out.push(b) }
+            }
+            out.resize_u8(end, 0)
+        }
+    }
+    out.resize_u8(SLOT - 8, 0)
+    let sum = std.hash.xxh64(out.view_of(), 0)
+    push_word(mut out, sum)
+    out
+}
+
+/// `.None` unless every byte, the checksum too, is as `seal` writes it, for this setting and this slot, and
+/// every value in it is one the table permits.
+priv fn unseal(raw: [u8], t: core.Tweak, slot: u64) -> Option<Rec> {
+    let user_len = word(raw, 32)
+    let seq = word(raw, 8)
+    if user_len == 0 || user_len > USER_BYTES || seq % 2 != slot || seq == std.u64.MAX { return .None }
+    let state: Option<State> = .None
+    for s in [State.Open, State.On, State.Closed, State.Stuck] { if s.code() == word(raw, 24) { state = .Some(s) } }
+    let n = t.spots().len()
+    let user: Vec<u8> = [b for b in raw[USER_AT..USER_AT + user_len]]
+    let before: Vec<Option<core.Value>> = [cell(raw, CELLS_AT + i * CELL) for i in 0..n]
+    let after: Vec<Option<core.Value>> = [cell(raw, CELLS_AT + (n + i) * CELL) for i in 0..n]
+    if !known(t, before) || !known(t, after) { return .None }
+    match state {
+        .None => .None,
+        .Some(s) => {
+            let r = Rec { seq, tweak: t, state: s, user, before, after }
+            if same_bytes(seal(r).view_of(), raw) { .Some(r) } else { .None }
+        }
+    }
+}
+
+priv fn cell(raw: [u8], at: u64) -> Option<core.Value> {
+    if raw[at] == 0 { return .None }
+    let len = raw[at + 1].to_u64()
+    // Too long is not permitted anywhere, so `known` refuses the empty stand-in.
+    let data: Vec<u8> = if len > CELL - 8 { [] } else { [b for b in raw[at + 8..at + 8 + len]] }
+    .Some(core.Value { kind: (word(raw, at) >> 32).to_u32(), data })
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+priv fn load_records() -> Vec<u8> needs { Store } fails { Why } {
+    try { Store.load()? } catch { Lost { .. } => { fail Why.Record } }
+}
+
+/// The last record of `t`, from the two slots together.
+priv fn find(t: core.Tweak) -> Last needs { Store } fails { Why } {
+    let data = load_records()?
+    // The space was never fully reserved, and no record is written before that.
+    if data.len() < SETTINGS_BYTES && blank(data.view_of()) { return .Nothing }
+    if data.len() != SETTINGS_BYTES { fail Why.Record }
+    let at = tweak_code(t) * 2 * SLOT
+    let a = data[at..at + SLOT]
+    let b = data[at + SLOT..at + 2 * SLOT]
+    match (unseal(a, t, 0), unseal(b, t, 1)) {
+        (.Some(x), .Some(y)) => {
+            // Records follow each other, so anything else is not our doing.
+            if x.seq == y.seq + 1 { .Clean(x) } else if y.seq == x.seq + 1 { .Clean(y) } else { .Damaged }
+        }
+        (.Some(x), .None) => if x.seq == 0 && blank(b) { .Clean(x) } else { alone(x) },
+        (.None, .Some(y)) => alone(y),
+        (.None, .None) => if blank(a) && blank(b) { .Nothing } else { .Damaged },
+    }
+}
+
+/// The other slot is damaged. A closed record cannot tell whether a newer change was there.
+priv fn alone(r: Rec) -> Last { if r.state == .Closed { .Damaged } else { .Hurt(r.clone()) } }
+
+priv fn mine(r: Rec, me: Vec<u8>) fails { Why } { if r.user != me { fail Why.AnotherUser } }
+
+/// Reserves the whole file on first use.
+priv fn reserve() needs { Store } fails { Why } {
+    if load_records()?.len() == SETTINGS_BYTES { return }
+    let zeros: Vec<u8> = Vec.filled<u8>(SETTINGS_BYTES, 0)
+    keep_bytes(0, zeros.view_of())?
+}
+
+priv fn empty_slots(t: core.Tweak) needs { Store } fails { Why } {
+    let zeros: Vec<u8> = Vec.filled<u8>(2 * SLOT, 0)
+    keep_bytes(tweak_code(t) * 2 * SLOT, zeros.view_of())?
+}
+
+priv fn save(r: Rec) needs { Store } fails { Why } {
+    keep_bytes((tweak_code(r.tweak) * 2 + r.seq % 2) * SLOT, seal(r).view_of())?
+}
+
+/// On disk when it returns.
+priv fn keep_bytes(at: u64, bytes: [u8]) needs { Store } fails { Why } {
+    try { Store.put(at, bytes)?; Store.flush()? } catch { Lost { .. } => { fail Why.Record } }
+}
+
+/// The next record, on disk. After a failure the caller must stop: the one before it still
+/// stands, and another write would replace it.
+priv fn advance(mut r: Rec, to: State) needs { Store } fails { Why } {
+    r.seq += 1
+    r.state = to
+    save(r)?
+}

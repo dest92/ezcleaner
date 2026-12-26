@@ -34,7 +34,7 @@ priv shareable extern service Kernel32 {
     fn next_process(snapshot: i64, @ptr mut entry: [u8]) -> i32 = "Process32NextW";
 }
 
-/// Reading the registry. There is no binding that writes.
+/// Reading the registry. What writes is `SettingsApi` in registry.blood.
 priv shareable extern service Advapi32 {
     fn registry_value(key: i64, @ptr sub: [u16], @ptr name: [u16], flags: u32, kind: u64,
         @ptr mut data: [u8], mut size: Dword) -> i32 = "RegGetValueW";
@@ -45,6 +45,13 @@ priv shareable extern service Advapi32 {
     fn value(key: u64, index: u32, @ptr mut name: [u16], mut units: Dword, reserved: u64,
         mut kind: Dword, @ptr mut data: [u8], mut size: Dword) -> i32 = "RegEnumValueW";
     fn close_key(key: u64) -> i32 = "RegCloseKey";
+    fn query(key: u64, @ptr name: [u16], reserved: u64, mut kind: Dword, @ptr mut data: [u8],
+        mut size: Dword) -> i32 = "RegQueryValueExW";
+}
+
+/// Reading one system parameter. The setter is `SettingsApi`.
+priv shareable extern service User32 {
+    fn get_params(action: u32, bytes: u32, @ptr mut out: [u64], flags: u32) -> i32 = "SystemParametersInfoW";
 }
 
 /// Known folder lookup.
@@ -63,7 +70,7 @@ priv shareable extern service Userenv {
 
 /// Every call into Windows. Each service is private, so another package can provide them for the
 /// layers here that need them, and can call none of them itself: the lock has no way around it.
-pub bundle Native = { Kernel32, Advapi32, Shell32, Userenv, JournalApi, DeleteApi }
+pub bundle Native = { Kernel32, Advapi32, Shell32, Userenv, User32, JournalApi, DeleteApi, SettingsApi }
 
 /// Real Windows: provide this bundle once in `main`. The run also wants a `Store` and a `Fence`.
-pub bundle Windows = { Native, Volumes.Win, Disk.Win, Folders.Win, Machine.Win }
+pub bundle Windows = { Native, Volumes.Win, Disk.Win, Folders.Win, Machine.Win, Registry.Win }

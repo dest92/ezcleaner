@@ -1,0 +1,176 @@
+/// t0072 (contract S13): the power goes, the app dies or one call fails at any step. What is left is
+/// the earlier state or the whole change, or it is reported and the user can still undo.
+namespace regressions.settings
+
+/// Turns `t` on, or back when `undoing`, with one operation failing. `.None` once no operation
+/// has that number.
+priv fn broken(t: core.Tweak, before: Vec<Option<core.Value>>, undoing: bool, on_disk: bool, k: u64, dead: bool) -> Option<Pc> {
+    let p = pc(desk(t, before), regressions.journal.Disk {})
+    if undoing { assert turn(p, t) is .None }
+    let (r, f) = ops(p)
+    if on_disk {
+        std.sync.Shared.with_mutex(p.disk, { mut s => s.fail_at = .Some(f + k) })
+    } else {
+        std.sync.Shared.with_mutex(p.desk, { mut s =>
+            s.fail_at = .Some(r + k)
+            s.dead = dead
+        })
+    }
+    if undoing { let _ = back(p, t, .None) } else { let _ = turn(p, t) }
+    let (r2, f2) = ops(p)
+    if if on_disk { f2 <= f + k } else { r2 <= r + k } {
+        away(move p)
+        return .None
+    }
+    .Some(move p)
+}
+
+/// After a restart nothing is half done, and the way back is still there.
+priv fn whole(move q: Pc, t: core.Tweak, before: Vec<Option<core.Value>>) {
+    defer away(move q)
+    let told = start(q)
+    assert told.len() <= 1
+    let s = state(q, t)
+    if s == .On {
+        assert values(q, t) == on(t) && back(q, t, .None) is .Restored
+    }
+    assert values(q, t) == before && state(q, t) == .Off
+    // Another start finds nothing to do, and the setting still works.
+    assert start(q).is_empty() && turn(q, t) is .None && values(q, t) == on(t)
+}
+
+test "t0072 a cut at any step leaves all or nothing" {
+    let cuts: u64 = 0
+    for t in core.every_tweak() {
+        for before in earlier(t) {
+            for undoing in [false, true] {
+                for on_disk in [false, true] {
+                    for k in 0..60u64 {
+                        let p = match broken(t, before, undoing, on_disk, k, true) { .Some(x) => move x, .None => break }
+                        defer away(move p)
+                        // Any set of the values, with none, or all of the last record.
+                        for which in 0..8u64 {
+                            for kept in [0u64, 4_608] {
+                                whole(after_cut(p, which, kept), t, before)
+                                cuts += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert cuts > 1_000
+}
+
+test "t0072 a cut while the values are put back is reported, and undo still works" {
+    let stuck: u64 = 0
+    for t in core.every_tweak() {
+        for before in earlier(t) {
+            for k in 0..60u64 {
+                // Cut right before the record that the change is complete.
+                let p = pc(desk(t, before), regressions.journal.Disk { fail_at: .Some(4) })
+                defer away(move p)
+                assert turn(p, t) == .Some(.Record) && state(p, t) == .Open
+                let q = after_cut(p, 7, 0)
+                defer away(move q)
+                std.sync.Shared.with_mutex(q.desk, { mut s =>
+                    s.fail_at = .Some(k)
+                    s.dead = true
+                })
+                let _ = start(q)
+                if (ops(q)).0 <= k { break }
+                for which in 0..8u64 {
+                    for kept in [0u64, 512] {
+                        let r = after_cut(q, which, kept)
+                        // The one try alone was used, if its record got to the disk.
+                        if state(r, t) == .Stuck {
+                            stuck += 1
+                            let n = writes(r)
+                            assert start(r).is_empty() && writes(r) == n
+                            assert turn(r, t) == .Some(.Unfinished)
+                            assert back(r, t, .None) is .Restored
+                        }
+                        whole(move r, t, before)
+                    }
+                }
+            }
+        }
+    }
+    assert stuck > 20
+}
+
+test "t0072 one failing call takes everything back or says so" {
+    let undone: u64 = 0
+    for t in core.every_tweak() {
+        for before in earlier(t) {
+            for k in 0..60u64 {
+                let p = match broken(t, before, false, false, k, false) { .Some(x) => move x, .None => break }
+                defer away(move p)
+                // Every later call works, so nothing is left behind.
+                assert values(p, t) == before
+                assert state(p, t) == .Off
+                undone += 1
+            }
+            for k in 0..60u64 {
+                let p = match broken(t, before, true, false, k, false) { .Some(x) => move x, .None => break }
+                defer away(move p)
+                if state(p, t) != .On { assert state(p, t) == .Stuck }
+                assert back(p, t, .None) is .Restored && values(p, t) == before
+            }
+        }
+    }
+    assert undone > 40
+}
+
+test "t0072 nothing is written before its record is on disk" {
+    for t in core.every_tweak() {
+        for k in 0..4u64 {
+            // Reserving the space, its flush, the record, its flush.
+            let p = pc(desk(t, earlier(t)[0]), regressions.journal.Disk { fail_at: .Some(k) })
+            defer away(move p)
+            assert turn(p, t) == .Some(.Record) && writes(p) == 0
+        }
+        let full = pc(desk(t, earlier(t)[0]), regressions.journal.Disk { limit: 0 })
+        defer away(move full)
+        assert turn(full, t) == .Some(.Record) && writes(full) == 0
+        let p = pc(desk(t, earlier(t)[0]), regressions.journal.Disk {})
+        defer away(move p)
+        assert turn(p, t) is .None
+        let n = writes(p)
+        let (_, f) = ops(p)
+        std.sync.Shared.with_mutex(p.disk, { mut s => s.fail_at = .Some(f + 1) })
+        assert back(p, t, .None) is .Refused { why: .Record } && writes(p) == n
+    }
+}
+
+test "t0072 a write that Windows only pretends to do is noticed" {
+    for t in core.every_tweak() {
+        let p = pc(desk(t, earlier(t)[1]), regressions.journal.Disk {})
+        defer away(move p)
+        std.sync.Shared.with_mutex(p.desk, { mut s => s.ignored = true })
+        assert turn(p, t) == .Some(.Unwritable) && state(p, t) == .Off
+        std.sync.Shared.with_mutex(p.desk, { mut s => s.ignored = false })
+        assert turn(p, t) is .None
+        std.sync.Shared.with_mutex(p.desk, { mut s => s.ignored = true })
+        assert back(p, t, .None) is .Refused { why: .Unwritable } && state(p, t) == .Stuck
+    }
+}
+
+test "t0072 values are put back in reverse order" {
+    let t = core.Tweak.Mouse
+    let p = pc(desk(t, earlier(t)[1]), regressions.journal.Disk {})
+    defer away(move p)
+    assert turn(p, t) is .None && back(p, t, .None) is .Restored
+    let log: Vec<u64> = std.sync.Shared.with_mutex(p.desk, { mut s => s.log.clone() })
+    assert log == [9u64, 10, 11, 11, 10, 9]
+}
+
+test "t0072 programs are told the values that are in place" {
+    let before = earlier(.Mouse)[1]
+    let p = pc(desk(.Mouse, before), regressions.journal.Disk {})
+    defer away(move p)
+    assert turn(p, .Mouse) is .None && back(p, .Mouse, .None) is .Restored
+    let told: Vec<Vec<Option<core.Value>>> = std.sync.Shared.with_mutex(p.desk, { mut s => s.announced.clone() })
+    assert told.len() == 2 && told[0] == on(.Mouse) && told[1] == before
+}

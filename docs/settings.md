@@ -1,0 +1,39 @@
+# The four settings
+
+The rules are in [safety.md](safety.md#settings-and-startup-entries). This page fixes the values, the record and the states. Startup entries are not implemented.
+
+## Exact values
+
+All under `HKCU`. The table is `core/tweak.blood`; nothing outside it can be written. A key is never created or deleted, so a missing key skips the setting.
+
+| Setting | Key and value | Type | On | Accepted before | Source |
+| --- | --- | --- | --- | --- | --- |
+| Show extensions | `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced` `HideFileExt` | `REG_DWORD` | 0 | absent, 0, 1 | [Microsoft script](https://github.com/microsoft/WindowsDeveloperConfig/blob/main/src/windows-dev-config/steps/registry-explorer.ps1) |
+| Show hidden items | same key, `Hidden` | `REG_DWORD` | 1 | absent, 0, 1, 2 | same script. `ShowSuperHidden` is never touched |
+| Dark mode | `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` `AppsUseLightTheme`, `SystemUsesLightTheme` | `REG_DWORD` | 0, 0 | absent, 0, 1 | [settings reference](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common) |
+| Mouse acceleration off | `Control Panel\Mouse` `MouseSpeed`, `MouseThreshold1`, `MouseThreshold2` | `REG_SZ` | "0" each | absent, or 1 to 4 decimal digits | [speed](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978664(v=technet.10)), [threshold 1](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978665(v=technet.10)), [threshold 2](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978667(v=technet.10)) |
+
+`SHGetSetSettings`, proposed in the research, is not used: it can change more than these values, so an exact undo could not be promised.
+
+**Skipped** with its reason: elevated app, missing key, other type or data, unreadable value or record, another user's record, a contrast theme (dark mode), or one of these [policies](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-controlpaneldisplay) under `Software\Microsoft\Windows\CurrentVersion\Policies` in `HKCU` or `HKLM`: `Explorer\NoFolderOptions` ([Explorer](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-windowsexplorer)), `Explorer\NoThemesTab`, `System\NoDispAppearancePage`, `System\NoColorChoice`. We found no policy for mouse acceleration.
+
+**To see it:** Explorer settings, open a new File Explorer window, or sign out. Dark mode, reopen programs that stay light. Mouse, at once through [`SPI_SETMOUSE`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow); if Windows refuses, or a value goes back to being absent, sign out. Explorer is never restarted.
+
+## Record
+
+`L\ezcleaner\settings` is 4,096 bytes, opened, checked and held like the journal: two slots of 512 bytes for each setting. A record fills one sector: version, number, setting, state, user SID, and for each value its presence, type and bytes before and after, with a checksum. Each new record goes to the slot of the older one and is flushed, so the last one always survives.
+
+| Last record | Means | At the next start | The user can |
+| --- | --- | --- | --- |
+| none, `Closed` | Nothing of ours is in place | nothing | turn it on |
+| `Open` | A change or an undo was cut short | `recover` puts the earlier values back, once | undo |
+| `On` | All values written, read back and flushed | nothing | undo |
+| `Stuck` | Putting back failed, or a slot is damaged | reported, never tried alone | undo |
+
+- **Turn on:** checks, read, `Open`, then write and read back each value, [`RegFlushKey`](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey), `On`. Any failure puts the values back in reverse order.
+- **Undo:** `Open`, put back in reverse order, read back, flush, `Closed`. A value that is neither ours nor the earlier one changes nothing: the user is asked whether to restore it or keep it, and the answer holds only for the values shown.
+- **Damaged** without a usable record: the setting cannot be changed until the user confirms `forget_setting`, which empties its two slots and leaves Windows as it is.
+
+**Lock:** `SETTINGS_UNLOCKED` in `platform/registry.blood` is false. Every call that writes, flushes or announces checks it first. Only the Orchestrator turns it.
+
+**Accepted risk:** the registry has no compare-and-write. A change made between our last read and our write is lost.

@@ -1,0 +1,149 @@
+/// t0074 (contract S13): only a sound record is believed. Damage is reported, never replayed.
+namespace regressions.settings
+
+/// The machine of `p` with these bytes as its file of records.
+priv fn with_file(p: Pc, move raw: Vec<u8>) -> Pc {
+    let now = std.sync.Shared.with_mutex(p.desk, { mut s => s.now.clone() })
+    pc(Desk { now: now.clone(), safe: now }, regressions.journal.Disk { safe: move raw })
+}
+
+priv fn file(p: Pc) -> Vec<u8> { std.sync.Shared.with_mutex(p.disk, { mut s => s.safe.clone() }) }
+
+priv fn slot(t: core.Tweak, newer: u64) -> u64 { place(t) / 3 * 1_024 + newer * 512 }
+
+/// Seals a changed record again, as damage never could.
+priv fn sealed(mut raw: Vec<u8>, at: u64) {
+    let sum = std.hash.xxh64(raw.view_of()[at..at + 504], 0)
+    for i in 0..8u64 { raw[at + 504 + i] = (sum >> (8 * i) & 0xFF).to_u8() }
+}
+
+test "t0074 no single damaged byte is believed" {
+    let t = core.Tweak.Mouse
+    let p = pc(desk(t, earlier(t)[1]), regressions.journal.Disk {})
+    defer away(move p)
+    assert turn(p, t) is .None
+    // Records 0 and 1: open, then on.
+    for i in 0..1_024u64 {
+        let raw = file(p)
+        raw[slot(t, 0) + i] ^= 0x41
+        let q = with_file(p, move raw)
+        defer away(move q)
+        assert state(q, t) == .Stuck && turn(q, t) == .Some(.Unfinished)
+        assert start(q).is_empty() && writes(q) == 0
+        // The record next to it still knows the way back.
+        assert back(q, t, .None) is .Restored && values(q, t) == earlier(t)[1]
+    }
+}
+
+test "t0074 without a usable record only the user can go on" {
+    for t in core.every_tweak() {
+        let p = pc(desk(t, earlier(t)[1]), regressions.journal.Disk {})
+        defer away(move p)
+        assert turn(p, t) is .None
+        let raw = file(p)
+        raw[slot(t, 0) + 100] ^= 1
+        raw[slot(t, 1) + 100] ^= 1
+        let q = with_file(p, move raw)
+        defer away(move q)
+        assert state(q, t) == .Damaged && turn(q, t) == .Some(.Damaged)
+        assert back(q, t, .None) is .Refused { why: .Damaged } && start(q).is_empty()
+        assert forget(q, t) is .None && writes(q) == 0
+        assert values(q, t) == on(t) && state(q, t) == .Already
+        // Only a damaged one can be forgotten.
+        assert forget(q, t) == .Some(.Already) && forget(p, t) == .Some(.Already)
+        assert state(p, t) == .On
+    }
+}
+
+test "t0074 a closed record next to damage proves nothing" {
+    let t = core.Tweak.Hidden
+    let p = pc(desk(t, earlier(t)[2]), regressions.journal.Disk {})
+    defer away(move p)
+    assert turn(p, t) is .None && back(p, t, .None) is .Restored
+    let raw = file(p)
+    // Records 2 and 3: open, then closed.
+    raw[slot(t, 0) + 9] ^= 1
+    let q = with_file(p, move raw)
+    defer away(move q)
+    assert state(q, t) == .Damaged && turn(q, t) == .Some(.Damaged)
+}
+
+test "t0074 a well sealed record is still held to the table and to its place" {
+    let t = core.Tweak.Mouse
+    let p = pc(desk(t, earlier(t)[1]), regressions.journal.Disk {})
+    defer away(move p)
+    assert turn(p, t) is .None
+    // Magic, setting, state, length of the user, what follows it, a kind, a length, a letter
+    // instead of a digit, the value after, a tail that should be empty, and a huge number.
+    let edits: Vec<(u64, u8)> = [(0, 1), (3, 9), (16, 2), (24, 9), (32, 0), (32, 69), (60, 1), (112, 2), (113, 17), (116, 4),
+        (120, 0x41), (124, 1), (192, 0x41), (300, 1), (9, 1), (15, 0x80)]
+    for (at, v) in edits {
+        for newer in [0u64, 1] {
+            let raw = file(p)
+            raw[slot(t, newer) + at] = v
+            sealed(mut raw, slot(t, newer))
+            let q = with_file(p, move raw)
+            defer away(move q)
+            let s = state(q, t)
+            assert s == .Stuck || s == .Damaged
+            assert start(q).is_empty() && writes(q) == 0
+        }
+    }
+    // The record of one setting, or of one slot, in the place of another.
+    let raw = file(p)
+    for i in 0..1_024u64 { raw[slot(.Dark, 0) + i] = raw[slot(t, 0) + i] }
+    let other = with_file(p, raw.clone())
+    defer away(move other)
+    assert state(other, .Dark) == .Damaged
+    let swapped = file(p)
+    for i in 0..512u64 {
+        swapped[slot(t, 0) + i] = raw[slot(t, 1) + i]
+        swapped[slot(t, 1) + i] = raw[slot(t, 0) + i]
+    }
+    let crossed = with_file(p, move swapped)
+    defer away(move crossed)
+    assert state(crossed, t) == .Damaged
+    // One slot emptied, whichever it is.
+    for newer in [0u64, 1] {
+        let half = file(p)
+        for i in 0..512u64 { half[slot(t, newer) + i] = 0 }
+        let q = with_file(p, move half)
+        defer away(move q)
+        assert start(q).len() <= 1
+        assert back(q, t, .None) is .Restored || values(q, t) == earlier(t)[1]
+    }
+}
+
+test "t0074 a record that must have had another before it is not trusted alone" {
+    let t = core.Tweak.Mouse
+    let p = pc(desk(t, earlier(t)[1]), regressions.journal.Disk {})
+    defer away(move p)
+    assert turn(p, t) is .None && back(p, t, .None) is .Restored
+    // Records 2 and 3: open, then closed. Without the second, nothing is replayed.
+    let raw = file(p)
+    for i in 0..512u64 { raw[slot(t, 1) + i] = 0 }
+    let q = with_file(p, move raw)
+    defer away(move q)
+    assert state(q, t) == .Stuck && start(q).is_empty()
+}
+
+test "t0074 a file of another size is refused as a whole" {
+    let t = core.Tweak.Extensions
+    let p = pc(desk(t, earlier(t)[1]), regressions.journal.Disk {})
+    defer away(move p)
+    assert turn(p, t) is .None
+    for size in [512u64, 4_095, 4_097, 1_048_576] {
+        let raw = file(p)
+        raw.resize_u8(size, 0)
+        let q = with_file(p, move raw)
+        defer away(move q)
+        assert state(q, t) == .Skipped(.Record) && turn(q, t) == .Some(.Record)
+        assert back(q, t, .None) is .Refused { why: .Record } && forget(q, t) == .Some(.Record)
+        assert start(q).is_empty() && writes(q) == 0
+    }
+    // A first reservation that was cut short.
+    let fresh: Vec<u8> = Vec.filled<u8>(700, 0)
+    let q = pc(desk(t, earlier(t)[1]), regressions.journal.Disk { safe: move fresh })
+    defer away(move q)
+    assert state(q, t) == .Off && turn(q, t) is .None && state(q, t) == .On
+}

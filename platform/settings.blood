@@ -1,0 +1,246 @@
+/// Turning the settings of `core.Tweak` on and back. See docs/settings.md for the states.
+/// Nothing is written to Windows before the record that can undo it is on disk.
+namespace platform
+
+/// Why nothing, or nothing more, was done.
+@derive(Copy, Eq, Show)
+pub enum Why {
+    /// The lock is on, or the app runs elevated.
+    Locked, Elevated,
+    /// A policy or a contrast theme decides this setting.
+    Policy, Contrast,
+    /// The key does not exist, or the value has a type or data we do not know.
+    Missing, Unexpected,
+    /// Windows did not let us read or write.
+    Unreadable, Unwritable,
+    /// The record cannot be read or saved, is damaged, or belongs to another user.
+    Record, Damaged, AnotherUser,
+    /// The setting is already as asked, or an earlier change must be undone first.
+    Already, Unfinished,
+    /// Another program changed the value while we worked.
+    Changed,
+}
+
+/// What the settings need from Windows. Only spots of the table can be named.
+pub shareable service Registry {
+    fn unlocked() -> bool;
+    fn user() -> Vec<u8> fails { Why };
+    /// Whether a policy decides `t`. Fails when that is unknown.
+    fn managed(t: core.Tweak) -> bool fails { Why };
+    fn contrast() -> bool fails { Why };
+    /// Exactly what is stored, or `.None` when the value is absent.
+    fn read(t: core.Tweak, spot: u64) -> Option<core.Value> fails { Why };
+    /// Stores the value, or takes it away for `.None`.
+    fn write(t: core.Tweak, spot: u64, v: Option<core.Value>) fails { Why };
+    /// Everything written for `t` survives a power cut.
+    fn flush(t: core.Tweak) fails { Why };
+    /// Tells running programs, and returns what the user still has to do.
+    fn announce(t: core.Tweak, now: Vec<Option<core.Value>>) -> core.See;
+}
+
+@derive(Copy, Eq, Show)
+pub enum Status {
+    /// Off, or on without us.
+    Off, Already,
+    On,
+    /// A change was cut short. `recover` handles it.
+    Open,
+    /// Not finished and not retried alone. The user can undo.
+    Stuck,
+    /// No usable record. The user can `forget_setting`.
+    Damaged,
+    Skipped { why: Why },
+}
+
+/// The user's answer to a conflict. It holds only while the values are still `seen`.
+pub struct Answer { pub keep: bool, pub seen: Vec<Option<core.Value>> }
+
+pub enum Undone { Restored { see: core.See }, Kept, Conflict { now: Vec<Option<core.Value>> } }
+
+/// Everything that must hold before a setting is read for a change, or changed back.
+priv fn may_change(t: core.Tweak) -> Vec<u8> needs { Registry, Machine } fails { Why } {
+    if !Registry.unlocked() { fail Why.Locked }
+    cleared(t)?
+}
+
+priv fn cleared(t: core.Tweak) -> Vec<u8> needs { Registry, Machine } fails { Why } {
+    let high = try { Machine.elevated()? } catch { Unreadable { .. } => { fail Why.Unreadable } }
+    if high { fail Why.Elevated }
+    if Registry.managed(t)? { fail Why.Policy }
+    if t == .Dark && Registry.contrast()? { fail Why.Contrast }
+    Registry.user()?
+}
+
+priv fn live(t: core.Tweak) -> Vec<Option<core.Value>> needs { Registry } fails { Why } {
+    let out: Vec<Option<core.Value>> = []
+    for i in 0..t.spots().len() { out.push(Registry.read(t, i)?) }
+    out
+}
+
+priv fn known(t: core.Tweak, now: Vec<Option<core.Value>>) -> bool {
+    let spots = t.spots()
+    for i in 0..spots.len() { if !spots[i].permits(now[i]) { return false } }
+    true
+}
+
+pub fn tweak_status(t: core.Tweak) -> Status needs { Store, Registry, Machine } {
+    try {
+        let me = cleared(t)?
+        match find(t)? {
+            .Damaged => .Damaged,
+            .Hurt { r } => { mine(r, me)?; .Stuck }
+            .Clean { r } => {
+                mine(r, me)?
+                match r.state { .Open => .Open, .On => .On, .Stuck => .Stuck, .Closed => untouched(t)? }
+            }
+            .Nothing => untouched(t)?,
+        }
+    } catch { why => .Skipped(why) }
+}
+
+priv fn untouched(t: core.Tweak) -> Status needs { Registry } fails { Why } {
+    let now = live(t)?
+    if !known(t, now) { fail Why.Unexpected }
+    if now == target(t) { .Already } else { .Off }
+}
+
+/// The number for the next record. Only a setting with nothing of ours in place has one.
+priv fn vacant(t: core.Tweak, me: Vec<u8>) -> u64 needs { Store } fails { Why } {
+    match find(t)? {
+        .Nothing => 0,
+        .Damaged => { fail Why.Damaged }
+        .Hurt { .. } => { fail Why.Unfinished }
+        .Clean { r } => {
+            mine(r, me)?
+            match r.state {
+                .Closed => r.seq + 1,
+                .On => { fail Why.Already }
+                .Open | .Stuck => { fail Why.Unfinished }
+            }
+        }
+    }
+}
+
+/// Turns `t` on, all of it or nothing.
+pub fn turn_on(t: core.Tweak) -> core.See needs { Store, Registry, Machine } fails { Why } {
+    let me = may_change(t)?
+    let seq = vacant(t, me)?
+    let before = live(t)?
+    if !known(t, before) { fail Why.Unexpected }
+    let after = target(t)
+    if before == after { fail Why.Already }
+    reserve()?
+    let r = Rec { seq, tweak: t, state: .Open, user: me, before, after }
+    save(r)?
+    try { apply_all(r)? } catch { why => {
+        // A failure here is reported by the state that stays on disk.
+        roll_back(mut r)?
+        fail why
+    } }
+    advance(mut r, .On)?
+    Registry.announce(t, r.after)
+}
+
+priv fn apply_all(r: Rec) needs { Registry } fails { Why } {
+    for i in 0..r.after.len() { swap(r, i, r.before[i], r.after[i])? }
+    Registry.flush(r.tweak)?
+}
+
+/// Changes one value from exactly `from` to `to`, and reads it back.
+priv fn swap(r: Rec, i: u64, from: Option<core.Value>, to: Option<core.Value>) needs { Registry } fails { Why } {
+    if Registry.read(r.tweak, i)? != from { fail Why.Changed }
+    if from == to { return }
+    Registry.write(r.tweak, i, to)?
+    if Registry.read(r.tweak, i)? != to { fail Why.Unwritable }
+}
+
+/// Puts the values back without being asked. Marked first, so that it is tried only once.
+priv fn roll_back(mut r: Rec) needs { Store, Registry } fails { Why } {
+    advance(mut r, .Stuck)?
+    let now = live(r.tweak)?
+    if !ours_or_earlier(r, now) { fail Why.Changed }
+    put_back(r, now)?
+    advance(mut r, .Closed)?
+}
+
+priv fn ours_or_earlier(r: Rec, now: Vec<Option<core.Value>>) -> bool {
+    for i in 0..now.len() { if now[i] != r.before[i] && now[i] != r.after[i] { return false } }
+    true
+}
+
+/// From exactly `now` to the earlier values, last one first.
+priv fn put_back(r: Rec, now: Vec<Option<core.Value>>) needs { Registry } fails { Why } {
+    let i = now.len()
+    while i > 0 {
+        i -= 1
+        swap(r, i, now[i], r.before[i])?
+    }
+    Registry.flush(r.tweak)?
+}
+
+/// At the start of the app: finishes what a crash or a power cut left open, once.
+pub fn recover() -> Vec<(core.Tweak, Status)> needs { Store, Registry, Machine } {
+    let out: Vec<(core.Tweak, Status)> = []
+    for t in core.every_tweak() {
+        if !(tweak_status(t) is .Open) { continue }
+        let end: Status = try { recover_one(t)?; tweak_status(t) } catch { why => {
+            // Stuck when the attempt was made, otherwise why it was not.
+            let left = tweak_status(t)
+            if left is .Open { Status.Skipped(why) } else { left }
+        } }
+        out.push((t, end))
+    }
+    out
+}
+
+priv fn recover_one(t: core.Tweak) needs { Store, Registry, Machine } fails { Why } {
+    let me = may_change(t)?
+    if find(t)? is .Clean { r } {
+        mine(r, me)?
+        let own = r.clone()
+        roll_back(mut own)?
+        let _ = Registry.announce(t, own.before)
+    }
+}
+
+/// Puts back exactly what was there before `turn_on`. A value that is neither ours nor the
+/// earlier one is only overwritten with the user's answer for exactly those values.
+pub fn undo(t: core.Tweak, answer: Option<Answer>) -> Undone needs { Store, Registry, Machine } fails { Why } {
+    let me = may_change(t)?
+    let r = match find(t)? {
+        .Clean { r } | .Hurt { r } => r.clone(),
+        .Damaged => { fail Why.Damaged }
+        .Nothing => { fail Why.Already }
+    }
+    mine(r, me)?
+    if r.state == .Closed { fail Why.Already }
+    let now = live(t)?
+    if !ours_or_earlier(r, now) {
+        match answer {
+            .None => return .Conflict(now),
+            .Some(a) => {
+                if a.seen != now { return .Conflict(now) }
+                if a.keep {
+                    advance(mut r, .Closed)?
+                    return .Kept
+                }
+                // We never overwrite what we could not put there.
+                if !known(t, now) { fail Why.Unexpected }
+            }
+        }
+    }
+    advance(mut r, .Open)?
+    try { put_back(r, now)? } catch { why => {
+        advance(mut r, .Stuck)?
+        fail why
+    } }
+    advance(mut r, .Closed)?
+    .Restored(Registry.announce(t, r.before))
+}
+
+/// Gives up a damaged record, once the user confirmed it. Windows stays as it is.
+pub fn forget_setting(t: core.Tweak) needs { Store, Registry, Machine } fails { Why } {
+    let _ = may_change(t)?
+    if !(find(t)? is .Damaged) { fail Why.Already }
+    empty_slots(t)?
+}
