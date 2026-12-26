@@ -4,9 +4,10 @@ Research for ezcleaner, 2026-12-26 (revised after review 0005). Scope: what may 
 live Windows 10/11 machine without risking user data, bootability, rollback, or updates. This
 is read-only research: no cleanup tool, handler, `cleanmgr`, or DISM command was run.
 
-**Shipping scope.** `docs/safety.md` on branch `docs/safety` (commit `49924d5`) is the single
-source of what ships. Every row below is marked **v1** (exactly that list) or **candidate**
-(not shipped, with the evidence it still lacks). Nothing outside `safety.md` is proposed for v1.
+**Shipping scope.** `docs/safety.md` at commit
+`4fecbec1fe9f7d1c5d89f5e234b14dcfe27167a1` is the single source of v1. Every row below is marked
+**v1** (exactly that list) or **candidate** (not shipped, waiting for `docs/advanced.md` and a
+VM where applicable). Nothing outside that commit's `safety.md` is proposed for v1.
 
 Deletion follows `safety.md`: exact scope, verified known folders, no environment overrides,
 no reparse-point following, no profile-wide/fuzzy rules, skip on any failed check. Evidence
@@ -38,35 +39,37 @@ seconds since the newest timestamp. Developer items are off by default.
 
 | # | Tier | Category | Exact scope + rule | Min age | Recreates / cost | Evidence / missing evidence | Src |
 |---|------|----------|--------------------|---------|------------------|-----------------------------|-----|
-| M1 | **v1** | User Temp | Ordinary files below `L\Temp`, including subdirectories; skip busy/blocked subtrees per `safety.md`. | 7 days | Apps may recreate; old temporary work is permanently lost. | Scope fixed by `safety.md`; Microsoft's 7-day temp rule [1]. **No** `GetTempPath2W` match requirement in v1. | [1] |
+| M1 | **v1** | User Temp | Everything below `L\Temp`, including subdirectories. Temp is cleaned in groups: one direct child of `L\Temp` and everything below it. Any skipped descendant, or one created, written or changed within 7 days, disqualifies the whole group; pending-restart overlaps skip Temp groups per `safety.md`. | 7 days | Apps may recreate; old temporary work is permanently lost. | Scope and group rule fixed by `safety.md`; Microsoft's 7-day temp rule [1]. **No** `GetTempPath2W` match requirement in v1. | [1] |
 | M2 | **v1** | Browser | Only `L\Google\Chrome\User Data\Default\Cache\Cache_Data` and `L\Microsoft\Edge\User Data\Default\Cache\Cache_Data`; owners not running. | 0 | Slower first loads / re-download. | Scope fixed by `safety.md`. Vendor docs give only the user-data root [15]; exact cache-dir evidence is Winapp2-only [W][14] and needs VM confirmation `[U]`. No other profiles or cache dirs in v1. | [14][15] |
 | M3 | **v1** | App | Only `R\Discord\GPUCache`; Discord not running. | 0 | UI assets re-downloaded. | Scope fixed by `safety.md`; Winapp2-only path [W][14], VM confirmation `[U]`. | [14] |
-| M4 | **v1** | Shader | Only `L\D3DSCache`; games/3D apps not running. | 0 | Shaders recompile; first-run stutter. | Scope fixed by `safety.md`; Winapp2-only path [W][14], VM confirmation `[U]`. | [14] |
-| M5 | **v1** | Thumbnails | Only direct children of `L\Microsoft\Windows\Explorer` matching `^thumbcache_[a-z0-9_]+\.db$`; Explorer not running. | 0 | Explorer regenerates thumbnails; slower first view. | Scope fixed by `safety.md`; Wikipedia describes `thumbcache_*.db` [38], VM confirmation `[U]`. No `IconCache.db` in v1. | [38] |
-| M6 | **v1** | Developer (off by default) | Only `L\NuGet\v3-cache`; skip if default overridden; NuGet/dotnet/MSBuild/VS not running. | 0 | NuGet re-fetches (entries typically expire after 30 min). | Scope and off-by-default rule fixed by `safety.md`; Microsoft documents default path and 30-minute expiry [21]. | [21] |
+| M4 | **v1** | Shader | Only `L\D3DSCache`; skip busy files. | 0 | Shaders recompile; first-run stutter. | Scope fixed by `safety.md`; Winapp2-only path [W][14], VM confirmation `[U]`. | [14] |
+| M5 | **v1** | Thumbnails | Only direct children of `L\Microsoft\Windows\Explorer` matching `^thumbcache_[a-z0-9_]+\.db$`; skip busy files. | 0 | Explorer regenerates thumbnails; slower first view. | Scope fixed by `safety.md`; Wikipedia describes `thumbcache_*.db` [38], VM confirmation `[U]`. No `IconCache.db` in v1. | [38] |
+| M6 | **v1** | Developer (off by default) | Only `L\NuGet\v3-cache`; owners `nuget.exe`, `dotnet.exe`, `MSBuild.exe`, `devenv.exe` not running. | 0 | NuGet re-fetches (entries typically expire after 30 min). | Scope and off-by-default rule fixed by `safety.md`; Microsoft documents default path and 30-minute expiry [21]. | [21] |
 
-### 1.2 Advanced (unchecked, opt-in, single elevated run per item)
+### 1.2 Advanced candidates (not v1; need `docs/advanced.md` and a VM)
 
-`D4` elevation: the app stays unelevated. Only at execution, after the item's own warning and
-confirmation, request **one short elevated run for that item**, carrying only a category id and
-a single-use ticket. The elevated run performs the selected operation and exits. It accepts no
-commands and runs **no PowerShell, no `cleanmgr`, no DISM command, and no `StateFlags*` writes**.
-Never broaden scope on failure. For handlers and the Recycle Bin, preview one category on one
-volume with the warning **"Windows decides the final contents. Files added after preview may be
-lost."** Handlers are invoked in process, for one volume, only by their `VolumeCaches` key via
-the `IEmptyVolumeCache` interface [4][57]. Handler display names/registration vary by build and
+These items are **candidate** only. v1 is unelevated and never runs them. `docs/advanced.md` at
+the pinned commit is not approved: each item waits for that document and a disposable VM to
+prove its scope. Any elevated item would need the protected, separately installed helper in
+`docs/advanced.md`/`docs/architecture.md` (S15), not an in-app elevated run; its only input is
+an item ID and ticket, and it takes its own local confirmation. Candidate mechanism: no
+PowerShell, `cleanmgr`, DISM, external commands or `StateFlags*` writes. Never broaden scope on
+failure. For handlers and the Recycle Bin, preview one category on one volume with the warning
+**"Windows decides the final contents. Files added after preview may be lost."** Handlers are
+invoked in process, for one volume, only by their `VolumeCaches` key via the
+`IEmptyVolumeCache` interface [4][57]. Handler display names/registration vary by build and
 **scope not proven in a VM is `[U]`**; no handler has been run for this research.
 
 | # | Tier | Item | Warning shown before confirmation | Mechanism / exact registration `[L]` | Scope evidence and gaps | Src |
 |---|------|------|-----------------------------------|--------------------------------------|-------------------------|-----|
-| A1 | **v1** | Previous Windows (`Windows.old`) | "You can no longer go back to the previous version and may lose files outside the personal folders we checked." | `VolumeCaches\Previous Installations` via `IEmptyVolumeCache`; registered CLSID `{84e04a55-2d42-4909-86e3-62fd11483e8b}`, `RemoveUninstall=1`, `SetupPrevInst=1`; no `Folder`/`FileList`. | Exact handler scope unknown `[I]`; scope **`[U]` until VM run**. Subject to the refusal check below at both offer and pre-invocation. | [4][57] |
-| A2 | **v1** | Windows Update leftovers | "Installed updates may no longer be removable." | `VolumeCaches\Update Cleanup` via `IEmptyVolumeCache`; registered CLSID `{606B3777-3051-401F-974A-E66ACA82A3A3}`; no `Folder`/`FileList`. Never `/ResetBase`, DISM, `cleanmgr`, or external commands. | Nothing in the cited material proves what this handler keeps or removes; scope and actual loss **`[U]`** until VM run. Microsoft's WinSxS docs describe component-version cleanup but not this handler [8]. | [4][8][57] |
-| A3 | **v1** | Delivery Optimization | "Windows downloads the files again if needed." | `VolumeCaches\Delivery Optimization Files` via `IEmptyVolumeCache`; registered CLSID `{4057C1AD-A51F-40BB-B960-22888CEB9812}`, `Flags=128`; no `Folder`/`FileList`. No PowerShell/cmdlet. | Handler scope is **`[U]`** until VM run. Raw cache path is documented [7] but is never deleted directly by the app. The documented PowerShell cmdlet [45] is not used because D4 forbids PowerShell in the elevated run. | [4][7][45][57] |
-| A4 | **v1** | Prefetch | "Apps may open slower until Windows rebuilds the cache." | Our handle-based engine; direct children of `%WINDIR%\Prefetch` matching `^[A-Z0-9][A-Z0-9_. -]*-[0-9A-F]{8}\.pf$` only. No handler, no PowerShell, no `Remove-Item`. | Strict name grammar and engine-only mechanism are fixed by `safety.md`; exact directory/grammar behavior on current builds **`[U]`** until VM run. | — |
-| A5 | **v1** | Recycle Bin | "Those files cannot be recovered." | `SHQueryRecycleBinW` preview, then `SHEmptyRecycleBinW` for **one explicit drive and the same user**; never walk `$Recycle.Bin`. The `VolumeCaches\Recycle Bin` key exists (`PluginType=2` `[L]`) but is not used. | Shell API docs define query/empty parameters and `NULL` all-drives behavior [11][12]; per-drive/same-user and skip-on-failure are `safety.md`/engine rules. Elevation is the D4 single elevated run for this item; API-specific elevation behavior is `[U]`. | [11][12][23] |
-| A6 | **v1** | Memory dumps | "Every top-level `%WINDIR%\*.dmp` file is lost." | `VolumeCaches\System error memory dump files` via `IEmptyVolumeCache`; registered DataDrivenCleaner CLSID `{C0E13E61-0CC6-11d1-BBB6-0060978B2AE6}`, `Folder=%WINDIR%`, `FileList=*.dmp`, `Flags=572 (0x23C)`. | Handler takes every top-level `%WINDIR%\*.dmp`, not only `Memory.dmp`; no recursive subdirectory bit. Exact behavior of all flag bits/scope **`[U]`** until VM run. | [4][48][55][57] |
-| A7 | **v1** | Minidumps | "Matching `*.dmp` files and directories under `%WINDIR%\Minidump` are lost recursively, including directory contents." | `VolumeCaches\System error minidump files` via `IEmptyVolumeCache`; registered DataDrivenCleaner CLSID `{C0E13E61-0CC6-11d1-BBB6-0060978B2AE6}`, `Folder=%WINDIR%\Minidump`, `FileList=*.dmp`, `Flags=637 (0x27D)`. | `Flags` includes recursive/directory removal bits; recursive scope **`[U]`** until VM run. | [4][48][57] |
-| A8 | **v1** | Windows Temp | "Temporary diagnostics are lost." | Our handle-based engine; verified `Windows\Temp` only, 7-day per-file rule. **Not** the `Temporary Files` handler. | Scope fixed by `safety.md`; excludes `SystemTemp`, `Windows\Logs`, `System32\LogFiles`, Task Manager `LiveKernelDumps`, `ProgramData\Microsoft\WDF` and `HiveUpload` that the OS `Temporary Files` handler covers `[L]`. Exact Windows Temp verification/path is engine/`safety.md`; VM run `[U]`. | [1][L] |
+| A1 | candidate | Previous Windows (`Windows.old`) | "You can no longer go back to the previous version and may lose files outside the personal folders we checked." | `VolumeCaches\Previous Installations` via `IEmptyVolumeCache`; registered CLSID `{84e04a55-2d42-4909-86e3-62fd11483e8b}`, `RemoveUninstall=1`, `SetupPrevInst=1`; no `Folder`/`FileList`. | Waiting for `docs/advanced.md` and a VM. Exact handler scope unknown `[I]`; scope **`[U]` until VM run**. Subject to the refusal check below at both offer and pre-invocation. | [4][57] |
+| A2 | candidate | Windows Update leftovers | "Installed updates may no longer be removable." | `VolumeCaches\Update Cleanup` via `IEmptyVolumeCache`; registered CLSID `{606B3777-3051-401F-974A-E66ACA82A3A3}`; no `Folder`/`FileList`. Never `/ResetBase`, DISM, `cleanmgr`, or external commands. | Waiting for `docs/advanced.md` and a VM. Nothing in the cited material proves what this handler keeps or removes; scope and actual loss **`[U]`** until VM run. Microsoft's WinSxS docs describe component-version cleanup but not this handler [8]. | [4][8][57] |
+| A3 | candidate | Delivery Optimization | "Windows downloads the files again if needed." | `VolumeCaches\Delivery Optimization Files` via `IEmptyVolumeCache`; registered CLSID `{4057C1AD-A51F-40BB-B960-22888CEB9812}`, `Flags=128`; no `Folder`/`FileList`. No PowerShell/cmdlet. | Waiting for `docs/advanced.md` and a VM. Handler scope is **`[U]`** until VM run. Raw cache path is documented [7] but is never deleted directly by the app. The documented PowerShell cmdlet [45] is not used; the candidate mechanism is the in-process handler only. | [4][7][45][57] |
+| A4 | candidate | Prefetch | "Apps may open slower until Windows rebuilds the cache." | Our handle-based engine; direct children of `%WINDIR%\Prefetch` matching `^[A-Z0-9][A-Z0-9_. -]*-[0-9A-F]{8}\.pf$` only. No handler, no PowerShell, no `Remove-Item`. | Waiting for `docs/advanced.md` and a VM. Strict name grammar and engine-only mechanism are fixed by `docs/advanced.md`; exact directory/grammar behavior on current builds **`[U]`** until VM run. | — |
+| A5 | candidate | Recycle Bin | "Those files cannot be recovered." | `SHQueryRecycleBinW` preview, then `SHEmptyRecycleBinW` for **one explicit drive and the same user**; never walk `$Recycle.Bin`. The `VolumeCaches\Recycle Bin` key exists (`PluginType=2` `[L]`) but is not used. | Waiting for `docs/advanced.md` and a VM. Shell API docs define query/empty parameters and `NULL` all-drives behavior [11][12]; per-drive/same-user and skip-on-failure are `docs/advanced.md`/engine rules. Any elevated route requires the protected helper; API-specific elevation behavior is `[U]`. | [11][12][23] |
+| A6 | candidate | Memory dumps | "Every top-level `%WINDIR%\*.dmp` file is lost." | `VolumeCaches\System error memory dump files` via `IEmptyVolumeCache`; registered DataDrivenCleaner CLSID `{C0E13E61-0CC6-11d1-BBB6-0060978B2AE6}`, `Folder=%WINDIR%`, `FileList=*.dmp`, `Flags=572 (0x23C)`. | Waiting for `docs/advanced.md` and a VM. Handler takes every top-level `%WINDIR%\*.dmp`, not only `Memory.dmp`; no recursive subdirectory bit. Exact behavior of all flag bits/scope **`[U]`** until VM run. | [4][48][55][57] |
+| A7 | candidate | Minidumps | "Matching `*.dmp` files and directories under `%WINDIR%\Minidump` are lost recursively, including directory contents." | `VolumeCaches\System error minidump files` via `IEmptyVolumeCache`; registered DataDrivenCleaner CLSID `{C0E13E61-0CC6-11d1-BBB6-0060978B2AE6}`, `Folder=%WINDIR%\Minidump`, `FileList=*.dmp`, `Flags=637 (0x27D)`. | Waiting for `docs/advanced.md` and a VM. `Flags` includes recursive/directory removal bits; recursive scope **`[U]`** until VM run. | [4][48][57] |
+| A8 | candidate | Windows Temp | "Temporary diagnostics are lost." | Our handle-based engine; verified `Windows\Temp` only, 7-day per-file rule. **Not** the `Temporary Files` handler. | Waiting for `docs/advanced.md` and a VM. Excludes `SystemTemp`, `Windows\Logs`, `System32\LogFiles`, Task Manager `LiveKernelDumps`, `ProgramData\Microsoft\WDF` and `HiveUpload` that the OS `Temporary Files` handler covers `[L]`. Exact Windows Temp verification/path is engine/`docs/advanced.md`; VM run `[U]`. | [1][L] |
 
 **Previous Windows refusal (A1).** Before offering and again immediately before invocation,
 enumerate every profile under `Windows.old\Users` read-only. Recursively inspect Documents,
@@ -75,19 +78,20 @@ the same no-follow and no-recall walk. Any file, ambiguous entry, link, inaccess
 incomplete check blocks the item: report where files were found or which path could not be
 checked. Only a complete listing proves absence. No override. The check cannot see files stored
 elsewhere [56]. Refuse while personal files exist under `Windows.old\Users`, or whenever that
-check cannot be completed.
+check cannot be completed. This is candidate work for `docs/advanced.md` (S17) and a VM.
 
-**Handler evidence rule.** A1, A2, A3, A6 and A7 are registered `IEmptyVolumeCache` handlers
-under their named `VolumeCaches` keys. Until a disposable VM proves each handler's full scope
-and effects, all remain `[U]`; no handler is invoked in research. Never use `cleanmgr`,
-`/sageset`, `/sagerun`, `StateFlags*` registry writes, DISM, or external cleanup commands, and
-never offer `DownloadsFolder` (banned by name in `safety.md`; key exists with
-`Folder=C:\Users\<user>\Downloads` `[L]`).
+**Handler evidence rule.** A1, A2, A3, A6 and A7 are candidate registered `IEmptyVolumeCache`
+handlers under their named `VolumeCaches` keys. Until `docs/advanced.md` is approved and a
+disposable VM proves each handler's full scope and effects, all remain `[U]`; no handler is
+invoked in research. Never use `cleanmgr`, `/sageset`, `/sagerun`, `StateFlags*` registry
+writes, DISM, or external cleanup commands, and never offer `DownloadsFolder` (banned by name
+in `safety.md`; key exists with `Folder=C:\Users\<user>\Downloads` `[L]`).
 
 ## 2. Candidate catalog (not shipped; evidence lacking)
 
-None of these is in `safety.md`; all are marked **candidate**. Developer candidates remain off
-by default everywhere.
+None of these is in `safety.md`; all are marked **candidate** and wait for `docs/advanced.md`
+and a disposable VM before they can leave this section. Developer candidates remain off by
+default everywhere.
 
 | Category | Tier | Proposed scope / mechanism | Missing evidence (why not v1) | Src |
 |----------|------|----------------------------|------------------------------|-----|
@@ -107,10 +111,10 @@ Notes:
   `key4.db`, `logins.json`, or `*.sqlite-shm`/`*.sqlite-wal`; CCleaner wiped Firefox extension
   settings using those SQLite files [26]. No profile roots, no `Service Worker\CacheStorage`
   (app script/offline data) [54].
-- **Temp root**: v1 uses only `safety.md`'s verified known-folder agreement for
-  `L\Temp`/`R\AppData`; no environment/TMP/TEMP/USERPROFILE override is a deletion root. The
-  previous research requirement to additionally match `GetTempPath2W` is not part of v1
-  (`safety.md` does not require it). [3]
+- **Temp root**: v1 uses only `safety.md`'s verified known-folder agreement for `L\Temp`/`R`;
+  no environment/TMP/TEMP/USERPROFILE override is a deletion root. The previous research
+  requirement to additionally match `GetTempPath2W` is not part of v1 (`safety.md` does not
+  require it). [3]
 - **Thumbnails**: only the grammar `^thumbcache_[a-z0-9_]+\.db$` direct children; no
   `IconCache.db`, no `iconcache_*.db`, no handler fallback in v1.
 - **Developer off by default**: NuGet `v3-cache` is the only shipped developer item and remains
@@ -128,9 +132,9 @@ Notes:
 | Event logs (`%WINDIR%\System32\winevt\Logs`) and `.etl` traces | Security/audit/forensic evidence; never `[I]`. |
 | Personal folders: Downloads, Desktop, Documents, Pictures, Videos, OneDrive | User files. Windows 10 1809 Disk Cleanup exposed Downloads and users lost files when selecting all [28]; Storage Sense Downloads cleanup is opt-in and not our default [6]. |
 | `VolumeCaches\DownloadsFolder` handler | **Banned by name** in `safety.md`; observed with user Downloads folder [L]. Never invoke, never write `StateFlags` for it. |
-| `cleanmgr`, `/sageset`, `/sagerun`, `StateFlags*` writes, DISM, PowerShell, external cleanup commands | `safety.md` D4: elevated run accepts only category id/ticket and invokes named in-process handler/engine/Shell API; `cleanmgr` profiles write `StateFlagsNNNN` to every `VolumeCaches` subkey and run all drives [1][2][4]. |
+| `cleanmgr`, `/sageset`, `/sagerun`, `StateFlags*` writes, DISM, PowerShell, external cleanup commands | `docs/advanced.md` boundary: elevated items require the protected helper taking only item ID/ticket and invoking named in-process handler/engine/Shell API; `cleanmgr` profiles write `StateFlagsNNNN` to every `VolumeCaches` subkey and run all drives [1][2][4]. |
 | `%WINDIR%\System32`, `SysWOW64`, `WinNT`, boot/EFI/Recovery | OS binaries/boot chain; deletion can make Windows unbootable `[I]`. |
-| `SoftwareDistribution\DataStore`, entire `SoftwareDistribution`, `catroot2` | Servicing database; only Microsoft's troubleshooting reset stops services/touches it [13]. Never raw-delete update store; v1 uses only the `Update Cleanup` handler. |
+| `SoftwareDistribution\DataStore`, entire `SoftwareDistribution`, `catroot2` | Servicing database; only Microsoft's troubleshooting reset stops services/touches it [13]. Never raw-delete update store; the `Update Cleanup` handler is only an advanced candidate. |
 | Browser profile data and SQLite sidecars | User data; CCleaner incident [26]. |
 | `pagefile.sys`, `swapfile.sys`, `hiberfil.sys` | System-managed virtual memory/hibernation; disabling page file risks commit-limit crashes and breaks dumps [35]. |
 | Windows Defender quarantine / antivirus state | Security recovery data; deleting weakens protection `[I]`. |
@@ -150,7 +154,7 @@ Notes:
 
 **Snake oil rejected:** registry cleaning [29]; RAM/working-set boosters [34] `[I]`; disabling
 page file [35] `[I]`; manual WinSxS deletion [8]; Prefetch "boosters" (Prefetch is only an
-Advanced opt-in under the strict grammar/warning in `safety.md`).
+advanced candidate in `docs/advanced.md` under the strict grammar/warning).
 
 ## 5. Real incidents and lessons
 
@@ -165,15 +169,16 @@ Advanced opt-in under the strict grammar/warning in `safety.md`).
 
 ## 6. Remaining evidence needed before implementation
 
-- **VM runs (scope `[U]`):** each named `VolumeCaches` key via `IEmptyVolumeCache` on one volume:
+- **Advanced candidates (`[U]`):** all wait for `docs/advanced.md` approval and a disposable VM;
+  then each named `VolumeCaches` key via `IEmptyVolumeCache` on one volume:
   `Previous Installations` (with S17 refusal), `Update Cleanup` (warning/loss and exact deletions),
   `Delivery Optimization Files`, `System error memory dump files`, `System error minidump files`;
-  plus `Windows Error Reporting Files`/`wermgr -purgestores` and `Temporary Files` only as
-  candidates if ever proposed.
-- **Engine/preview:** verify Prefetch strict grammar and Windows Temp 7-day rules, all Main
-  scopes, owner checks, skip-on-failure behavior, and D4 ticket/elevated-helper boundaries.
-- **No handler or cleanup was run in this research**; `docs/safety.md` remains the sole shipping
-  list and no v1 expansion is requested.
+  plus `Windows Error Reporting Files`/`wermgr -purgestores` and `Temporary Files` only if ever
+  proposed.
+- **Engine/preview:** verify all v1 Main scopes, owner checks, Temp group/pending-restart rules,
+  skip-on-failure behavior, and ticket/advanced-helper boundaries per `docs/advanced.md`.
+- **No handler or cleanup was run in this research**; `docs/safety.md` at the pinned commit
+  remains the sole v1 shipping list and no v1 expansion is requested.
 
 ## Sources
 
