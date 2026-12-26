@@ -27,7 +27,9 @@ pub const BURST: u64 = 5
 pub const BAR: u64 = 6
 pub const TICK: u64 = 12
 pub const CHIP: u64 = 18
-priv const SLOT_COUNT: u64 = 22
+/// How far down a list is.
+pub const SCROLL: u64 = 22
+priv const SLOT_COUNT: u64 = 23
 
 /// A value on its way from `from` to `to`. It waits at `from` until the first tick after it was
 /// set, so an animation never loses the time the app spent asleep.
@@ -71,7 +73,7 @@ pub struct Motion {
     pub now_ns: u64 = 0
     /// The Windows "animation effects" setting. Off makes every change instant.
     pub enabled: bool = true
-    priv tweens: [app.Tween; 22] = [app.Tween {}; 22]
+    priv tweens: [app.Tween; 23] = [app.Tween {}; 23]
     priv lit: Vec<app.Glow> = []
     priv pressed: Vec<app.Glow> = []
 }
@@ -135,9 +137,14 @@ pub fn Motion.react(mut m: app.Motion, before: app.State, after: app.State, msg:
         return
     }
     m.set(SCREEN, 0.0, 1.0, SCREEN_MS)
-    if after.screen is .Done { m.set(NUMBER, 0.0, 1.0, WIPE_MS) }
+    if before.screen is .Confirm && after.screen is .Done { m.set(NUMBER, 0.0, 1.0, WIPE_MS) }
     m.set(FILL, 0.0, 0.0, 0)
     if app.is_main_action(before.screen, msg) { m.set(BURST, 0.0, 1.0, BURST_MS) }
+}
+
+/// Slides a list to `top_pt`. A list that just opened is already there.
+pub fn Motion.scroll_to(mut m: app.Motion, top_pt: f32, just_opened: bool) {
+    if just_opened { m.set(SCROLL, top_pt, top_pt, 0) } else { m.go(SCROLL, top_pt, HOVER_MS) }
 }
 
 /// Whether `msg` is what the main button of `screen` sends.
@@ -146,7 +153,7 @@ priv fn is_main_action(screen: app.Screen, msg: app.Msg) -> bool {
         .Clean => msg is .AskClean
         .Confirm | .Warn { .. } => msg is .Clean || msg is .DeleteExtra || msg is .Release { .. } || msg is .Strike { .. }
         .Done => msg is .Back
-        .Tune | .Advanced => false
+        .Files | .Detail | .Tune | .Advanced => false
     }
 }
 

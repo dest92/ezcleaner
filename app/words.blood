@@ -1,0 +1,127 @@
+/// Every word the lists show: sizes, results, reasons, and paths that do not fit.
+namespace app
+
+/// Sizes are cut, never rounded up, so no text claims more than its bytes.
+pub fn bytes_text(bytes: u64) -> str {
+    if bytes < 1_000 { return "${bytes} bytes" }
+    if bytes < 1_000_000 { return "${bytes / 1_000} KB" }
+    if bytes < 1_000_000_000 { return "${bytes / 1_000_000} MB" }
+    let tenths = bytes / 100_000_000
+    "${tenths / 10},${tenths % 10} GB"
+}
+
+/// `word` in the plural unless there is one.
+pub fn many(count: u64, word: str) -> str { if count == 1 { "1 ${word}" } else { "${count} ${word}s" } }
+
+pub fn files_text(count: u64) -> str { app.many(count, "archivo") }
+
+pub fn category_name(c: app.Category) -> str {
+    match c {
+        .Temp => "temporales"
+        .Browser => "navegadores"
+        .App => "discord"
+        .Shader => "caché de gráficos"
+        .Thumbnails => "miniaturas"
+        .Nuget => "nuget"
+    }
+}
+
+priv fn owner_name(o: app.Owner) -> str {
+    match o {
+        .Chrome => "chrome"
+        .Edge => "edge"
+        .Discord => "discord"
+        .Nuget => "nuget"
+        .Dotnet => "dotnet"
+        .MsBuild => "msbuild"
+        .VisualStudio => "visual studio"
+    }
+}
+
+/// Why something is left alone. `close` is the program to close, if it is known.
+pub fn reason_text(reason: app.Reason, close: Option<app.Owner>) -> str {
+    match reason {
+        .Unsafe => "no se pudo comprobar que fuera seguro."
+        .Busy => "lo está usando otro programa."
+        .Recent => "cambió hace menos de 7 días."
+        .Pending => "windows lo necesita al reiniciar."
+        .Active => match close {
+            .Some(owner) => "${owner_name(owner)} está abierto. se omite hasta que lo cierres."
+            .None => "su programa está abierto, o no se pudo saber."
+        }
+        .Changed => "cambió desde el análisis."
+        .Clock => "la fecha del archivo no es confiable."
+        .Personal => "toca, o puede tocar, una carpeta personal."
+        .Denied => "windows no da permiso, o es de solo lectura."
+        .Io => "windows no lo pudo leer."
+    }
+}
+
+/// `count` rows left alone for `reason`, for the summary of a result.
+pub fn kept_text(count: u64, reason: app.Reason) -> str {
+    let one = count == 1
+    match reason {
+        .Unsafe => "${count} sin comprobar."
+        .Busy => "${count} en uso."
+        .Recent => if one { "1 reciente." } else { "${count} recientes." }
+        .Pending => "${count} para el próximo reinicio."
+        .Active => "${count} con su programa abierto."
+        .Changed => if one { "1 cambió desde el análisis." } else { "${count} cambiaron desde el análisis." }
+        .Clock => "${count} con fecha dudosa."
+        .Personal => "${count} en carpetas personales."
+        .Denied => "${count} sin permiso."
+        .Io => "${count} sin poder leer."
+    }
+}
+
+pub fn blocked_text(b: app.Blocked) -> str {
+    match b {
+        .Elevated => "se detuvo: ezcleaner no limpia como administrador."
+        .Running => "se detuvo: ya hay otro ezcleaner abierto."
+        .Journal => "se detuvo: no se pudo guardar el registro."
+        .Clock => "se detuvo: cambió la hora de windows."
+        .Ticket => "se detuvo: el análisis venció."
+    }
+}
+
+/// `path` in at most `room` characters. The middle goes first: the start of the folder and the
+/// file name stay. Of a name that is too long itself, the end stays, with its extension.
+pub fn shorten(path: str, room: u64) -> str {
+    let count = std.text.char_count(path)
+    if count <= room || room < 8 { return path.clone() }
+    let name_at: u64 = 0
+    let ix: u64 = 0
+    for ch in path.chars() {
+        if ch == 92 { name_at = ix }
+        ix += 1
+    }
+    let left = room - 1
+    let name = count - name_at
+    let tail = if name + left / 4 <= left { name } else { left - left / 4 }
+    let out = ""
+    let at: u64 = 0
+    for ch in path.chars() {
+        if at == left - tail { out.push("…") }
+        if at < left - tail || at >= count - tail { std.text.push_char(mut out, ch) }
+        at += 1
+    }
+    out
+}
+
+/// `text` cut every `room` characters, for paths that have nowhere else to break.
+pub fn cut(text: str, room: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    let used: u64 = 0
+    for ch in text.chars() {
+        if used == room {
+            lines.push(line)
+            line = ""
+            used = 0
+        }
+        std.text.push_char(mut line, ch)
+        used += 1
+    }
+    if used > 0 { lines.push(line) }
+    lines
+}

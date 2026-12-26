@@ -6,6 +6,9 @@ priv extern service Native {
     fn font(ix: u64, mut out: [u8]) -> u64 = "ez_font"
     fn render_in_software() -> u64 = "ez_render_in_software"
     fn wait_for_input(ns: u64) = "ez_wait_for_input"
+    fn wait_plain(ns: u64) = "ez_wait_plain"
+    fn release() = "ez_release"
+    fn repeat_pointer() = "ez_repeat_pointer"
     fn dress_window() = "ez_dress_window"
     fn animations_enabled() -> u64 = "ez_animations_enabled"
 }
@@ -15,8 +18,8 @@ priv const BAR_MASK: app.Mask = app.Mask { ix: 0, w: 400, h: 36 }
 priv const CHIP_MASK: app.Mask = app.Mask { ix: 1, w: 96, h: 52 }
 priv const GRIME_MASK: app.Mask = app.Mask { ix: 2, w: 560, h: 700 }
 priv const SPLAT_MASK: app.Mask = app.Mask { ix: 3, w: 620, h: 460 }
-priv const STAMP_MASK: app.Mask = app.Mask { ix: 4, w: 960, h: 104 }
-priv const WEAR_MASK: app.Mask = app.Mask { ix: 5, w: 1120, h: 220 }
+priv const STAMP_MASK: app.Mask = app.Mask { ix: 4, w: 480, h: 52 }
+priv const WEAR_MASK: app.Mask = app.Mask { ix: 5, w: 560, h: 110 }
 priv const HATCH_MASK: app.Mask = app.Mask { ix: 6, w: 392, h: 28 }
 priv const MARK_MASK: app.Mask = app.Mask { ix: 7, w: 150, h: 6 }
 priv const PACKED_MAX_BYTES: u64 = 128 * 1024
@@ -100,10 +103,10 @@ priv fn declare(mut shell: ui.app.Shell<ui.app.Main, app.Msg>) {
 }
 
 /// Where the pointer and the keyboard are, from the last frame on screen. A delete button that
-/// waits does not react.
-fn touch_of(scene: ui.Scene<app.Msg>, s: app.State) -> app.Touch {
-    let is_waiting = !s.can_delete() && scene.eph.hover == app.delete_id(s.screen)
-    let hover = if is_waiting { ui.NO_KEY } else { scene.eph.hover }
+/// waits does not react, and a list is not a button.
+priv fn touch_of(scene: ui.Scene<app.Msg>, s: app.State) -> app.Touch {
+    let is_waiting = s.is_guarded() && !s.can_delete() && scene.eph.hover == app.delete_id(s.screen)
+    let hover = if is_waiting || scene.eph.hover == app.list_id(s.screen) { ui.NO_KEY } else { scene.eph.hover }
     app.Touch {
         hover
         focus: if scene.focus_visible() { scene.eph.focus } else { ui.NO_KEY }
@@ -117,6 +120,10 @@ priv fn animate(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.App) need
     a.motion.enabled = app.Native.animations_enabled() == 1
     let wakes = a.state.guard.wait_ns(ui.WindowHost.now_ns()) == .Some(0)
     if wakes { a.send(.Wake, ui.WindowHost.now_ns()) }
+    if a.is_new_screen {
+        a.is_new_screen = false
+        app.Native.repeat_pointer()
+    }
     let was_moving = a.motion.is_moving()
     let touched = app.follow_pointer(mut r, mut a)
     let is_due = a.motion.wait_ns(ui.WindowHost.now_ns()) == 0
@@ -138,7 +145,7 @@ priv fn follow_pointer(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.Ap
     let touched = false
     if move leased is .Some(w) {
         defer r.restore_slot(slot, move w)
-        let touch = app.touch_of(w.session.scene, a.state)
+        let touch = touch_of(w.session.scene, a.state)
         touched = a.motion.touch(touch)
         let _ = w.sh.set_cursor(if touch.hover == ui.NO_KEY { .Default } else { .Pointer })
     }
@@ -148,6 +155,7 @@ priv fn follow_pointer(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.Ap
 /// Runs until the window closes. Returns 0, or 2 if the window could not open.
 priv fn run() -> u8 needs { ui.WindowHost, app.Native } {
     if app.Native.render_in_software() == 0 { return 2 }
+    defer app.Native.release()
     let r = ui.app.Runner.open<ui.app.Main, app.Msg>()
     defer r.close()
     app.load_fonts(mut r)
@@ -156,7 +164,7 @@ priv fn run() -> u8 needs { ui.WindowHost, app.Native } {
     if !r.is_open(ui.app.MAIN) { return 2 }
     app.Native.dress_window()
     let state = app.State.sample()
-    let a = app.App { state, motion: app.Motion.resting(state) }
+    let a = app.App { state, motion: app.Motion.resting(state), report: app.Report.new(app.sample_preview()) }
     let _ = r.with_window(ui.app.MAIN) { mut w => a.tex = app.load_textures(mut w) }
     while r.next(
         mut a,

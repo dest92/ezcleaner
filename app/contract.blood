@@ -41,6 +41,7 @@ pub struct Preview {
     pub unknown: u64
 }
 
+@derive(Copy)
 pub enum Outcome {
     Requested
     Skipped { reason: app.Reason }

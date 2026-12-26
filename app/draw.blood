@@ -24,6 +24,8 @@ pub fn draw(a: app.App, mut v: ui.View<app.Msg>) {
                     .Clean => app.clean(mut v, a)
                     .Confirm => app.confirm(mut v, a)
                     .Done => app.done(mut v, a)
+                    .Files => app.files(mut v, a, "QUÉ SE BORRA")
+                    .Detail => app.files(mut v, a, "QUÉ PASÓ")
                     .Tune => app.tune(mut v, a)
                     .Advanced => app.advanced(mut v, a)
                     .Warn { extra, agreed } => app.warn(mut v, a, extra, agreed)
@@ -39,6 +41,8 @@ pub fn screen_key(screen: app.Screen) -> str {
         .Clean => "clean"
         .Confirm => "confirm"
         .Done => "done"
+        .Files => "files"
+        .Detail => "detail"
         .Tune => "tune"
         .Advanced => "advanced"
         .Warn { .. } => "warn"
@@ -60,7 +64,7 @@ priv fn splatter(mut v: ui.View<app.Msg>, screen: app.Screen, tex: app.Textures)
         .Clean => (105.0, 411.0, SPLAT_SOFT)
         .Confirm | .Done => (90.0, 811.0, SPLAT_SOFT)
         .Warn { .. } => (90.0, 726.0, SPLAT_WARN)
-        .Tune | .Advanced => return
+        .Files | .Detail | .Tune | .Advanced => return
     }
     app.backdrop(mut v, "splat", x, bottom, ui.Size { w: 620.0, h: 460.0 }, tex.splat, opacity)
 }
@@ -84,7 +88,7 @@ priv fn header(mut v: ui.View<app.Msg>, a: app.App) {
 
 /// The area between the header and the footer. It fades in with its screen; the footer does not,
 /// so the main button never blinks. Never fully clear: pkg/ui takes no clicks on invisible controls.
-priv fn body(mut v: ui.View<app.Msg>, a: app.App, top: f32) -> ui.Box {
+pub fn body(mut v: ui.View<app.Msg>, a: app.App, top: f32) -> ui.Box {
     ui.Box {
         h: .Fill
         pad: ui.Insets { left: MARGIN, top, right: MARGIN }
@@ -92,7 +96,7 @@ priv fn body(mut v: ui.View<app.Msg>, a: app.App, top: f32) -> ui.Box {
     }
 }
 
-priv fn footer(gap: f32) -> ui.Box {
+pub fn footer(gap: f32) -> ui.Box {
     ui.Box { h: .Fixed { pt: 90.0 }, gap, align: .Center, pad: ui.Insets { left: MARGIN, top: 16.0, right: MARGIN, bottom: 28.0 } }
 }
 
@@ -121,14 +125,14 @@ priv fn clean(mut v: ui.View<app.Msg>, a: app.App) {
         v.spacer("gap2", .Fill, .Fixed { pt: 24.0 })
         for ix in 0..CATEGORY_COUNT { app.category(mut v, a, ix) }
         v.spacer("gap3", .Fill, .Fixed { pt: 8.0 })
-        app.write(mut v, "note", OPEN_APP_NOTE, app.color(SOFT), 22.0, 13.0)
+        app.write(mut v, "note", a.report.note, app.color(SOFT), 22.0, 13.0)
     }
-    app.actions(mut v, a, a.tex.stamp_red, "borrar ${app.size_text(total)}", total > 0, .AskClean, "ver archivos", .NotDesigned)
+    app.actions(mut v, a, a.tex.stamp_red, "borrar ${app.size_text(total)}", total > 0, .AskClean, "ver archivos", .ShowFiles)
 }
 
 priv fn category(mut v: ui.View<app.Msg>, a: app.App, ix: u64) {
     let picked = a.state.picked[ix]
-    let name = CATEGORIES[ix].name
+    let name = app.category_name(CATEGORIES[ix].category)
     let size = app.size_text(CATEGORIES[ix].mb)
     // The bar compares sizes: 1640 MB, the largest sample, fills the track.
     let percent = std.num.max(2, (CATEGORIES[ix].mb * 10 + 82) / 164)
@@ -153,7 +157,7 @@ priv fn confirm(mut v: ui.View<app.Msg>, a: app.App) {
         for ix in 0..CATEGORY_COUNT {
             if !s.picked[ix] { continue }
             v.row_ix(ix, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center }) { mut v =>
-                app.write(mut v, "name", CATEGORIES[ix].name, app.color(INK))
+                app.write(mut v, "name", app.category_name(CATEGORIES[ix].category), app.color(INK))
                 app.write_inline(mut v, "size", app.size_text(CATEGORIES[ix].mb), app.color(INK))
             }
         }
@@ -178,14 +182,16 @@ priv fn question(mut v: ui.View<app.Msg>, tex: app.Textures, total: str) {
 
 priv fn done(mut v: ui.View<app.Msg>, a: app.App) {
     v.col("body", app.body(mut v, a, 32.0)) { mut v =>
-        app.headline(mut v, a.tex, "total", app.size_text(a.state.total_mb()), app.color(INK), 88.0, 92.0, a.motion.stamp_scale(NUMBER))
+        app.headline(mut v, a.tex, "total", app.bytes_text(a.report.tally.requested.bytes), app.color(INK), 88.0, 92.0, a.motion.stamp_scale(NUMBER))
         v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
         app.write(mut v, "what", "borrados.", app.color(INK))
         v.spacer("gap2", .Fill, .Fixed { pt: 48.0 })
-        app.write(mut v, "kept", KEPT, app.color(INK))
-        app.write(mut v, "why", KEPT_WHY, app.color(SOFT))
+        let t = a.report.tally
+        app.write(mut v, "kept", if t.skipped == 1 { "1 archivo quedó como estaba." } else { "${t.skipped} archivos quedaron como estaban." }, app.color(INK))
+        app.paragraph(mut v, "why", t.why, app.color(SOFT))
+        if t.unknown + t.unattempted > 0 { app.write(mut v, "doubt", "${t.unknown} sin confirmar. ${t.unattempted} sin intentar.", app.color(SOFT)) }
     }
-    app.actions(mut v, a, a.tex.stamp_ink, "listo", true, .Back, "ver detalle", .NotDesigned)
+    app.actions(mut v, a, a.tex.stamp_ink, "listo", true, .Back, "ver detalle", .ShowDetail)
 }
 
 priv fn tune(mut v: ui.View<app.Msg>, a: app.App) {
@@ -205,7 +211,7 @@ priv fn tune(mut v: ui.View<app.Msg>, a: app.App) {
     }
 }
 
-priv fn section(mut v: ui.View<app.Msg>, key: str, title: str) {
+pub fn section(mut v: ui.View<app.Msg>, key: str, title: str) {
     let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), font: app.font(FACE_BOLD, 14.0, 20.0) })
     v.stack(key, ui.Box { h: .Fixed { pt: 20.0 } }) { mut v =>
         v.text_box("title", title, .Fill, .Fill, hidden)

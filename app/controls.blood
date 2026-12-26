@@ -16,7 +16,7 @@ priv fn action(mut v: ui.View<app.Msg>, label: str, enabled: bool, msg: app.Msg)
     let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), font: app.font(FACE_BODY, 13.0, 20.0) })
     if enabled {
         v.button_box("action", label, .Fill, .Fill, hidden, msg)
-        if msg is .Clean || msg is .DeleteExtra { v.on_input(|move e| app.guarded(move e)) }
+        if msg is .Clean || msg is .DeleteExtra { v.on_input(|move e| guarded(move e)) }
     } else {
         v.text_box("action", label, .Fill, .Fill, hidden)
         v.describe(ui.DISABLED, "")
@@ -30,7 +30,7 @@ pub fn delete_id(screen: app.Screen) -> ui.Id {
 }
 
 /// What the guard has to know about one event on a delete button.
-fn guarded(move e: ui.InputEvent) -> ui.Reply<app.Msg> {
+priv fn guarded(move e: ui.InputEvent) -> ui.Reply<app.Msg> {
     match e.kind {
         .Down { button: .Left, .. } => .Send(.Press { at_ns: e.time_ns })
         .Up { button: .Left } => .Send(.Release { inside: e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h })
@@ -45,7 +45,7 @@ fn guarded(move e: ui.InputEvent) -> ui.Reply<app.Msg> {
 /// dim where `fill` (0 to 1, from the left) has not arrived.
 pub fn stamp_button(mut v: ui.View<app.Msg>, a: app.App, image: ui.ImageId, label: str, w: f32, enabled: bool, fill: f32, msg: app.Msg) {
     v.stack("main", app.fixed(w + 2.0 * REACH_X, 46.0 + 2.0 * REACH_Y)) { mut v =>
-        let is_waiting = (msg is .Clean || msg is .DeleteExtra) && !a.state.can_delete()
+        let is_waiting = enabled && a.state.is_guarded() && !a.state.can_delete()
         let lit = if is_waiting { 0.0 } else { a.motion.lit(action_id(v)) }
         let held = a.motion.held(action_id(v))
         let drop = 1.5 * held
@@ -53,17 +53,27 @@ pub fn stamp_button(mut v: ui.View<app.Msg>, a: app.App, image: ui.ImageId, labe
         let size = ui.Size { w: w + 2.0 * (REACH_X - inset), h: 46.0 + 2.0 * (REACH_Y - inset) }
         let at = ui.Insets { left: inset, top: inset + drop }
         app.ink(mut v, "dim", at, size, if fill < 1.0 { 1.0 } else { 0.0 }, image, DIMMED)
+        // Dark text is unreadable on dim ink, so until the ink arrives the text is light.
+        let is_filling = enabled && fill < 1.0
+        if is_filling { app.stamp_face(mut v, "light-face", label, INK, w, drop, w + 2.0 * REACH_X) }
         app.ink(mut v, "full", at, size, fill, image, 1.0 - 0.35 * held)
         app.ink(mut v, "light", at, size, fill, a.tex.stamp_ink, 0.03 * lit * (1.0 - held))
-        app.action(mut v, label, enabled, msg)
-        let pad = ui.Insets { left: REACH_X, top: REACH_Y + drop, right: REACH_X }
-        v.col("face", ui.Box { h: .Fill, pad }) { mut v =>
-            v.decorative()
+        // Disabled for pkg/ui would hide its presses from the guard, so the name says it.
+        app.action(mut v, if is_waiting { "${label}, todavía no disponible" } else { label }, enabled, msg)
+        app.stamp_face(mut v, "face", label, BG, w, drop, if is_filling { inset + size.w * fill } else { w + 2.0 * REACH_X })
+        v.col("ring", ui.Box { h: .Fill, style: app.ring(mut v) }) { mut v => v.decorative() }
+    }
+}
+
+/// The text of the main button, showing only its first `shown_w` points.
+priv fn stamp_face(mut v: ui.View<app.Msg>, key: str, label: str, ink: u32, w: f32, drop: f32, shown_w: f32) {
+    v.row(key, ui.Box { style: v.style(ui.Style { clip_children: true }), ..app.fixed(shown_w, 46.0 + 2.0 * REACH_Y) }) { mut v =>
+        v.decorative()
+        v.col("box", ui.Box { pad: ui.Insets { left: REACH_X, top: REACH_Y + drop, right: REACH_X }, ..app.fixed(w + 2.0 * REACH_X, 46.0 + 2.0 * REACH_Y) }) { mut v =>
             v.row("text", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, justify: .Center }) { mut v =>
-                app.spaced(mut v, "label", label.upper(), app.color(BG), 15.0, FACE_BOLD)
+                app.spaced(mut v, "label", label.upper(), app.color(ink), 15.0, FACE_BOLD)
             }
         }
-        v.col("ring", ui.Box { h: .Fill, style: app.ring(mut v) }) { mut v => v.decorative() }
     }
 }
 

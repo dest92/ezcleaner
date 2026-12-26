@@ -1,16 +1,16 @@
 namespace app
 
-priv const EVERY_SCREEN: [app.Screen; 7] = [
-    .Clean, .Confirm, .Done, .Tune, .Advanced,
+priv const EVERY_SCREEN: [app.Screen; 9] = [
+    .Clean, .Confirm, .Done, .Files, .Detail, .Tune, .Advanced,
     .Warn { extra: 0, agreed: false }, .Warn { extra: 0, agreed: true },
 ]
 
 /// Long after any screen opened.
 priv const LATER: u64 = 60_000_000_000
 
-priv const EVERY_MSG: [app.Msg; 13] = [
+priv const EVERY_MSG: [app.Msg; 14] = [
     .Open(.Clean), .Open(.Tune), .Open(.Advanced), .Pick(0), .AskClean, .Clean, .Back,
-    .Flip(0), .UndoAll, .AskExtra(0), .Agree, .DeleteExtra, .NotDesigned,
+    .Flip(0), .UndoAll, .AskExtra(0), .Agree, .DeleteExtra, .ShowFiles, .ShowDetail,
 ]
 
 priv fn after(screen: app.Screen, msg: app.Msg) -> app.Screen {
@@ -30,11 +30,13 @@ priv fn expected(from: app.Screen, msg: app.Msg) -> app.Screen {
         .Open(.Advanced) => if has_tabs { .Advanced } else { from }
         .AskClean => if from is .Clean { .Confirm } else { from }
         .Clean => if from is .Confirm { .Done } else { from }
-        .Back => if from is .Confirm || from is .Done { .Clean } else if from is .Warn { .. } { .Advanced } else { from }
+        .Back => if from is .Confirm || from is .Done || from is .Files { .Clean } else if from is .Detail { .Done } else if from is .Warn { .. } { .Advanced } else { from }
         .AskExtra(ix) => if from is .Advanced { .Warn { extra: ix, agreed: false } } else { from }
         .Agree => if from is .Warn { extra, agreed } { .Warn { extra, agreed: !agreed } } else { from }
         .DeleteExtra => if from is .Warn { agreed: true, .. } { .Advanced } else { from }
-        .Pick(_) | .Flip(_) | .UndoAll | .NotDesigned | .Press { .. } | .Release { .. } | .Strike { .. } | .Wake => from
+        .ShowFiles => if from is .Clean { .Files } else { from }
+        .ShowDetail => if from is .Done { .Detail } else { from }
+        .Pick(_) | .Flip(_) | .UndoAll | .Step(_) | .Scroll { .. } | .Point(_) | .Choose(_) | .Press { .. } | .Release { .. } | .Strike { .. } | .Wake => from
     }
 }
 
@@ -50,7 +52,8 @@ test "only the confirmation leads to the result" {
     let ways: u64 = 0
     for screen in EVERY_SCREEN {
         for msg in EVERY_MSG {
-            if !(screen is .Done) && after(screen, msg) is .Done { ways += 1 }
+            // Coming back from the detail of a result is not a new result.
+            if !(screen is .Done) && !(screen is .Detail) && after(screen, msg) is .Done { ways += 1 }
         }
     }
     assert ways == 1
@@ -105,7 +108,7 @@ test "an index past the end changes nothing" {
 }
 
 test "sizes and change counts read as in the design" {
-    assert app.size_text(0) == "0 MB"
+    assert app.size_text(0) == "0 bytes"
     assert app.size_text(999) == "999 MB"
     assert app.size_text(1640) == "1,6 GB"
     assert app.size_text(18200) == "18,2 GB"

@@ -1,0 +1,80 @@
+/// Moving through a list of any length by wheel and keyboard. Pure: every line is as tall, so the
+/// place of a line is a product and nothing outside the window is ever looked at.
+namespace app
+
+pub const LINE_H: f32 = 40.0
+/// Whole lines in the window, and its height.
+pub const LINES_SHOWN: u64 = 8
+pub const LIST_H: f32 = 320.0
+/// A page keeps one line in sight.
+priv const PAGE: u64 = LINES_SHOWN - 1
+
+@derive(Copy, Eq, Show)
+pub enum Step { Up, Down, PageUp, PageDown, Home, End }
+
+@derive(Copy, Eq, Show)
+pub struct Browse {
+    /// Distance from the top of the list to the top of the window.
+    pub top_pt: f32 = 0.0
+    /// The line the keyboard is on. Never a heading; line 0 is always one.
+    pub cursor: u64 = 1
+    /// The line under the pointer.
+    pub pointed: Option<u64> = .None
+}
+
+/// The line whose path is shown in full.
+pub fn Browse.current(b: app.Browse) -> u64 { b.pointed ?? b.cursor }
+
+priv fn is_heading(line: app.Line) -> bool {
+    match line {
+        .Head(_) | .SkipHead => true
+        .Row(_) | .Skip(_) => false
+    }
+}
+
+pub fn Browse.step(mut b: app.Browse, s: app.Step, lines: [app.Line]) {
+    if lines.len() < 2 { return }
+    let last = lines.len() - 1
+    let from = if b.current() > last { last } else { b.current() }
+    let (to, goes_down): (u64, bool) = match s {
+        .Up => (if from > 0 { from - 1 } else { 0 }, false)
+        .Down => (if from < last { from + 1 } else { last }, true)
+        .PageUp => (if from > PAGE { from - PAGE } else { 0 }, false)
+        .PageDown => (if last - from > PAGE { from + PAGE } else { last }, true)
+        .Home => (0, true)
+        .End => (last, true)
+    }
+    // A heading is never first of two, nor last.
+    b.cursor = if !is_heading(lines[to]) { to } else if goes_down || to == 0 { to + 1 } else { to - 1 }
+    b.pointed = .None
+    b.reveal(lines.len())
+}
+
+priv fn Browse.reveal(mut b: app.Browse, count: u64) {
+    // The first line brings its heading along.
+    let y = if b.cursor == 1 { 0.0 } else { b.cursor.to_f32() * LINE_H }
+    let bottom = (b.cursor + 1).to_f32() * LINE_H
+    if y < b.top_pt { b.top_pt = y } else if bottom > b.top_pt + LIST_H { b.top_pt = bottom - LIST_H }
+    b.scroll(0.0, count)
+}
+
+pub fn Browse.scroll(mut b: app.Browse, dy: f32, count: u64) {
+    let most = count.to_f32() * LINE_H - LIST_H
+    let to = b.top_pt + dy
+    b.top_pt = if !(to > 0.0) || most <= 0.0 { 0.0 } else if to > most { most } else { to }
+}
+
+/// The row at `y` in a window that starts at `top_pt`, if there is one.
+pub fn line_at(y: f32, top_pt: f32, lines: [app.Line]) -> Option<u64> {
+    if !(y >= 0.0) || y >= LIST_H { return .None }
+    let ix = ((y + top_pt) / LINE_H).to_u64()
+    if ix >= lines.len() || is_heading(lines[ix]) { .None } else { .Some(ix) }
+}
+
+/// Lines to draw, from the first to before the last: those in sight and no others.
+pub fn lines_in_sight(top_pt: f32, count: u64) -> (u64, u64) {
+    let first = (top_pt / LINE_H).to_u64()
+    if first >= count { return (0, 0) }
+    let left = count - first
+    (first, first + if left > LINES_SHOWN + 1 { LINES_SHOWN + 1 } else { left })
+}

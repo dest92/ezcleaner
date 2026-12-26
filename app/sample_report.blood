@@ -5,7 +5,7 @@ namespace app
 priv const CHROME: str = "C:\\Users\\ana\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data"
 priv const TEMP: str = "C:\\Users\\ana\\AppData\\Local\\Temp"
 priv const SHADERS: str = "C:\\Users\\ana\\AppData\\Local\\D3DSCache\\b3f1c6a2d8e94705"
-priv const NUGET: str = "C:\\Users\\ana\\AppData\\Local\\NuGet\\v3-cache\\670c1461c29885f9$api.nuget.org_v3_index.json"
+priv const NUGET: str = "C:\\Users\\ana\\AppData\\Local\\NuGet\\v3-cache\\670c1461c29885f9$$api.nuget.org_v3_index.json"
 priv const DISCORD: str = "C:\\Users\\ana\\AppData\\Roaming\\Discord\\GPUCache"
 priv const EXPLORER: str = "C:\\Users\\ana\\AppData\\Local\\Microsoft\\Windows\\Explorer"
 

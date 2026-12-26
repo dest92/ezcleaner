@@ -1,0 +1,152 @@
+/// "Ver archivos" and "ver detalle": one list of any length, before and after cleaning.
+namespace app
+
+priv const LIST_W: f32 = CONTENT_W + 14.0
+/// Characters of a path in a line and in the full path below the list.
+priv const PATH_CHARS: u64 = 46
+priv const FULL_CHARS: u64 = 63
+/// The full path grows up over the list; one longer than this is shortened too.
+priv const FULL_LINES: u64 = 18
+priv const FULL_ROOM: u64 = 3
+/// Windows sends 24 pt per wheel notch. This makes it three lines.
+priv const NOTCH: f32 = 5.0
+
+priv const KEYS: [(ui.KeyIn, app.Step); 6] = [
+    (.Up, .Up), (.Down, .Down), (.PageUp, .PageUp), (.PageDown, .PageDown), (.Home, .Home), (.End, .End),
+]
+
+pub fn files(mut v: ui.View<app.Msg>, a: app.App, title: str) {
+    // On the whole screen, so the arrows work without looking for the list with Tab.
+    for (key, step) in KEYS { v.key(key, ui.Mods {}, .Step(step)) }
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.col("body", app.body(mut v, a, 20.0)) { mut v =>
+        app.headline(mut v, a.tex, "title", title, app.color(INK), 44.0, 52.0)
+        v.spacer("title-gap", .Fill, .Fixed { pt: 8.0 })
+        app.paragraph(mut v, "summary", a.report.summary, app.color(SOFT))
+        v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
+        v.stack("browser", ui.Box { h: .Fill }) { mut v =>
+            app.list(mut v, a)
+            app.full_path(mut v, a)
+        }
+    }
+    v.row("footer", app.footer(0.0)) { mut v =>
+        v.space()
+        app.link(mut v, a, "back", "volver", "volver", true, .Back)
+    }
+}
+
+/// Id of the list. It takes the pointer and the focus but is not a button.
+pub fn list_id(screen: app.Screen) -> ui.Id {
+    ui.key("window").child("root").child("page").child(app.screen_key(screen)).child("body").child("browser").child("list")
+}
+
+priv fn list(mut v: ui.View<app.Msg>, a: app.App) {
+    let top = a.motion.value(SCROLL)
+    let (first, end) = app.lines_in_sight(top, a.report.lines.len())
+    v.stack("list", ui.Box { style: v.style(ui.Style { clip_children: true }), ..app.fixed(LIST_W, LIST_H) }) { mut v =>
+        // Padding cannot be negative, so a line cut at the top is pushed up from below.
+        let shown_h = (end - first).to_f32() * LINE_H - (top - first.to_f32() * LINE_H)
+        v.col("lines", ui.Box { h: .Fixed { pt: shown_h }, justify: .End }) { mut v =>
+            for ix in first..end { app.line(mut v, a, ix) }
+        }
+        app.scroll_mark(mut v, top, a.report.lines.len())
+    }
+    v.describe(0u8, a.report.path_at(a.browse.current()))
+    v.on_input(|move e| app.browse_input(move e, a))
+}
+
+priv fn browse_input(move e: ui.InputEvent, a: app.App) -> ui.Reply<app.Msg> {
+    let at = app.line_at(e.y, a.motion.value(SCROLL), a.report.lines)
+    match e.kind {
+        // Within one line nothing changes, so nothing is drawn again.
+        .Move => if at == a.browse.pointed { .Take } else { .Send(.Point(at)) }
+        .Leave => if a.browse.pointed is .None { .Pass } else { .Send(.Point(.None)) }
+        .Down { button: .Left, .. } => match at {
+            .Some(ix) => .Send(.Choose(ix))
+            .None => .Take
+        }
+        .Wheel { dy, precise, .. } => .Send(.Scroll { dy: if precise { dy } else { dy * NOTCH }, y: e.y })
+        _ => .Pass
+    }
+}
+
+/// How far down the window is. Only to look at.
+priv fn scroll_mark(mut v: ui.View<app.Msg>, top: f32, count: u64) {
+    let whole = count.to_f32() * LINE_H
+    if whole <= LIST_H { return }
+    let h = std.num.max(24.0, LIST_H * LIST_H / whole)
+    let y = (LIST_H - h) * top / (whole - LIST_H)
+    let ink = v.style(ui.Style { bg: .Some(app.color(BOX_EDGE)) })
+    v.col("mark", ui.Box { h: .Fill, pad: ui.Insets { left: LIST_W - 3.0, top: y } }) { mut v =>
+        v.decorative()
+        v.rect("ink", ui.Box { style: ink, ..app.fixed(3.0, h) })
+    }
+}
+
+priv fn line(mut v: ui.View<app.Msg>, a: app.App, ix: u64) {
+    let is_current = ix == a.browse.current()
+    v.stack_ix(ix, app.fixed(CONTENT_W, LINE_H)) { mut v =>
+        if ix == a.browse.cursor { app.line_ring(mut v, a.state.screen) }
+        v.row("line", ui.Box { h: .Fill, align: .Center }) { mut v => app.line_face(mut v, a, ix, is_current) }
+    }
+}
+
+/// The focus ring of the list, around the line the keyboard is on. The list cuts what leaves it,
+/// so the ring stays inside.
+priv fn line_ring(mut v: ui.View<app.Msg>, screen: app.Screen) {
+    let ring = v.style(ui.Style { focus_for: app.list_id(screen) })
+    v.col("ring", ui.Box { h: .Fill, pad: ui.Insets { left: 4.0, top: 4.0, bottom: 4.0 } }) { mut v =>
+        v.decorative()
+        v.rect("edge", ui.Box { h: .Fill, style: ring })
+    }
+}
+
+priv fn line_face(mut v: ui.View<app.Msg>, a: app.App, ix: u64, is_current: bool) {
+    match a.report.lines[ix] {
+        .Head(place) => {
+            let sum = a.report.sums[place]
+            app.heading(mut v, app.category_name(CATEGORIES[place].category), "${app.files_text(sum.files)}, ${app.bytes_text(sum.bytes)}")
+        }
+        .SkipHead => app.heading(mut v, "se omite", "${a.report.skips}")
+        .Row(_) | .Skip(_) => app.item(mut v, a, a.report.lines[ix], is_current)
+    }
+}
+
+priv fn heading(mut v: ui.View<app.Msg>, title: str, detail: str) {
+    v.row("title", app.fixed(260.0, 20.0)) { mut v => app.section(mut v, "name", title) }
+    v.space()
+    app.write_inline(mut v, "detail", detail, app.color(SOFT))
+}
+
+/// A path with its size or result on the right and, when there is one, the reason below.
+priv fn item(mut v: ui.View<app.Msg>, a: app.App, line: app.Line, is_current: bool) {
+    let i = a.report.item(line)
+    let mark = v.style(ui.Style { bg: if is_current { .Some(app.color(RED)) } else { .None } })
+    let ink = if is_current { INK_LIT } else if i.is_soft { SOFT } else { INK }
+    v.row("mark", app.fixed(12.0, 24.0)) { mut v =>
+        v.spacer("ring", .Fixed { pt: 6.0 }, .Fill)
+        v.rect("ink", ui.Box { style: mark, ..app.fixed(3.0, 24.0) })
+    }
+    v.col("text", app.fixed(374.0, if i.below.is_empty() { 20.0 } else { 37.0 })) { mut v =>
+        app.write(mut v, "path", app.shorten(a.report.path(line), PATH_CHARS), app.color(ink), 20.0, 13.0)
+        if !i.below.is_empty() { app.write(mut v, "why", i.below, app.color(SOFT), 17.0, 12.0) }
+    }
+    v.space()
+    app.write_inline(mut v, "right", i.right, app.color(if i.is_doubtful { RED } else { ink }))
+}
+
+/// The whole path of the current line. It grows upwards when it needs more than its own room.
+priv fn full_path(mut v: ui.View<app.Msg>, a: app.App) {
+    let path = a.report.path_at(a.browse.current())
+    let lines = app.cut(app.shorten(path, FULL_CHARS * FULL_LINES), FULL_CHARS)
+    let count = std.num.max(lines.len(), FULL_ROOM)
+    let paper = v.style(ui.Style { bg: if lines.len() > FULL_ROOM { .Some(app.color(BG)) } else { .None } })
+    v.col("below", ui.Box { h: .Fill, justify: .End }) { mut v =>
+        v.decorative()
+        v.col("path", ui.Box { h: .Fixed { pt: count.to_f32() * 20.0 }, style: paper }) { mut v =>
+            for ix in 0..lines.len() {
+                v.row_ix(ix, app.fixed(CONTENT_W, 20.0)) { mut v => app.write(mut v, "text", lines[ix], app.color(INK), 20.0, 13.0) }
+            }
+        }
+    }
+}

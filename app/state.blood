@@ -13,6 +13,10 @@ pub enum Screen {
     Clean
     Confirm
     Done
+    /// The list of what would be cleaned, from Clean.
+    Files
+    /// The same list with its results, from Done.
+    Detail
     Tune
     Advanced
     /// Warning before deleting `EXTRAS[extra]`; `agreed` is its checkbox.
@@ -42,8 +46,13 @@ pub enum Msg {
     Strike { at_ns: u64, repeat: bool }
     /// The wait of the guard may be over.
     Wake
-    /// A control whose screen is not designed yet.
-    NotDesigned
+    ShowFiles
+    ShowDetail
+    /// Moves through the list. `App.send` handles these; they never change the screen.
+    Step(app.Step)
+    Scroll { dy: f32, y: f32 }
+    Point(Option<u64>)
+    Choose(u64)
 }
 
 @derive(Copy)
@@ -81,6 +90,9 @@ pub fn State.change_count(s: app.State) -> u64 {
 
 pub fn State.tweak_on(s: app.State, ix: u64) -> bool { TWEAKS[ix].enabled != s.flipped[ix] }
 
+/// Whether the main button of the current screen deletes, so it has to wait for its guard.
+pub fn State.is_guarded(s: app.State) -> bool { s.screen is .Confirm || s.screen is .Warn { .. } }
+
 /// Whether the delete button of the current screen is active.
 pub fn State.can_delete(s: app.State) -> bool {
     s.guard.is_ready() && (s.screen is .Confirm || s.screen is .Warn { agreed: true, .. })
@@ -92,7 +104,7 @@ pub fn update(mut s: app.State, msg: app.Msg, now_ns: u64) {
     let before = app.screen_key(s.screen)
     apply(mut s, msg, now_ns)
     if app.screen_key(s.screen) == before { return }
-    s.guard = if s.screen is .Confirm || s.screen is .Warn { .. } { core.Guard.open(now_ns) } else { core.Guard.shut() }
+    s.guard = if s.is_guarded() { core.Guard.open(now_ns) } else { core.Guard.shut() }
 }
 
 priv fn apply(mut s: app.State, msg: app.Msg, now_ns: u64) {
@@ -111,7 +123,9 @@ priv fn apply(mut s: app.State, msg: app.Msg, now_ns: u64) {
         .Release { inside } => if s.guard.release(inside) { delete(mut s) }
         .Strike { at_ns, repeat } => if s.guard.strike(at_ns, repeat) { delete(mut s) }
         .Wake => s.guard.wake(now_ns)
-        .NotDesigned => {}
+        .ShowFiles => if s.screen is .Clean { s.screen = .Files }
+        .ShowDetail => if s.screen is .Done { s.screen = .Detail }
+        .Step(_) | .Scroll { .. } | .Point(_) | .Choose(_) => {}
     }
 }
 
@@ -132,7 +146,8 @@ priv fn open(mut s: app.State, tab: app.Tab) {
 
 priv fn back(mut s: app.State) {
     s.screen = match s.screen {
-        .Confirm | .Done => .Clean
+        .Confirm | .Done | .Files => .Clean
+        .Detail => .Done
         .Warn { .. } => .Advanced
         .Clean => .Clean
         .Tune => .Tune
@@ -146,16 +161,11 @@ pub fn tab_of(screen: app.Screen) -> Option<app.Tab> {
         .Clean => .Some(.Clean)
         .Tune => .Some(.Tune)
         .Advanced => .Some(.Advanced)
-        .Confirm | .Done | .Warn { .. } => .None
+        .Confirm | .Done | .Files | .Detail | .Warn { .. } => .None
     }
 }
 
-/// `1640` is `1,6 GB` and `920` is `920 MB`.
-pub fn size_text(mb: u64) -> str {
-    if mb < 1000 { return "${mb} MB" }
-    let tenths = (mb + 50) / 100
-    "${tenths / 10},${tenths % 10} GB"
-}
+pub fn size_text(mb: u64) -> str { app.bytes_text(mb * 1_000_000) }
 
 pub fn changes_text(count: u64) -> str {
     match count {

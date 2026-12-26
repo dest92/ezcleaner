@@ -12,13 +12,13 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-SIZES = {  # width, height in pixels: one pixel per point, except the small ones at 2x
+SIZES = {  # width, height in pixels: one pixel per point, except bar and chip at 2x
     "bar": (400, 36),
     "chip": (96, 52),
     "grime": (560, 700),
     "splat": (620, 460),
-    "stamp": (960, 104),
-    "wear": (1120, 220),
+    "stamp": (480, 52),
+    "wear": (560, 110),
 }
 
 

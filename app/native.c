@@ -55,7 +55,7 @@ uint64_t ez_mask(uint64_t ix, uint8_t *out, size_t cap) {
 // WARP starts one worker per CPU it may use. Each keeps about half a megabyte, and they spin while
 // waiting, so a small animation on 32 CPUs burned a dozen of them. RENDER_CPUS is plenty for this
 // window and it bounds both. The limit is for this whole process and only for it.
-#define RENDER_CPUS 2
+#define RENDER_CPUS 1
 
 // pkg/ui picks the WARP rasterizer when it reads this from the environment of this process.
 uint64_t ez_render_in_software(void) {
@@ -100,6 +100,16 @@ void ez_release(void) {
         if (icons[i]) (void)DestroyIcon(icons[i]);
         icons[i] = NULL;
     }
+}
+
+// Tells the window under a still pointer where the pointer is. pkg/ui looks for what is under it
+// only when it moves, so a control that a new screen puts there would not react.
+void ez_repeat_pointer(void) {
+    POINT at;
+    if (!GetCursorPos(&at)) return;
+    HWND window = WindowFromPoint(at);
+    if (!window || GetWindowThreadProcessId(window, NULL) != GetCurrentThreadId() || !ScreenToClient(window, &at)) return;
+    (void)PostMessageW(window, WM_MOUSEMOVE, 0, MAKELPARAM(at.x, at.y));
 }
 
 // The Windows "animation effects" setting. Read only; on if it cannot be read.

@@ -62,6 +62,10 @@ pub struct Textures {
 pub struct App {
     pub state: app.State
     pub motion: app.Motion
+    pub report: app.Report
+    pub browse: app.Browse = app.Browse {}
+    /// The screen changed and the pointer may be over something else without having moved.
+    pub is_new_screen: bool = false
     pub tex: app.Textures = app.Textures {}
 }
 
@@ -69,7 +73,31 @@ pub struct App {
 pub fn App.send(mut a: app.App, msg: app.Msg, now_ns: u64) {
     let before = a.state
     app.update(mut a.state, msg, now_ns)
+    let is_new = app.screen_key(before.screen) != app.screen_key(a.state.screen)
+    if is_new {
+        a.is_new_screen = true
+        a.prepare(before.screen)
+    }
+    match msg {
+        .Step(step) => a.browse.step(step, a.report.lines)
+        .Scroll { dy, y } => {
+            a.browse.scroll(dy, a.report.lines.len())
+            a.browse.pointed = app.line_at(y, a.browse.top_pt, a.report.lines)
+        }
+        .Point(at) => a.browse.pointed = at
+        .Choose(ix) => a.browse.cursor = ix
+        _ => {}
+    }
     a.motion.react(before, a.state, msg)
+    a.motion.scroll_to(a.browse.top_pt, is_new)
+}
+
+/// Gives the screen that just opened its data. The result is sample data until `platform` cleans.
+priv fn App.prepare(mut a: app.App, from: app.Screen) {
+    a.browse = app.Browse {}
+    if a.state.screen is .Clean { a.report.done = .None }
+    if from is .Confirm && a.state.screen is .Done { a.report.done = .Some(app.sample_done()) }
+    if a.state.screen is .Files || a.state.screen is .Done { a.report.arrange(a.state.picked) }
 }
 
 pub fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
@@ -133,12 +161,18 @@ pub fn spaced(mut v: ui.View<app.Msg>, key: str, text: str, ink: ui.Color, size_
     }
 }
 
+/// More lines than any text has room for.
+priv const PARAGRAPH_LINES: u64 = 4
+
 /// Up to two lines of body text. pkg/ui ignores line height on Windows, so each line is placed.
 pub fn paragraph(mut v: ui.View<app.Msg>, key: str, text: str, ink: ui.Color) {
-    let (first, second) = app.wrap_at(text, LINE_CHARS)
     v.col(key, ui.Box {}) { mut v =>
-        app.write(mut v, "first", first, ink)
-        app.write(mut v, "second", second, ink)
+        let rest = text.clone()
+        for ix in 0..PARAGRAPH_LINES {
+            let (line, after) = app.wrap_at(rest, LINE_CHARS)
+            if !line.is_empty() { v.row_ix(ix, ui.Box {}) { mut v => app.write(mut v, "line", line, ink) } }
+            rest = after
+        }
     }
 }
 
