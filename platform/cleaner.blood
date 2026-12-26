@@ -101,19 +101,7 @@ pub layer Cleaner.Live: Cleaner
         claim(desk)?
         defer yield_desk(desk)
         clear(desk)
-        let whole = try { let _ = Engine.past()?; true } catch {
-            Stop.Journal => false,
-            why => fail why,
-        }
-        if whole { fail Stop.Ticket }
-        match draw() {
-            .Some(t) => {
-                let r = Reset { ticket: t }
-                if !offered(desk, r) { fail Stop.Ticket }
-                r
-            }
-            .None => fail Stop.Ticket,
-        }
+        question(desk)?
     }
 
     fn reset(r: Reset) fails { Stop } {
@@ -161,12 +149,20 @@ priv fn claim(desk: std.sync.Shared<std.sync.Mutex<Desk>>) fails { Stop } {
     if !free { fail Stop.Running }
 }
 
-/// False when a cancel was heard meanwhile. Then there is nothing left to confirm.
-priv fn offered(desk: std.sync.Shared<std.sync.Mutex<Desk>>, r: Reset) -> bool {
-    std.sync.Shared.with_mutex(desk, { mut d =>
+/// What to ask about a damaged journal. A cancel heard meanwhile leaves nothing to confirm.
+priv fn question(desk: std.sync.Shared<std.sync.Mutex<Desk>>) -> Reset needs { Engine, std.sys.Random } fails { Stop } {
+    let whole = try { let _ = Engine.past()?; true } catch {
+        Stop.Journal => false,
+        why => fail why,
+    }
+    if whole { fail Stop.Ticket }
+    let r = match draw() { .Some(t) => Reset { ticket: t }, .None => fail Stop.Ticket }
+    let heard = std.sync.Shared.with_mutex(desk, { mut d =>
         if !d.cancelled { d.reset = .Some(r) }
-        !d.cancelled
+        d.cancelled
     })
+    if heard { fail Stop.Ticket }
+    r
 }
 
 priv fn yield_desk(desk: std.sync.Shared<std.sync.Mutex<Desk>>) { std.sync.Shared.with_mutex(desk, { mut d => d.busy = false }) }
