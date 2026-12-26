@@ -1,54 +1,42 @@
-/// t0064 (contract Journal, review 0031 F3): whatever number the newest record has, a reset and a
-/// run leave a journal that is read back.
+/// t0064 (contract Journal, review 0031 F3): there is no last number. A run on a page with any
+/// number leaves a journal that is read back.
 namespace regressions.t0064
 
-test "t0064 a reset and a run near any limit leave a sound journal" {
-    // The limit now, half of it, and the one before.
-    for top in [1u64 << 62, 1u64 << 61, std.u64.MAX / 2, std.u64.MAX] {
-        for below in [0u64, 1, 63, 64, 65, 8_190, 8_191, 8_192, 8_193, 16_384] {
-            // A start is a sound journal. An intent alone is a damaged one.
-            for step in [1u64, 2] {
-                let data: Vec<u8> = Vec.filled<u8>(platform.JOURNAL_BYTES, 0)
-                regressions.t0061.place(mut data, step, top - below, 0, 0)
-                let d = regressions.journal.disk(regressions.journal.Disk { safe: move data })
-                defer regressions.journal.release(move d)
-                provide { platform.Store.Memory(d.share()) } {
-                    if (try platform.journal()).is_err() {
-                        platform.reset_journal()?
-                        assert platform.journal()?.gap
-                    } else { assert step == 1 }
-                    assert regressions.journal.run(1, 3).len() == 3
+test "t0064 a run over any number, also where numbers go round, is read back" {
+    for top in [0u64, 1u64 << 61, 1u64 << 62, std.u64.MAX / 2, std.u64.MAX - 7] {
+        for more in 0..8u64 {
+            let newest = top + more
+            let old = regressions.t0061.page(if newest == 0 { std.u64.MAX } else { newest - 1 }, 1, [])
+            let new = regressions.t0061.page(newest, 2, [0, 0])
+            let data = if newest % 2 == 0 { regressions.t0061.file(new, old) } else { regressions.t0061.file(old, new) }
+            let d = regressions.journal.disk(regressions.journal.Disk { safe: move data })
+            defer regressions.journal.release(move d)
+            provide { platform.Store.Memory(d.share()) } {
+                let first = platform.journal()?
+                assert first.unknown == 2 && !first.gap
+                for size in [1u64, 64, 3] {
+                    assert regressions.journal.run(3, size).len() == 3 * size
                     let end = platform.journal()?
                     assert !end.gap && end.unknown == 0
-                    assert regressions.journal.run(1, 64).len() == 64
-                    // What is reported is this run, not something older with a higher number.
-                    let j = platform.journal()?
-                    j.begin()?
-                    j.intend([regressions.journal.mark(1), regressions.journal.mark(2)])?
-                    let open = platform.journal()?
-                    assert open.unknown == 2 && !open.gap
                 }
+                // What is reported is this run, not something older with a higher number.
+                let j = platform.journal()?
+                j.begin()?
+                j.intend([regressions.journal.mark(1), regressions.journal.mark(2), regressions.journal.mark(3)])?
+                let open = platform.journal()?
+                assert open.unknown == 3 && !open.gap
             }
         }
     }
 }
 
-test "t0064 a run does not start on a ring that could not be emptied" {
-    let data: Vec<u8> = Vec.filled<u8>(platform.JOURNAL_BYTES, 0)
-    regressions.t0061.place(mut data, 1, 1u64 << 62, 0, 0)
+test "t0064 a run whose start could not be written does not start" {
     for step in 0..2u64 {
+        let data = regressions.t0061.file(regressions.t0061.page(0, 1, []), regressions.t0061.page(std.u64.MAX, 1, []))
         provide { platform.Store.Memory(regressions.journal.disk(regressions.journal.Disk {
-            safe: data.clone(), fail_at: .Some(step) })) } {
+            safe: move data, fail_at: .Some(step) })) } {
             let j = platform.journal()?
             for _ in 0..2u64 { assert (try j.begin()).is_err() }
         }
-    }
-}
-
-test "t0064 the limit itself is accepted, and one more is damage" {
-    for (seq, sound) in [((1u64 << 62) - 1, true), (1u64 << 62, true), ((1u64 << 62) + 1, false)] {
-        let data: Vec<u8> = Vec.filled<u8>(platform.JOURNAL_BYTES, 0)
-        regressions.t0061.place(mut data, 1, seq, 0, 0)
-        assert (regressions.journal.told(regressions.journal.Disk { safe: move data }) is .Some) == sound
     }
 }

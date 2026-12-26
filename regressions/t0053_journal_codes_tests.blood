@@ -5,7 +5,7 @@ test "t0053 every outcome has its own code, row, file and run on disk" {
     provide { platform.Store.Memory(regressions.journal.disk(regressions.journal.Disk {})) } {
         assert regressions.journal.run(1, 1).len() == 1
         let j = platform.journal()?
-        // Records 0 to 2 are an earlier run, so this one has a number that is not zero.
+        // Pages 0 and 1 are the reservation and 2 to 4 an earlier run, so this one is run 5.
         j.begin()?
         let rows: Vec<platform.Mark> = [regressions.journal.mark(i) for i in 0..4u64]
         j.intend(rows.view_of())?
@@ -13,12 +13,14 @@ test "t0053 every outcome has its own code, row, file and run on disk" {
         j.settle([platform.Outcome.Requested, platform.Outcome.Skipped(.Busy), platform.Outcome.Unknown,
             platform.Outcome.Unattempted])?
         let raw = platform.Store.load()?
-        // Start, four intents, four results: step, row and the low half of the file ID.
-        let codes = [1u64, 2, 2, 2, 2, 3, 4, 5, 6]
-        for i in 0..9u64 {
-            let at = 128 * (3 + i)
-            assert word(raw, at + 8) == codes[i] && word(raw, at + 16) == 3 + i && word(raw, at + 24) == 3
-            if i > 0 { assert word(raw, at + 32) == (i - 1) % 4 && word(raw, at + 56) == (i - 1) % 4 + 100 }
+        // Page 6 has the intents, page 7 the results: number, run, state and count, then each row.
+        for (page, state) in [(6u64, 2u64), (7, 1)] {
+            let at = page % 2 * 4_096
+            assert word(raw, at + 8) == page && word(raw, at + 16) == 5 && word(raw, at + 24) == state && word(raw, at + 32) == 4
+            for i in 0..4u64 {
+                assert word(raw, at + 104 + 32 * i) == i && word(raw, at + 128 + 32 * i) == i + 100
+                assert raw[at + 40 + i].to_u64() == (if state == 1 { i + 1 } else { 0 })
+            }
         }
         let end = platform.journal()?
         assert end.unknown == 0 && !end.gap

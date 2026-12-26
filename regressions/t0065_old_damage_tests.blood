@@ -1,37 +1,20 @@
-/// t0065 (contract Journal, review 0031 F5): only the slot a cut write stopped in is excused.
+/// t0065 (contract Journal, review 0031 F5): damage is told wherever it is, not only next to the last write.
 namespace regressions.t0065
 
-/// One finished run of full batches and a last one of `more` rows, with the byte at `slot` spoiled.
-priv fn spoiled(batches: u64, more: u64, slot: u64) -> Option<regressions.journal.Told> fails { platform.Lost } {
-    let d = regressions.journal.disk(regressions.journal.Disk {})
-    defer regressions.journal.release(move d)
-    provide { platform.Store.Memory(d.share()) } {
-        let j = platform.journal()?
-        j.begin()?
-        for b in 0..batches + 1 {
-            let size = if b == batches { more } else { 64 }
-            let rows: Vec<platform.Mark> = [regressions.journal.mark(b * 64 + i) for i in 0..size]
-            j.intend(rows.view_of())?
-            let done: Vec<platform.Outcome> = [platform.Outcome.Requested for _ in 0..size]
-            j.settle(done.view_of())?
+test "t0065 damage of any sector is told, after a run of any length" {
+    for batches in [1u64, 2, 63, 64] {
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        provide { platform.Store.Memory(d.share()) } { assert regressions.journal.run(batches, 64).len() == batches * 64 }
+        for sector in 0..16u64 {
+            for junk_byte in [0u8, 9] {
+                let out = regressions.journal.after_cut(d, 0)
+                let junk: Vec<u8> = Vec.filled<u8>(512, junk_byte)
+                regressions.journal.apply(mut out.safe, sector * 512, junk.view_of())
+                let end = regressions.journal.told(move out).get()?
+                // The first page has the last results.
+                assert end.gap && end.unknown == (if sector < 8 { 64 } else { 0 })
+            }
         }
     }
-    let out = regressions.journal.after_cut(d, 0)
-    regressions.journal.apply(mut out.safe, slot * 128, [9])
-    regressions.journal.told(move out)
-}
-
-test "t0065 a start lost in a ring that never filled is damage" {
-    // 8,151 and 8,191 records: the next write would reach the start, but none has.
-    assert spoiled(63, 43, 0)? is .None
-    assert spoiled(63, 63, 0)? is .None
-    assert spoiled(63, 43, 1)? is .None
-}
-
-test "t0065 in a full ring only the very next slot can be a torn write" {
-    // 8,193 records: slot 0 is the newest, slot 1 the oldest.
-    let torn = spoiled(63, 64, 1)?
-    assert torn is .Some
-    if torn is .Some(t) { assert t.gap && t.unknown == 0 }
-    for slot in [2u64, 3, 63, 64, 65, 4_000] { assert spoiled(63, 64, slot)? is .None }
 }
