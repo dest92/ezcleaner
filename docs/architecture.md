@@ -37,7 +37,7 @@ before conversion. `Temp` and `Cache` cover Main. `AdminTemp` covers Windows
 Temp, `AdminFile` covers Prefetch and `Managed` covers the other Advanced items.
 `Week` means at least 604800 seconds, `Recent` means 0–604799. `Unused` applies
 only to Windows-managed actions. `checked` includes all applicable platform
-checks, `unchanged` compares the snapshot, `confirmed` validates the ticket
+checks (including S17–S21), `unchanged` compares the snapshot, `confirmed` validates the ticket
 and `isolated` excludes lower-rights races. Scan uses `eligible`. Each cleanup
 mutation requires `allow`. Proving the function leaves the Windows premises to test.
 
@@ -46,14 +46,21 @@ mutation requires `allow`. Proving the function leaves the Windows premises to t
 ```blood
 namespace platform
 
-@derive(Copy, Eq) pub enum Advanced {
-    Previous, Updates, Delivery, Prefetch, Bin, Dumps, Wer, WindowsTemp
+@derive(Copy, Eq) pub struct Rules {
+    temp: bool, browser: bool, app: bool, shader: bool, thumbnails: bool,
+    nuget: bool = false
 }
-@derive(Copy, Eq) pub enum Choice { Main, One { item: Advanced } }
+@derive(Copy, Eq) pub enum Advanced {
+    Previous, Updates, Delivery, Prefetch, Bin, Dumps, Minidumps, WindowsTemp
+}
+@derive(Copy, Eq) pub enum Choice { Main { rules: Rules }, One { item: Advanced } }
 @derive(Copy, Eq) pub struct Ticket { priv hi: u64, priv lo: u64 }
 pub struct Row { path: str, category: str, bytes: u64 }
 pub struct Preview { ticket: Ticket, rows: Vec<Row>, can_clean: bool }
-pub enum Outcome { Requested, Skipped { reason: str }, Unknown, Unattempted }
+@derive(Copy, Eq) pub enum Reason {
+    Unsafe, Busy, Recent, Pending, Active, Changed, Clock, Personal, Denied, Io
+}
+pub enum Outcome { Requested, Skipped { reason: Reason }, Unknown, Unattempted }
 pub service Cleaner {
     fn scan(choice: Choice) -> Preview fails { std.sys.IoError }
     fn cancel()
@@ -63,9 +70,11 @@ pub service Cleaner {
 ```
 
 `platform` owns snapshots, tickets, handles, the journal and all Win32 calls.
-`scan` replaces the live preview even on failure. `clean` takes no paths.
+`scan` replaces the live preview even on failure. Reject an empty Main set.
+Any toggle rescans and binds the new set to a fresh ticket. `clean` takes no paths.
 Reject invalid tickets or `can_clean = false` before work. Once started,
-return one outcome per row in order, including partial failures.
+return one outcome per row in order. App renders localized reasons, including
+the affected path from the row. Keep diagnostic details out of the reason enum.
 
 `app` draws the selection and sends its ticket only on confirmation. Cancel
 on dismissal. The compiled handler was `fn on(mut s: State, move msg: Msg) needs { platform.Cleaner }`.
@@ -75,20 +84,26 @@ operations on the `Win` extern service.
 
 ## Advanced boundary
 
-1. Main stays unelevated. Only confirmation of `One` requests UAC for a
-   short-lived second run of the same executable. Accept exactly an `Advanced` ID
+1. Main stays unelevated. An administrator installs a separate minimal helper
+   at a fixed path under Program Files. **Before offering Advanced and before
+   UAC**, verify the expected image and pin its non-reparse path. Require
+   [trusted ownership and permissions](safety.md#isolation) on the image
+   and every ancestor including the volume root. No non-admin writes.
+   Missing, portable, writable or unverifiable means Advanced unavailable.
+   Only confirmation of `One` requests UAC. Accept exactly an `Advanced` ID
    and fixed-width ticket. Reject extra or malformed input. No paths, patterns,
    commands, inherited handles or user-supplied configuration.
 2. Use the launch ticket only to match the request. It cannot authorize a
    privileged write. Require the same user/session and an elevated interactive
-   token. Use a protected binary, [trusted DLL paths](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-security)
+   token. Require [trusted DLL paths](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-security)
    and allowlisted machine registrations. Ignore caller environment, working
    directory and per-user COM overrides. Reject an elevated Main launch.
-3. `elevated` independently resolves, scans and checks that one item. Show
-   the authoritative preview and loss warning in the elevated window. Require
+3. `elevated` independently resolves, scans and checks that one item. Use a
+   system dialog loaded from System32 after startup for the authoritative
+   preview and loss warning. Require
    explicit confirmation of a new local ticket. UAC consent alone is insufficient.
    Revalidate, execute once, journal and exit. No persistent broker.
-4. For a Windows-owned action the preview unit is one category on one verified
+4. For a Windows-managed action the preview unit is one category on one verified
    volume for one user. Show the entire scope, handler and estimate, including
    count for the bin. Requery before execution. Any change requires a new preview.
    [GetSpaceUsed](https://learn.microsoft.com/en-us/windows/win32/api/emptyvc/nf-emptyvc-iemptyvolumecache-getspaceused)
@@ -97,11 +112,20 @@ operations on the `Win` extern service.
    Windows selects the contents at execution. Never substitute an aggregate
    for a file-level engine preview.
 
+**Build gate (S15).** Inspect the helper's normal and delay imports with
+`llvm-readobj --coff-imports`. No `pkg/ui`, UI/graphics DLLs or dynamic CRT.
+Permit only audited system dependencies with protected resolution before
+entry. Verify transitive dependencies too. A check inside `main` comes
+[too late](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-search-order).
+Check the installed image against the trusted release manifest before launch.
+
 ## Handler evidence
 
 Read-only inspection on build 26100 of `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches`
 and machine `CLSID\…\InprocServer32` found these [registrations](https://learn.microsoft.com/en-us/windows/win32/lwef/disk-cleanup).
-No handler or cleanup command ran. Registration alone does not prove safe scope.
+No handler or cleanup command ran. Use only the named in-process
+`IEmptyVolumeCache` handler on one explicit volume. Never run `cleanmgr` or
+write `StateFlags*`. Reject unknown registrations, arguments or scope changes.
 
 | Registered category | Server |
 | --- | --- |
@@ -109,11 +133,17 @@ No handler or cleanup command ran. Registration alone does not prove safe scope.
 | Update Cleanup | `scavengeui.dll` |
 | Delivery Optimization Files | `domgmt.dll` |
 | Recycle Bin | `shell32.dll` |
-| System error memory dump files, System error minidump files, Windows Error Reporting Files, Temporary Files | `dataclen.dll` |
+| System error memory dump files | `dataclen.dll`, `0x23C`, every top-level `%WINDIR%\*.dmp` |
+| System error minidump files | `dataclen.dll`, `0x27D`, recursive `%WINDIR%\Minidump\*.dmp` including matching directories and their contents |
+
+**Deferred beyond v1.** `Windows Error Reporting Files` recursively covers
+`%ALLUSERSPROFILE%\Microsoft\Windows\WER` including ReportQueue (`*.*`, `0x7D`)
+and registers `wermgr.exe -purgestores`. Its reach needs a VM test.
 
 No dedicated Prefetch or Windows Temp key was present. `Temporary Files`
 also targets logs and user Temp. Exclude that mixed handler. Validate exact
-scope and supported Windows versions in isolated fixtures before enabling.
+scope in a disposable VM before enabling any handler. `Previous Installations`
+has no registered folder list. Its exact scope is unverified.
 
 ## Blood 0.0.23
 
@@ -148,5 +178,20 @@ to `kernel32` and `ntdll`. Both sides of the junction were inside that TempDir.
 | Hold a reader sharing read only. Request `DELETE` with no sharing. Close reader and test `FileDispositionInfo` on a read-only fixture, then on a normal control. | Open failed with 32 (sharing violation). Read-only open succeeded but disposition failed with 5 (access denied). Bytes survived. Normal disposition and close removed the control. |
 | Hold parent sharing read only, try rename, open `x` relative to parent via `NtCreateFile` with `DELETE` and share zero. Create `x:extra` with all share flags. | Rename failed with 32. Stream creation succeeded. `FileStreamInfo` went from one stream to two. An earlier unaligned buffer failed with 998. Explicit 8-byte alignment fixed the query. |
 
-These experiments establish API limits. [S01–S16](safety.md#required-evidence)
-still need committed regressions before enabling the corresponding features.
+Review 0003 reproduction on the same build, in fresh NTFS temporary directories.
+With the parent held, try a sibling save by replacement rename and move the
+parent out of Temp. With attributes alone the moved child still matched ID,
+basic and standard information. Relative open and disposition removed it in
+the simulated Documents tree. An empty directory returned 38 for `FileStreamInfo`.
+
+| Parent access | Sharing | Parent move | Sibling save |
+| --- | --- | --- | --- |
+| Read attributes | Read | Succeeded | Succeeded |
+| Also list directory | Read | Blocked (32) | Blocked (32) |
+| Also list directory | Read and write | Blocked (32) | Succeeded |
+
+Recompiled the review 0003 snippets. The new Temp-only selection test and
+the unchanged decision table passed. The [architecture eval](../regressions/review-0003.md)
+failed on the original string reason and passed with `Reason`. Passing a string
+now fails `type_mismatch`. [S01–S21](safety.md#required-evidence) still need
+executable implementation tests before enabling the corresponding features.

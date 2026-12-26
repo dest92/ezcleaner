@@ -14,9 +14,11 @@ so a 100,000-file scan needs handles only for the active walk. The
 handle-relative deletion. Accept the last-instant metadata or stream race
 for user cleanup. Require isolation against weaker writers for elevated deletion.
 
-Offer [Advanced](../safety.md#advanced) separately, one explicit choice at a
-time. Request UAC only then, with a [single-use run](../architecture.md#advanced-boundary)
-of the same executable. Prefer scoped Windows handlers for system-owned data.
+Offer [Advanced](../safety.md#advanced) separately. Request UAC for one item
+through a [small separate helper](../architecture.md#advanced-boundary) without
+UI imports. The loader can resolve dependencies before application checks.
+Disable Advanced unless the helper and all ancestors are admin-writable only.
+Use approved in-process handlers for one volume, never `cleanmgr` or `StateFlags` writes.
 Keep Win32 in platform and the finite policy in capability-free core for
 Lean verification. No background service or network dependency.
 
