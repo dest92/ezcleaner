@@ -27,7 +27,7 @@ priv fn Rig.send_at(mut r: app.Rig, msg: app.Msg, now_ns: u64) {
 test "at rest nothing moves and values mirror the state" {
     let r = rig()
     assert !r.motion.is_moving()
-    assert r.motion.value(TOTAL) == 3400.0
+    assert r.motion.value(TOTAL) == app.in_mb(r.state.total())
     assert r.motion.value(BAR) == 1.0 && r.motion.value(BAR + 3) == 0.0
 }
 

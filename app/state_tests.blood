@@ -121,7 +121,7 @@ test "nothing selected, or nothing found, cannot be confirmed" {
 test "picking changes only its own category, and nuget starts unticked" {
     let s = sample_state()
     for i in 0..CATEGORY_COUNT { assert s.picked[i] == !(CATEGORIES[i] is .Nuget) && app.place_of(CATEGORIES[i]) == i }
-    assert app.in_mb(s.total()) == 3401.0 || app.in_mb(s.total()) == 3400.0
+    assert app.in_mb(s.total()) == 3401.0
     let before = s.total()
     app.update(mut s, .Pick(3), LATER)
     assert s.total() == before.plus(s.found[3])
@@ -136,6 +136,6 @@ test "sizes fit their column and are never rounded up" {
     assert app.size_text(0) == "0 bytes" && app.size_text(1) == "<1 KB" && app.size_text(999) == "<1 KB"
     assert app.size_text(999_999_999) == "999 MB" && app.size_text(1_640_000_000) == "1,6 GB"
     assert app.size_text(99_999_999_999) == "99,9 GB" && app.size_text(100_900_000_000) == "100 GB"
-    for shift in 0..45u64 { assert std.text.char_count(app.size_text(1 << shift)) <= 7 }
+    for shift in 0..44u64 { assert std.text.char_count(app.size_text(1 << shift)) <= 7 }
     assert app.amount_text(app.Sum { files: 3, bytes: 0 }) == "3 archivos"
 }

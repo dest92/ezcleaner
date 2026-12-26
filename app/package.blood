@@ -3,6 +3,8 @@ Package {
     entry: "app.main"
     // The worker reads files and clocks, and the ticket is random.
     caps: [.Fs, .Clock, .Random, .Scheduler]
+    // One test runs the whole engine inside a TempDir.
+    test_caps: [.Fs, .Clock, .Random, .Scheduler, .Env]
     deps: [
         Dep { name: "core" }
         Dep { name: "platform", caps: [.Fs, .Clock, .Random], allow_ffi: true }

@@ -34,7 +34,7 @@ pub struct Pace {
     pub steps: u64 = 0
 }
 
-pub linear struct Wire {
+pub struct Wire {
     priv orders: std.sync.Channel<app.Order>
     priv news: std.sync.Channel<app.News>
     priv pace: std.sync.Mutex<app.Pace>
@@ -127,24 +127,26 @@ priv fn obey(l: app.Wire, order: app.Order) needs { platform.Cleaner } {
             }
             .Clean(t) => l.tell(.Cleaned(platform.Cleaner.clean(t, { => l.go() })?))
             .Void => platform.Cleaner.cancel()
-            .Mend => l.tell(app.examine()?)
-            .Empty(r) => l.tell(app.empty(r)?)
+            .Mend => l.tell(app.examine())
+            .Empty(r) => l.tell(app.empty(r))
         }
     } catch { why => l.tell(.Halted(app.halt_of(why))) }
 }
 
-/// `damaged` answers `Ticket` when there is nothing to mend.
-priv fn examine() -> app.News needs { platform.Cleaner } fails { platform.Stop } {
-    try { .Damaged(platform.Cleaner.damaged()?) } catch { why => if why == platform.Stop.Ticket { .Mended } else { fail why } }
+/// `damaged` answers `Ticket` when there is nothing to mend, and a new scan tells the rest.
+priv fn examine() -> app.News needs { platform.Cleaner } {
+    try { .Damaged(platform.Cleaner.damaged()?) } catch { why => if why == platform.Stop.Ticket { .Mended } else { .Halted(app.unmended(why)) } }
 }
 
-/// A journal that could not be emptied is not offered to be emptied again.
-priv fn empty(r: platform.Reset) -> app.News needs { platform.Cleaner } fails { platform.Stop } {
+priv fn empty(r: platform.Reset) -> app.News needs { platform.Cleaner } {
     try {
         platform.Cleaner.reset(r)?
         .Mended
-    } catch { why => if why == platform.Stop.Journal { .Halted(.Store) } else { fail why } }
+    } catch { why => .Halted(app.unmended(why)) }
 }
+
+/// A journal that could not be mended is not offered to be mended again.
+pub fn unmended(why: platform.Stop) -> app.Halt { if why == platform.Stop.Journal { .Store } else { app.halt_of(why) } }
 
 pub fn halt_of(why: platform.Stop) -> app.Halt {
     match why {

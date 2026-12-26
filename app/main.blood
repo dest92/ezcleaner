@@ -189,20 +189,16 @@ priv fn run(wire: app.Wire) -> u8 needs { ui.WindowHost, app.Native } {
 
 /// The worker: opens the journal for the first order and holds it until the window is gone. While
 /// it cannot, as with another copy open, it answers why and tries again at the next order.
-priv fn serve(wire: app.Wire) needs {
-    platform.Kernel32, platform.Advapi32, platform.Shell32, platform.Userenv, platform.JournalApi, platform.DeleteApi,
-    platform.Volumes, platform.Disk, platform.Folders, platform.Machine, std.sys.Clock, std.sys.Random } {
+priv fn serve(wire: app.Wire) needs { platform.Windows, std.sys.Clock, std.sys.Random } {
     while true {
         let .Some(order) = wire.next() else { return }
         if order is .Void { continue }
-        try { app.open_and_work(wire, order)? } catch { why => wire.tell(.Halted(if why == platform.Stop.Journal { .Store } else { app.halt_of(why) })) }
+        try { app.open_and_work(wire, order)? } catch { why => wire.tell(.Halted(app.unmended(why))) }
     }
 }
 
-priv fn open_and_work(wire: app.Wire, first: app.Order) needs {
-    platform.Kernel32, platform.Userenv, platform.JournalApi, platform.DeleteApi,
-    platform.Disk, platform.Folders, platform.Machine, std.sys.Clock, std.sys.Random } fails { platform.Stop } {
-    // Before the journal: a file made by an administrator would be refused ever after.
+priv fn open_and_work(wire: app.Wire, first: app.Order) needs { platform.Windows, std.sys.Clock, std.sys.Random } fails { platform.Stop } {
+    // Before looking for the journal: a file made by an administrator would be refused ever after.
     let elevated = try { platform.Machine.elevated()? } catch { platform.Unreadable { .. } => true }
     if elevated { fail platform.Stop.Elevated }
     let root = core.Root { base: .Local, parts: [] }
@@ -214,9 +210,7 @@ priv fn open_and_work(wire: app.Wire, first: app.Order) needs {
 pub fn main() -> u8 {
     let wire = app.Wire.new()
     defer wire.release()
-    provide { ui.WindowHost, app.Native, std.tasks.PoolTasks,
-        platform.Kernel32, platform.Advapi32, platform.Shell32, platform.Userenv, platform.JournalApi, platform.DeleteApi,
-        platform.Volumes.Win, platform.Disk.Win, platform.Folders.Win, platform.Machine.Win, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { ui.WindowHost, app.Native, std.tasks.PoolTasks, platform.Windows, std.sys.Clock.Live, std.sys.Random.Live } {
         // The window closes first. Leaving the scope then waits for the worker's current step.
         scope {
             let worker = fork { app.serve(wire) }

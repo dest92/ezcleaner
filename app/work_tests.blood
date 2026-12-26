@@ -1,0 +1,294 @@
+/// What the window does with each answer of the worker, through the real screens.
+namespace app
+
+/// A window whose worker answers only when the test says so.
+priv fn waiting(screen: app.Screen) -> Desk needs { std.sys.Clock, std.sys.Random } {
+    let d = showing(screen)
+    d.answers = false
+    d
+}
+
+priv fn hear(mut d: Desk, move news: app.News) {
+    d.app.orders.clear()
+    d.app.hear(move news, d.now_ns)
+}
+
+/// Every text on the screen.
+priv fn words(d: Desk) -> str { std.text.from_utf8_lossy(opened(d).slab.v.decl.bytes) }
+
+priv fn shows(d: Desk, texts: [str]) -> bool {
+    // Lines are drawn one by one, so the search is per line of the narrowest text given.
+    let all = words(d)
+    for text in texts { if !all.contains(text) { return false } }
+    true
+}
+
+test "the app opens scanning everything, with nuget unticked, and says that it only looks" {
+    provide { Still } {
+        let a = app.App.new()
+        assert a.state.screen == app.Screen.Scan { asks: false } && a.state.is_busy
+        assert a.orders.len() == 1 && a.orders[0] is .Scan(places) && places == ALL
+        assert !a.state.picked[app.place_of(.Nuget)]
+        let d = waiting(.Scan { asks: false })
+        assert shows(d, ["analizando.", "solo se mira: no se borra nada."])
+        d.app.pace = app.Pace { place: .Some(1), sums: [app.Sum { files: 2, bytes: 700_000_000 }, app.Sum { files: 1, bytes: 30_000_000 }, app.Sum {}, app.Sum {}, app.Sum {}, app.Sum {}] }
+        assert shows(d, ["730 MB", "700 MB", "30 MB", "mirando temporales."]) && !words(d).contains("%")
+    }
+}
+
+test "the first scan leads to the first screen with what it found" {
+    provide { Still } {
+        let d = waiting(.Scan { asks: false })
+        hear(mut d, .Scanned(sample_scan(ALL, .Some(d.proofs.ticket))))
+        assert d.app.state.screen is .Clean && !d.app.state.is_busy && d.app.orders.is_empty()
+        assert shows(d, ["3,4 GB", "1,6 GB", "920 MB"])
+    }
+}
+
+test "asking to clean scans exactly what is ticked, and only its ticket reaches the clean" {
+    provide { Still } {
+        let d = waiting(.Clean)
+        // The ticket of the scan of everything covers more than what is ticked.
+        assert d.app.report.preview.ticket is .Some(_)
+        d.app.send(.Pick(1), d.now_ns)
+        d.app.send(.AskClean, d.now_ns)
+        assert d.app.state.screen == app.Screen.Scan { asks: true }
+        assert d.app.report.preview.ticket is .None
+        assert d.app.orders.len() == 1 && d.app.orders[0] is .Scan(places) && places == [true, false, true, false, true, true]
+        assert shows(d, ["se vuelve a mirar lo tildado antes de confirmar."])
+        let picked = d.app.state.picked
+        hear(mut d, .Scanned(sample_scan(picked, .Some(d.proofs.ticket))))
+        assert d.app.state.screen is .Confirm && !d.app.state.can_delete()
+        // The rows of the ticket go first, so its outcomes are theirs. The others are kept.
+        let count = sample_scan(picked).rows.len()
+        for ix in 0..d.app.report.preview.rows.len() {
+            assert picked[app.place_of(d.app.report.preview.rows[ix].category)] == (ix < count)
+        }
+        assert d.app.report.preview.rows.len() == sample_preview().rows.len() && d.app.report.found == sample_report().found
+        // The list of the confirmation is that of the ticket.
+        d.app.send(.ShowReview, d.now_ns)
+        let listed: u64 = 0
+        for line in d.app.report.lines { if line is .Row(ix) { assert ix < count; listed += 1 } }
+        assert listed == count
+        d.app.send(.Back, d.now_ns)
+        assert d.app.state.screen is .Confirm && d.app.orders.is_empty() && !d.app.state.can_delete()
+        d.now_ns += 2_000 * MS
+        d.app.send(.Wake, d.now_ns)
+        d.app.send(.Clean, d.now_ns)
+        assert d.app.state.screen is .Work
+        assert d.app.orders.len() == 1 && d.app.orders[0] is .Clean(t) && t == d.proofs.ticket
+        // It is good once.
+        assert d.app.report.preview.ticket is .None
+    }
+}
+
+test "leaving the confirmation voids its ticket and the next one scans again" {
+    provide { Still } {
+        let d = waiting(.Confirm)
+        d.app.send(.Back, d.now_ns)
+        assert d.app.state.screen is .Clean && d.app.report.preview.ticket is .None
+        assert d.app.orders.len() == 1 && d.app.orders[0] is .Void
+        d.app.send(.AskClean, d.now_ns)
+        assert d.app.orders.len() == 2 && d.app.orders[1] is .Scan(_)
+    }
+}
+
+test "a scan that finds nothing ticked goes back, and one without a ticket never confirms" {
+    provide { Still } {
+        let d = waiting(.Clean)
+        d.app.send(.AskClean, d.now_ns)
+        hear(mut d, .Scanned(preview([], [])))
+        assert d.app.state.screen is .Clean && d.app.state.total() == app.Sum {}
+        let e = waiting(.Clean)
+        e.app.send(.AskClean, e.now_ns)
+        let picked = e.app.state.picked
+        hear(mut e, .Scanned(sample_scan(picked)))
+        assert e.app.state.screen == app.Screen.Halt(.Ticket)
+    }
+}
+
+test "cancelling any scan leaves no ticket and no partial numbers" {
+    provide { Still } {
+        for asks in [false, true] {
+            let d = waiting(if asks { .Clean } else { .Scan { asks: false } })
+            if asks { d.app.send(.AskClean, d.now_ns) }
+            d.app.send(.Cancel, d.now_ns)
+            assert d.app.state.is_ending && d.app.state.is_busy && shows(d, ["cancelando."])
+            // The scan may have ended just before, with a good ticket.
+            hear(mut d, .Scanned(sample_scan([true, false, false, false, false, false], .Some(d.proofs.ticket))))
+            assert d.app.report.preview.ticket is .None && !d.app.state.is_ending && !d.app.state.is_busy
+            assert d.app.orders.len() == 1 && d.app.orders[0] is .Void
+            assert d.app.state.screen == if asks { app.Screen.Clean } else { app.Screen.Halt(.Cancelled) }
+            assert d.app.report.found == sample_report().found
+        }
+    }
+}
+
+test "a cancelled clean shows what was done before, and the rest as not tried" {
+    provide { Still } {
+        let d = waiting(.Work)
+        d.app.send(.Cancel, d.now_ns)
+        assert d.app.state.is_ending && shows(d, ["cancelando: lo que falta queda como está."])
+        let outcomes: Vec<platform.Outcome> = [.Requested, .Unknown]
+        for _ in 2..sample_preview().rows.len() { outcomes.push(.Unattempted) }
+        hear(mut d, .Cleaned(platform.Done { outcomes, stopped: .None }))
+        assert d.app.state.screen is .Done && !d.app.state.is_ending
+        // Rows that are not ticked are not in the list, and nuget is not.
+        assert d.app.report.tally.requested == app.Sum { files: 1, bytes: 45_000_000 }
+        assert d.app.report.tally.unknown == 1 && d.app.report.tally.unattempted == 32
+        assert shows(d, ["45 MB", "borrados.", "1 sin confirmar: no se sabe si se borraron.", "32 sin intentar."])
+    }
+}
+
+test "a build that cannot delete says so before, during and after, and never blames a permission" {
+    provide { Still } {
+        let d = waiting(.Confirm)
+        d.app.report.is_locked = true
+        assert shows(d, [LOCKED_BEFORE])
+        d.app.state.screen = .Work
+        d.app.state.is_busy = true
+        assert shows(d, [LOCKED_BEFORE])
+        let outcomes: Vec<platform.Outcome> = []
+        for _ in 0..sample_preview().rows.len() { outcomes.push(.Skipped { reason: .Denied }) }
+        hear(mut d, .Cleaned(platform.Done { outcomes, stopped: .None }))
+        assert shows(d, ["0 bytes", "no se borró nada.", "esta versión de prueba no borra nada", "34 archivos quedaron como estaban."])
+        assert !words(d).contains("permiso") && !words(d).contains("borrados.")
+        assert d.app.report.item(.Row(0)).below == "45 MB. esta versión no borra."
+        // A build that can delete says neither.
+        let e = waiting(.Done)
+        assert !words(e).contains("de prueba")
+        assert LOCKED && app.App.new().report.is_locked
+    }
+}
+
+test "every stop has its own title, its own sentence and a way on" {
+    provide { Still } {
+        let titles: Vec<str> = []
+        for (stop, halt) in [(platform.Stop.Elevated, app.Halt.Elevated), (.Running, .Running), (.Journal, .Journal), (.Clock, .Clock), (.Ticket, .Ticket)] {
+            assert app.halt_of(stop) == halt
+        }
+        for halt in [app.Halt.Cancelled, .Elevated, .Running, .Journal, .Store, .Clock, .Ticket] {
+            for screen in [app.Screen.Scan { asks: false }, .Work] {
+                let d = waiting(screen)
+                hear(mut d, .Halted(halt))
+                assert d.app.state.screen == app.Screen.Halt(halt) && !d.app.state.is_busy
+                let (title, text) = app.halt_text(halt)
+                assert app.lines_of(text, app.Fit.of(ui.Size { w: MIN_W, h: MIN_H }).line_chars()) < 6
+                if screen is .Work { assert !titles.contains(title); titles.push(title) }
+                d.app.send(.Rescan, d.now_ns)
+                assert d.app.state.screen == app.Screen.Scan { asks: false } && d.app.orders.len() == 1 && d.app.orders[0] is .Scan(_)
+            }
+        }
+        assert app.halt_text(.Elevated).1.contains("doble clic") && app.halt_text(.Ticket).1.contains("15 minutos")
+        let stops: [platform.Stop; 5] = [.Elevated, .Running, .Journal, .Clock, .Ticket]
+        for stop in stops {
+            let d = waiting(.Work)
+            hear(mut d, .Cleaned(platform.Done { outcomes: [.Requested], stopped: .Some(stop) }))
+            assert app.stopped_text(stop).starts_with("se detuvo: ") && shows(d, [app.stopped_text(stop)])
+        }
+    }
+}
+
+test "a damaged journal is emptied only after a confirmation of its own, and then only scanned" {
+    provide { Still } {
+        let d = waiting(.Halt(.Journal))
+        d.app.send(.Mend, d.now_ns)
+        assert d.app.orders.len() == 1 && d.app.orders[0] is .Mend && d.app.state.is_busy
+        // Not twice.
+        d.app.send(.Mend, d.now_ns)
+        d.app.send(.Rescan, d.now_ns)
+        assert d.app.orders.len() == 1
+        hear(mut d, .Damaged(d.proofs.reset))
+        assert d.app.state.screen is .Reset && d.app.orders.is_empty() && !d.app.state.can_delete()
+        assert shows(d, ["¿VACIAR", "desconocido"])
+        d.app.send(.Empty, d.now_ns)
+        assert d.app.state.screen is .Reset && d.app.orders.is_empty()
+        d.now_ns += 2_000 * MS
+        d.app.send(.Wake, d.now_ns)
+        d.app.send(.Empty, d.now_ns)
+        assert d.app.orders.len() == 1 && d.app.orders[0] is .Empty(r) && r == d.proofs.reset
+        hear(mut d, .Mended)
+        assert d.app.state.screen == app.Screen.Scan { asks: false } && d.app.state.is_busy
+        assert d.app.orders.len() == 1 && d.app.orders[0] is .Scan(places) && places == ALL
+        // Backing out empties nothing.
+        let e = waiting(.Halt(.Journal))
+        e.app.send(.Mend, e.now_ns)
+        hear(mut e, .Damaged(e.proofs.reset))
+        e.app.send(.Back, e.now_ns)
+        e.app.send(.Rescan, e.now_ns)
+        assert e.app.orders.len() == 1 && e.app.orders[0] is .Scan(_)
+    }
+}
+
+test "what an earlier clean left in doubt is told at the start until a scan says it is over" {
+    provide { Still } {
+        let d = waiting(.Scan { asks: false })
+        hear(mut d, .Scanned(platform.Preview { past: platform.Past { unknown: 3, gap: true }, ..sample_scan(ALL, .Some(d.proofs.ticket)) }))
+        let note = d.app.report.note(d.app.state.picked)
+        assert note.starts_with("en la limpieza anterior quedaron 3 archivos sin confirmar") && note.contains("se perdió parte del registro")
+        assert shows(d, ["en la limpieza anterior quedaron 3 archivos"])
+        // Also after a scan of what is ticked, and when nothing is.
+        d.app.send(.AskClean, d.now_ns)
+        let picked = d.app.state.picked
+        hear(mut d, .Scanned(platform.Preview { past: platform.Past { unknown: 1, gap: false }, ..sample_scan(picked, .Some(d.proofs.ticket)) }))
+        d.app.send(.Back, d.now_ns)
+        assert d.app.report.note([false; 6]) == "en la limpieza anterior quedó 1 archivo sin confirmar: no se sabe si se borró."
+        // After a clean only a new scan brings the news.
+        d.app.state.screen = .Done
+        d.app.send(.Rescan, d.now_ns)
+        hear(mut d, .Scanned(sample_scan(ALL, .Some(d.proofs.ticket))))
+        assert !d.app.report.note(ALL).contains("limpieza anterior")
+    }
+}
+
+priv fn nothing(reasons: [core.Reason], close: Option<core.Owner>) -> app.Report {
+    let skipped: Vec<platform.Skip> = [platform.Skip { category: .Temp, path: .None, reason: r, close } for r in reasons]
+    app.Report.new(preview([], move skipped))
+}
+
+test "a category with nothing to clean says why, and a new Temp is called normal" {
+    provide { Still } {
+        let temp = app.place_of(.Temp)
+        assert nothing([], .None).why_empty(temp) == "nada que borrar"
+        assert nothing([.Recent, .Recent], .None).why_empty(temp) == "todo es nuevo"
+        assert nothing([.Recent, .Recent, .Unsafe], .None).why_empty(temp) == "casi todo nuevo"
+        assert nothing([.Recent, .Unsafe], .None).why_empty(temp) == "se omite todo"
+        assert nothing([.Recent], .None).note(ALL) == TEMP_IS_NEW
+        assert nothing([.Recent], .None).note([true, false, true, true, true, true]) == ""
+        assert nothing([.Personal], .None).note(ALL) == ""
+        for owner in [core.Owner.Chrome, core.Owner.Edge, core.Owner.Discord, core.Owner.Nuget, core.Owner.Dotnet, core.Owner.MsBuild, core.Owner.VisualStudio] {
+            let why = nothing([.Active], .Some(owner)).why_empty(temp)
+            assert why.ends_with(" abierto") && std.text.char_count(why) <= 15
+        }
+        let d = waiting(.Scan { asks: false })
+        hear(mut d, .Scanned(preview([], [platform.Skip { category: .Temp, path: .None, reason: .Recent }])))
+        assert shows(d, ["0 bytes", "todo es nuevo", TEMP_IS_NEW])
+        // With files to clean, no reason and no excuse.
+        assert !waiting(.Clean).app.report.note(ALL).contains(TEMP_IS_NEW)
+    }
+}
+
+test "the slower first start of games is told before confirming, only when shaders go" {
+    provide { Still } {
+        let d = waiting(.Confirm)
+        assert shows(d, ["no pasa por la papelera", "una sola vez."])
+        d.app.state.picked[app.place_of(.Shader)] = false
+        assert shows(d, ["no pasa por la papelera"]) && !words(d).contains("una sola vez.")
+        d.app.state.picked[app.place_of(.Shader)] = true
+        d.app.state.found[app.place_of(.Shader)] = app.Sum {}
+        assert !words(d).contains("una sola vez.")
+    }
+}
+
+test "optimizar says that there is nothing yet and offers nothing" {
+    provide { Still } {
+        assert shows(waiting(.Tune), ["TODAVÍA NADA", "esta versión solo limpia archivos"])
+        assert tab_stops(.Tune) == TAB_COUNT
+    }
+}
+
+test "the window looks at the worker only while it works" {
+    assert sooner(.None, .None) is .None
+    assert sooner(.Some(5), .None) == .Some(5) && sooner(.None, .Some(7)) == .Some(7)
+    assert sooner(.Some(5), .Some(7)) == .Some(5) && sooner(.Some(9), .Some(7)) == .Some(7)
+}

@@ -44,13 +44,15 @@ priv fn tell(mut d: app.Desk, msg: app.Msg) {
 }
 
 /// `screen` long after it opened, so its delete button is active.
-priv fn showing(screen: app.Screen) -> app.Desk {
+priv fn showing(screen: app.Screen) -> app.Desk needs { std.sys.Clock, std.sys.Random } {
     let is_busy = screen is .Scan { .. } || screen is .Work
     let state = app.State { screen, is_busy, guard: core.Guard.open(0), ..sample_state() }
     app.update(mut state, .Wake, OPENED)
     let proofs = proofs()
     let report = sample_report()
     report.preview.ticket = .Some(proofs.ticket)
+    // The confirmation follows a scan of what is ticked.
+    if screen is .Confirm || screen is .Review || screen is .Work { report.renew(sample_scan(state.picked, .Some(proofs.ticket)), state.picked) }
     if screen is .Done || screen is .Detail { report.done = .Some(sample_done()) }
     report.arrange(state.picked)
     report.fit_paths(46)
@@ -92,7 +94,7 @@ priv fn at(mut w: ui.Scene<app.Msg>, mut d: app.Desk, ms: u64) {
     step(mut w, d)
 }
 
-priv fn tab_stops(screen: app.Screen) -> u64 {
+priv fn tab_stops(screen: app.Screen) -> u64 needs { std.sys.Clock, std.sys.Random } {
     let d = showing(screen)
     let w = opened(d)
     let seen: Vec<ui.Id> = []
@@ -112,43 +114,51 @@ priv fn tab_to(mut w: ui.Scene<app.Msg>, mut d: app.Desk, stop: u64) {
 }
 
 test "tab reaches every control of every screen" {
-    assert tab_stops(.Clean) == TAB_COUNT + CATEGORY_COUNT + 2
-    assert tab_stops(.Confirm) == 3
-    assert tab_stops(.Done) == 2
-    assert tab_stops(.Files) == 2 && tab_stops(.Review) == 2 && tab_stops(.Detail) == 2
-    assert tab_stops(.Scan { asks: false }) == 1 && tab_stops(.Work) == 1
-    assert tab_stops(.Halt(.Running)) == 1 && tab_stops(.Halt(.Elevated)) == 1 && tab_stops(.Halt(.Journal)) == 2 && tab_stops(.Reset) == 2
-    assert tab_stops(.Tune) == TAB_COUNT
-    assert tab_stops(.Advanced) == TAB_COUNT + EXTRAS.len()
+    provide { Still } {
+        assert tab_stops(.Clean) == TAB_COUNT + CATEGORY_COUNT + 2
+        assert tab_stops(.Confirm) == 3
+        assert tab_stops(.Done) == 2
+        assert tab_stops(.Files) == 2 && tab_stops(.Review) == 2 && tab_stops(.Detail) == 2
+        assert tab_stops(.Scan { asks: false }) == 1 && tab_stops(.Work) == 1
+        assert tab_stops(.Halt(.Running)) == 1 && tab_stops(.Halt(.Elevated)) == 1 && tab_stops(.Halt(.Journal)) == 2 && tab_stops(.Reset) == 2
+        assert tab_stops(.Tune) == TAB_COUNT
+        assert tab_stops(.Advanced) == TAB_COUNT + EXTRAS.len()
+    }
 }
 
 test "v1 shows no advanced tab" {
-    assert !SHOW_ADVANCED && TAB_COUNT == 2
-    let d = showing(.Clean)
-    let w = opened(d)
-    for x in 280..540u64 {
-        if x % 20 != 0 { continue }
-        let e = showing(.Clean)
-        click(mut w, mut e, x.to_f32(), 24.0)
-        assert !(e.app.state.screen is .Advanced)
-        step(mut w, d)
+    provide { Still } {
+        assert !SHOW_ADVANCED && TAB_COUNT == 2
+        let d = showing(.Clean)
+        let w = opened(d)
+        for x in 280..540u64 {
+            if x % 20 != 0 { continue }
+            let e = showing(.Clean)
+            click(mut w, mut e, x.to_f32(), 24.0)
+            assert !(e.app.state.screen is .Advanced)
+            step(mut w, d)
+        }
     }
 }
 
 test "the disabled delete button is not a tab stop until the box is ticked" {
-    assert tab_stops(.Warn { extra: 0, agreed: false }) == 2
-    assert tab_stops(.Warn { extra: 0, agreed: true }) == 3
+    provide { Still } {
+        assert tab_stops(.Warn { extra: 0, agreed: false }) == 2
+        assert tab_stops(.Warn { extra: 0, agreed: true }) == 3
+    }
 }
 
 test "space ticks the box and enter then deletes" {
-    let d = showing(.Warn { extra: 0, agreed: false })
-    let w = opened(d)
-    tab_to(mut w, mut d, 1)
-    press(mut w, mut d, .Space)
-    assert d.app.state.screen == app.Screen.Warn { extra: 0, agreed: true }
-    tab_to(mut w, mut d, 1)
-    press(mut w, mut d, .Enter)
-    assert d.app.state.screen is .Advanced
+    provide { Still } {
+        let d = showing(.Warn { extra: 0, agreed: false })
+        let w = opened(d)
+        tab_to(mut w, mut d, 1)
+        press(mut w, mut d, .Space)
+        assert d.app.state.screen == app.Screen.Warn { extra: 0, agreed: true }
+        tab_to(mut w, mut d, 1)
+        press(mut w, mut d, .Enter)
+        assert d.app.state.screen is .Advanced
+    }
 }
 
 /// Relative luminance of `rgb`, as WCAG measures it.
@@ -159,11 +169,13 @@ test "text breaks at the last space that fits" {
 }
 
 test "the whole category row is the target" {
-    for x in [34.0f32, 220.0f32, 350.0f32, 525.0f32] {
-        let d = showing(.Clean)
-        let w = opened(d)
-        click(mut w, mut d, x, 390.0)
-        assert d.app.state.picked[3]
+    provide { Still } {
+        for x in [34.0f32, 220.0f32, 350.0f32, 525.0f32] {
+            let d = showing(.Clean)
+            let w = opened(d)
+            click(mut w, mut d, x, 390.0)
+            assert d.app.state.picked[3]
+        }
     }
 }
 

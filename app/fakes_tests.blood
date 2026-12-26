@@ -1,22 +1,77 @@
-/// A scripted `Cleaner` for the worker. The real one has its own evals.
+/// The proofs of consent for the tests, and a scripted `Cleaner` for the worker. The real one has
+/// its own evals.
 namespace app
 
-@derive(Copy)
-priv struct Proofs { ticket: platform.Ticket, reset: platform.Reset }
+/// What a test needs to have proofs.
+priv bundle Still = { std.sys.Clock.Fixed, std.sys.Random.Fixed }
 
-/// Proofs that no engine gave, so the real one refuses them. A fake cannot make them otherwise.
-priv fn proofs() -> Proofs {
-    assert std.mem.size_of<platform.Ticket>() == 16 && std.mem.size_of<platform.Reset>() == 16
-    let at = cell_alloc_native(16, 8)
-    std.rt.cell_store_at<u64>(at, move 7u64)
-    std.rt.cell_store_at<u64>(at + 8, move 7u64)
-    let p = Proofs { ticket: std.rt.cell_load_at<platform.Ticket>(at), reset: std.rt.cell_load_at<platform.Reset>(at) }
-    cell_free_native(at)
-    p
+@derive(Copy)
+pub struct Proofs { ticket: platform.Ticket, reset: platform.Reset }
+
+/// From the real `Cleaner`, over an invented machine with one file and a journal that turns out
+/// damaged. Nothing else can make them.
+priv fn proofs() -> Proofs needs { std.sys.Clock, std.sys.Random } {
+    provide { platform.Disk.One, platform.Folders.One, platform.Machine.One, std.sys.Clock.One, platform.Engine.One, platform.Cleaner.Live } {
+        let found: Vec<Proofs> = []
+        try {
+            let scanned = platform.Cleaner.scan([.Shader], { _p => true })?
+            let reset = platform.Cleaner.damaged()?
+            if scanned.ticket is .Some(ticket) { found.push(Proofs { ticket, reset }) }
+        } catch { _why => { assert false } }
+        found[0]
+    }
+}
+
+priv layer platform.Disk.One: platform.Disk {
+    fn open_root(root: str) -> platform.Dir fails { platform.Fault } { platform.Dir { handle: 0, path: root.clone() } }
+    fn open_dir(_parent: platform.Dir, _name: str, _id: platform.FileId) -> platform.Dir fails { platform.Fault } { fail platform.Fault.Missing }
+    fn list(_dir: platform.Dir) -> Vec<platform.Entry> fails { platform.Fault } {
+        [platform.Entry { name: "a", shape: .File, bytes: 1, created_s: 1_900_000_000, modified_s: 1_900_000_000, changed_s: 1_900_000_000 }]
+    }
+    fn plain(_dir: platform.Dir, _name: str) fails { platform.Fault } { () }
+    fn close(_dir: platform.Dir) { () }
+}
+
+priv layer platform.Folders.One: platform.Folders {
+    fn known(f: platform.Folder, _fallback: bool) -> str fails { platform.NoFolder } {
+        match f {
+            .Local => "C:\\Users\\u\\AppData\\Local"
+            .Roaming => "C:\\Users\\u\\AppData\\Roaming"
+            .Documents | .Desktop | .Pictures | .Music | .Videos | .Downloads | .OneDrive => "D:\\Mine"
+        }
+    }
+    fn profile() -> str fails { platform.NoFolder } { "C:\\Users\\u" }
+}
+
+priv layer platform.Machine.One: platform.Machine {
+    fn running() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn pending() -> Vec<platform.Target> fails { platform.Unreadable } { [] }
+    fn sync_roots() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn lineage(_dir: str) -> Vec<platform.FileId> fails { platform.Fault } { fail platform.Fault.Missing }
+    fn ticks_ms() -> u64 { 1_000 }
+    fn elevated() -> bool fails { platform.Unreadable } { false }
+}
+
+priv layer std.sys.Clock.One: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 2_000_000_000_000_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+/// Its journal is sound the first time it is asked and damaged after that.
+priv layer platform.Engine.One: platform.Engine {
+    let asked: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn run(_c: platform.Confirmed, _go: () -> bool) -> platform.Done fails { platform.Stop } { fail platform.Stop.Journal }
+    fn past() -> platform.Past fails { platform.Stop } {
+        if asked.fetch_add(1, .AcqRel) > 0 { fail platform.Stop.Journal }
+        platform.Past { unknown: 0, gap: false }
+    }
+    fn reset() fails { platform.Stop } { () }
 }
 
 /// What the scripted engine does, and what it was asked.
-priv struct World {
+pub struct World {
     /// Why each call fails, if it does.
     fails: Option<platform.Stop> = .None
     /// Why `damaged` and `reset` fail, if they do.
@@ -46,13 +101,13 @@ priv fn enter(w: std.sync.Shared<std.sync.Mutex<World>>, what: str) -> Option<pl
 priv fn leave(w: std.sync.Shared<std.sync.Mutex<World>>) { std.sync.Shared.with_mutex(w, { mut s => s.now -= 1 }) }
 
 /// One directory or row. Answers how many there are.
-priv fn reach(w: std.sync.Shared<std.sync.Mutex<World>>) -> u64 needs { Native } {
+priv fn reach(w: std.sync.Shared<std.sync.Mutex<World>>) -> u64 needs { std.tasks.Tasks } {
     let (steps, ms) = std.sync.Shared.with_mutex(w, { mut s => (s.steps, s.step_ms) })
-    if ms > 0 { Native.wait_plain(ms * 1_000_000) }
+    if ms > 0 { try { std.tasks.sleep(std.time.nanos(ms * 1_000_000))? } catch { std.tasks.Cancelled { .. } => {} } }
     steps
 }
 
-priv layer platform.Cleaner.Script(move w: std.sync.Shared<std.sync.Mutex<World>>): platform.Cleaner needs { Native } {
+pub layer platform.Cleaner.Script(move w: std.sync.Shared<std.sync.Mutex<World>>, p: Proofs): platform.Cleaner needs { std.tasks.Tasks } {
     defer drop_world(move w)
 
     fn scan(categories: [core.Category], watch: platform.Progress -> bool) -> platform.Preview fails { platform.Stop } {
@@ -68,7 +123,7 @@ priv layer platform.Cleaner.Script(move w: std.sync.Shared<std.sync.Mutex<World>
         }
         let places: [bool; 6] = [false; 6]
         for c in categories { places[app.place_of(c)] = true }
-        sample_scan(places, .Some(proofs().ticket))
+        sample_scan(places, .Some(p.ticket))
     }
 
     fn cancel() {
@@ -77,7 +132,7 @@ priv layer platform.Cleaner.Script(move w: std.sync.Shared<std.sync.Mutex<World>
     }
 
     fn clean(t: platform.Ticket, go: () -> bool) -> platform.Done fails { platform.Stop } {
-        let stop = enter(w, if t == proofs().ticket { "clean" } else { "clean with a wrong ticket" })
+        let stop = enter(w, if t == p.ticket { "clean" } else { "clean with a wrong ticket" })
         defer leave(w)
         if stop is .Some(why) { fail why }
         let outcomes: Vec<platform.Outcome> = []
@@ -94,7 +149,7 @@ priv layer platform.Cleaner.Script(move w: std.sync.Shared<std.sync.Mutex<World>
         let _ = enter(w, "damaged")
         defer leave(w)
         if std.sync.Shared.with_mutex(w, { mut s => s.unmendable }) is .Some(why) { fail why }
-        proofs().reset
+        p.reset
     }
 
     fn reset(_r: platform.Reset) fails { platform.Stop } {

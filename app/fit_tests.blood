@@ -42,41 +42,45 @@ priv fn cut_text(w: ui.Scene<app.Msg>, d: Desk) -> str {
 }
 
 test "no text leaves its box or the margins at any size of window" {
-    for screen in SCREENS {
-        let d = showing(screen)
-        let w = opened(d)
-        for (width, height) in SIZES {
-            resize(mut w, mut d, width, height)
-            assert cut_text(w, d) == ""
+    provide { Still } {
+        for screen in SCREENS {
+            let d = showing(screen)
+            let w = opened(d)
+            for (width, height) in SIZES {
+                resize(mut w, mut d, width, height)
+                assert cut_text(w, d) == ""
+            }
         }
     }
 }
 
 test "no control leaves the window or covers another at any size" {
-    for screen in SCREENS {
-        let d = showing(screen)
-        let w = opened(d)
-        for (width, height) in SIZES {
-            resize(mut w, mut d, width, height)
-            // Advanced has no footer.
-            let footer = w.rect_of(app.screen_id(screen).child("footer")) ?? ui.Rect.new(0.0, height, width, 0.0)
-            assert footer.y + footer.h == height
-            let body = w.rect_of(app.screen_id(screen).child("body")) ?? ui.Rect.zero()
-            assert body.y + body.h <= footer.y + 0.5
-            if w.rect_of(app.rest_id(screen)) is .Some(rest) {
-                // At least two rows stay in sight, and what does not fit is reached by scrolling.
-                assert rest.h >= 90.0 && rest.y + rest.h <= footer.y + 0.5
-            }
-            let seen: Vec<ui.Rect> = []
-            for i in 0..w.slab.v.decl.len() {
-                if !(w.slab.v.decl.kind[i] is ui.engine.Kind.Button) { continue }
-                let r = w.slab.shown.presented[i]
-                assert r.w >= 40.0 && r.h >= 26.0 && r.x >= 0.0 && r.x + r.w <= width
-                // What scrolls is cut at the footer.
-                let bottom = if r.y + r.h == footer.y + 16.0 + 46.0 { height } else { footer.y }
-                if r.y >= bottom { continue }
-                for other in seen { assert !overlap(r, other) }
-                seen.push(ui.Rect.new(r.x, r.y, r.w, std.num.min(r.h, bottom - r.y)))
+    provide { Still } {
+        for screen in SCREENS {
+            let d = showing(screen)
+            let w = opened(d)
+            for (width, height) in SIZES {
+                resize(mut w, mut d, width, height)
+                // Advanced has no footer.
+                let footer = w.rect_of(app.screen_id(screen).child("footer")) ?? ui.Rect.new(0.0, height, width, 0.0)
+                assert footer.y + footer.h == height
+                let body = w.rect_of(app.screen_id(screen).child("body")) ?? ui.Rect.zero()
+                assert body.y + body.h <= footer.y + 0.5
+                if w.rect_of(app.rest_id(screen)) is .Some(rest) {
+                    // At least two rows stay in sight, and what does not fit is reached by scrolling.
+                    assert rest.h >= 90.0 && rest.y + rest.h <= footer.y + 0.5
+                }
+                let seen: Vec<ui.Rect> = []
+                for i in 0..w.slab.v.decl.len() {
+                    if !(w.slab.v.decl.kind[i] is ui.engine.Kind.Button) { continue }
+                    let r = w.slab.shown.presented[i]
+                    assert r.w >= 40.0 && r.h >= 26.0 && r.x >= 0.0 && r.x + r.w <= width
+                    // What scrolls is cut at the footer.
+                    let bottom = if r.y + r.h == footer.y + 16.0 + 46.0 { height } else { footer.y }
+                    if r.y >= bottom { continue }
+                    for other in seen { assert !overlap(r, other) }
+                    seen.push(ui.Rect.new(r.x, r.y, r.w, std.num.min(r.h, bottom - r.y)))
+                }
             }
         }
     }
@@ -101,107 +105,117 @@ test "the design keeps its measures and wider windows share them" {
 }
 
 test "a resize keeps the place in the list, the keyboard and the screen, and clicks nothing" {
-    let d = showing(.Files)
-    let w = opened(d)
-    press(mut w, mut d, .Tab)
-    d.app.send(.Scroll { dy: 400.0, y: 100.0 }, d.now_ns)
-    let top = d.app.browse.top_pt
-    let focus = w.focused()
-    for (width, height) in [(800.0f32, 600.0f32), (420.0f32, 520.0f32), (560.0f32, 676.0f32)] {
-        resize(mut w, mut d, width, height)
-        assert d.app.browse.top_pt == top && w.focused() == focus && d.app.state.screen is .Files
+    provide { Still } {
+        let d = showing(.Files)
+        let w = opened(d)
+        press(mut w, mut d, .Tab)
+        d.app.send(.Scroll { dy: 400.0, y: 100.0 }, d.now_ns)
+        let top = d.app.browse.top_pt
+        let focus = w.focused()
+        for (width, height) in [(800.0f32, 600.0f32), (420.0f32, 520.0f32), (560.0f32, 676.0f32)] {
+            resize(mut w, mut d, width, height)
+            assert d.app.browse.top_pt == top && w.focused() == focus && d.app.state.screen is .Files
+        }
+        // Taller than what is left below: the end of the list stays at the bottom.
+        d.app.send(.Step(.End), d.now_ns)
+        resize(mut w, mut d, 1920.0, 1040.0)
+        assert d.app.browse.top_pt == d.app.report.lines.len().to_f32() * LINE_H - d.app.browse.shown_h
     }
-    // Taller than what is left below: the end of the list stays at the bottom.
-    d.app.send(.Step(.End), d.now_ns)
-    resize(mut w, mut d, 1920.0, 1040.0)
-    assert d.app.browse.top_pt == d.app.report.lines.len().to_f32() * LINE_H - d.app.browse.shown_h
 }
 
 test "the delete button waits again when a resize moves it" {
-    for screen in [app.Screen.Confirm, .Reset, .Warn { extra: 0, agreed: true }] {
-        let d = showing(screen)
-        let w = opened(d)
-        send(mut w, mut d, .Down { x: MAIN_X, y: MAIN_Y })
-        resize(mut w, mut d, 800.0, 676.0)
-        assert !d.app.state.can_delete()
-        send(mut w, mut d, .Up { x: MAIN_X, y: MAIN_Y })
-        click(mut w, mut d, MAIN_X, MAIN_Y)
-        assert app.screen_key(d.app.state.screen) == app.screen_key(screen)
-        at(mut w, mut d, 5_000)
-        assert d.app.state.can_delete()
-        // The same size again is no resize.
-        assert !d.app.resize(w.vp(), d.now_ns) && d.app.state.can_delete()
+    provide { Still } {
+        for screen in [app.Screen.Confirm, .Reset, .Warn { extra: 0, agreed: true }] {
+            let d = showing(screen)
+            let w = opened(d)
+            send(mut w, mut d, .Down { x: MAIN_X, y: MAIN_Y })
+            resize(mut w, mut d, 800.0, 676.0)
+            assert !d.app.state.can_delete()
+            send(mut w, mut d, .Up { x: MAIN_X, y: MAIN_Y })
+            click(mut w, mut d, MAIN_X, MAIN_Y)
+            assert app.screen_key(d.app.state.screen) == app.screen_key(screen)
+            at(mut w, mut d, 5_000)
+            assert d.app.state.can_delete()
+            // The same size again is no resize.
+            assert !d.app.resize(w.vp(), d.now_ns) && d.app.state.can_delete()
+        }
     }
 }
 
 test "all categories, what they add up to and the caveat are in sight at every size" {
-    for (width, height) in SIZES {
-        let d = showing(.Clean)
-        d.app.state.picked = [true; 6]
-        let w = opened(d)
-        resize(mut w, mut d, width, height)
-        let room = w.rect_of(app.rest_id(.Clean)) ?? ui.Rect.zero()
-        for ix in 0..CATEGORY_COUNT {
-            let .Some(row) = w.rect_of(app.rest_id(.Clean).child("all").child("category-${ix}")) else { assert false; return }
-            // With the gap and a line of the note below the last one.
-            assert row.y >= room.y && row.y + row.h + if ix == CATEGORY_COUNT - 1 { 34.0 } else { 0.0 } <= room.y + room.h
+    provide { Still } {
+        for (width, height) in SIZES {
+            let d = showing(.Clean)
+            d.app.state.picked = [true; 6]
+            let w = opened(d)
+            resize(mut w, mut d, width, height)
+            let room = w.rect_of(app.rest_id(.Clean)) ?? ui.Rect.zero()
+            for ix in 0..CATEGORY_COUNT {
+                let .Some(row) = w.rect_of(app.rest_id(.Clean).child("all").child("category-${ix}")) else { assert false; return }
+                // With the gap and a line of the note below the last one.
+                assert row.y >= room.y && row.y + row.h + if ix == CATEGORY_COUNT - 1 { 34.0 } else { 0.0 } <= room.y + room.h
+            }
+            tell(mut d, .AskClean)
+            step(mut w, d)
+            resize(mut w, mut d, width, height)
+            let id = app.screen_id(.Confirm)
+            let (.Some(caveat), .Some(footer)) = (w.rect_of(id.child("body").child("caveat")), w.rect_of(id.child("footer"))) else { assert false; return }
+            assert caveat.h >= 22.0 && caveat.y + caveat.h <= footer.y + 0.5
+            assert !look_beyond(w, mut d.app) && d.app.more == [false; 2]
+            // It follows the rows, as in the design, instead of going down to the footer.
+            let (.Some(room), .Some(rows)) = (w.rect_of(app.rest_id(.Confirm)), w.rect_of(app.rest_id(.Confirm).child("all"))) else { assert false; return }
+            assert room.h == rows.h && caveat.y == room.y + room.h
         }
-        tell(mut d, .AskClean)
-        step(mut w, d)
-        resize(mut w, mut d, width, height)
-        let id = app.screen_id(.Confirm)
-        let (.Some(caveat), .Some(footer)) = (w.rect_of(id.child("body").child("caveat")), w.rect_of(id.child("footer"))) else { assert false; return }
-        assert caveat.h >= 22.0 && caveat.y + caveat.h <= footer.y + 0.5
-        assert !look_beyond(w, mut d.app) && d.app.more == [false; 2]
-        // It follows the rows, as in the design, instead of going down to the footer.
-        let (.Some(room), .Some(rows)) = (w.rect_of(app.rest_id(.Confirm)), w.rect_of(app.rest_id(.Confirm).child("all"))) else { assert false; return }
-        assert room.h == rows.h && caveat.y == room.y + room.h
     }
 }
 
 test "tightened rows do not move when a tick changes the note" {
-    let d = showing(.Clean)
-    let w = opened(d)
-    resize(mut w, mut d, MIN_W, MIN_H)
-    let last = app.rest_id(.Clean).child("all").child("category-5")
-    let before = w.rect_of(last)
-    for ix in 0..CATEGORY_COUNT {
-        d.app.send(.Pick(ix), d.now_ns)
-        step(mut w, d)
-        assert w.rect_of(last) == before
+    provide { Still } {
+        let d = showing(.Clean)
+        let w = opened(d)
+        resize(mut w, mut d, MIN_W, MIN_H)
+        let last = app.rest_id(.Clean).child("all").child("category-5")
+        let before = w.rect_of(last)
+        for ix in 0..CATEGORY_COUNT {
+            d.app.send(.Pick(ix), d.now_ns)
+            step(mut w, d)
+            assert w.rect_of(last) == before
+        }
     }
 }
 
 priv fn draws(w: ui.Scene<app.Msg>, text: str) -> bool { std.text.from_utf8_lossy(w.slab.v.decl.bytes).contains(text) }
 
 test "a cue shows where the page goes on, and is gone at its end" {
-    let scrolled: u64 = 0
-    for screen in SCREENS {
-        let d = showing(screen)
-        let w = opened(d)
-        for (width, height) in SIZES {
-            resize(mut w, mut d, width, height)
-            let id = app.rest_id(screen)
-            let (.Some(room), .Some(all)) = (w.rect_of(id), w.rect_of(id.child("all"))) else { continue }
-            let over = all.h - room.h
-            assert draws(w, "↓") == (over > 0.5) && !draws(w, "↑")
-            if over <= 0.5 { continue }
-            scrolled += 1
-            for (dy, above, below) in [(over / 2.0, true, true), (over, true, false), (-over, false, true)] {
-                let _ = w.eph.scroll_by(id, dy, over, d.now_ns)
-                step(mut w, d)
-                assert look_beyond(w, mut d.app)
-                step(mut w, d)
-                assert draws(w, "↑") == above && draws(w, "↓") == below
+    provide { Still } {
+        let scrolled: u64 = 0
+        for screen in SCREENS {
+            let d = showing(screen)
+            let w = opened(d)
+            for (width, height) in SIZES {
+                resize(mut w, mut d, width, height)
+                let id = app.rest_id(screen)
+                let (.Some(room), .Some(all)) = (w.rect_of(id), w.rect_of(id.child("all"))) else { continue }
+                let over = all.h - room.h
+                assert draws(w, "↓") == (over > 0.5) && !draws(w, "↑")
+                if over <= 0.5 { continue }
+                scrolled += 1
+                for (dy, above, below) in [(over / 2.0, true, true), (over, true, false), (-over, false, true)] {
+                    let _ = w.eph.scroll_by(id, dy, over, d.now_ns)
+                    step(mut w, d)
+                    assert look_beyond(w, mut d.app)
+                    step(mut w, d)
+                    assert draws(w, "↑") == above && draws(w, "↓") == below
+                }
             }
         }
+        assert scrolled >= 2
+        // The next screen does not open with the cue of this one.
+        let d = showing(.Tune)
+        d.app.more = [true; 2]
+        d.app.send(.Open(.Clean), d.now_ns)
+        assert d.app.more == [false; 2]
     }
-    assert scrolled >= 2
-    // The next screen does not open with the cue of this one.
-    let d = showing(.Tune)
-    d.app.more = [true; 2]
-    d.app.send(.Open(.Clean), d.now_ns)
-    assert d.app.more == [false; 2]
 }
 
 priv fn in_sight(b: app.Browse, line: u64) -> bool {
@@ -209,31 +223,35 @@ priv fn in_sight(b: app.Browse, line: u64) -> bool {
 }
 
 test "a list that gets shorter keeps the current line in sight" {
-    let d = showing(.Files)
-    let w = opened(d)
-    resize(mut w, mut d, 1920.0, 1040.0)
-    for _ in 0..10u64 { press(mut w, mut d, .Down) }
-    for (width, height) in SIZES {
-        resize(mut w, mut d, width, height)
-        assert in_sight(d.app.browse, d.app.browse.cursor)
+    provide { Still } {
+        let d = showing(.Files)
+        let w = opened(d)
+        resize(mut w, mut d, 1920.0, 1040.0)
+        for _ in 0..10u64 { press(mut w, mut d, .Down) }
+        for (width, height) in SIZES {
+            resize(mut w, mut d, width, height)
+            assert in_sight(d.app.browse, d.app.browse.cursor)
+        }
+        // The line under the pointer too, and one scrolled out of sight does not pull the list back.
+        d.app.browse = app.Browse { shown_h: 600.0, pointed: .Some(14), top_pt: 80.0 }
+        d.app.browse.refit(160.0, d.app.report.lines.len())
+        assert in_sight(d.app.browse, 14) && !in_sight(d.app.browse, d.app.browse.cursor)
     }
-    // The line under the pointer too, and one scrolled out of sight does not pull the list back.
-    d.app.browse = app.Browse { shown_h: 600.0, pointed: .Some(14), top_pt: 80.0 }
-    d.app.browse.refit(160.0, d.app.report.lines.len())
-    assert in_sight(d.app.browse, 14) && !in_sight(d.app.browse, d.app.browse.cursor)
 }
 
 test "the keyboard brings a control that is out of sight into view" {
-    let d = showing(.Advanced)
-    let w = opened(d)
-    resize(mut w, mut d, MIN_W, MIN_H)
-    let room = w.rect_of(app.rest_id(.Advanced)) ?? ui.Rect.zero()
-    for _ in 0..TAB_COUNT + EXTRAS.len() { reveal_next(mut w, mut d, .Tab) }
-    let last = w.focused()
-    assert w.scroll_of(app.rest_id(.Advanced)) > 0.0
-    let at = w.rect_of(last) ?? ui.Rect.zero()
-    assert at.y >= room.y && at.y + at.h <= room.y + room.h
-    assert scroll_to_show(ui.Rect.new(0.0, 100.0, 9.0, 40.0), ui.Rect.new(0.0, 90.0, 9.0, 90.0)) == 0.0
+    provide { Still } {
+        let d = showing(.Advanced)
+        let w = opened(d)
+        resize(mut w, mut d, MIN_W, MIN_H)
+        let room = w.rect_of(app.rest_id(.Advanced)) ?? ui.Rect.zero()
+        for _ in 0..TAB_COUNT + EXTRAS.len() { reveal_next(mut w, mut d, .Tab) }
+        let last = w.focused()
+        assert w.scroll_of(app.rest_id(.Advanced)) > 0.0
+        let at = w.rect_of(last) ?? ui.Rect.zero()
+        assert at.y >= room.y && at.y + at.h <= room.y + room.h
+        assert scroll_to_show(ui.Rect.new(0.0, 100.0, 9.0, 40.0), ui.Rect.new(0.0, 90.0, 9.0, 90.0)) == 0.0
+    }
 }
 
 priv fn reveal_next(mut w: ui.Scene<app.Msg>, mut d: Desk, key: ui.KeyIn) {
