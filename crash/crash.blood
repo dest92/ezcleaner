@@ -1,5 +1,5 @@
-/// Test fixture: a run over the real journal that dies at one exact step. It deletes nothing;
-/// touching a row is creating an empty file next to the journal.
+/// Test fixture: a run over the real journal that dies at one exact step. Here it deletes
+/// nothing: touching a row is creating an empty file next to the journal.
 namespace crash
 
 /// Ends the process like a crash before operation `at`, counted from 0 over puts and flushes.
@@ -28,10 +28,20 @@ priv fn die(at: u64, count: std.sync.Shared<std.sync.Mutex<u64>>) needs { std.sy
     if n == at { std.sys.Process.kill(std.sys.Process.pid().to_u64(), 9) ?? () }
 }
 
-/// `crash <local> <step>`: two batches of two rows.
-pub fn main() fails { platform.Stop, platform.Lost, std.sys.IoError, std.Malformed, std.Overflow } {
+/// `crash <local> <step>`: two batches of two rows, touched only.
+/// `crash clean <folder> <step>`: a real clean in a new yard of that folder.
+pub fn main() fails { platform.Stop, platform.Lost, platform.Fault, std.sys.IoError, std.Malformed, std.Overflow } {
     provide { std.sys.Host, platform.Kernel32, platform.Userenv, platform.JournalApi } {
         let args = std.os.args()
+        if args[0] == "clean" {
+            let step = std.num.parse_u64(args[2])?
+            let y = platform.yard(args[1])?
+            fill(y, args[1])?
+            provide { platform.Advapi32, platform.DeleteApi, platform.Store.Win("${y.path}\\AppData\\Local") } {
+                clean(y, args[1], step)?
+            }
+            return
+        }
         let step = std.num.parse_u64(args[1])?
         provide { platform.Store.Win(args[0]), platform.Store.Dying(step) } { work(args[0])? }
     }

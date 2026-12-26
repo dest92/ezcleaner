@@ -1,0 +1,48 @@
+/// Files next to everything a run may clean. Each holds its own name, is as old as the rows,
+/// and must read the same after every run.
+namespace regressions.run
+
+/// Below the folder that holds the yard, then below the profile inside it.
+priv const OUTSIDE: [str; 3] = ["canary", "canaries\\deep\\canary", "Temp\\canary"]
+priv const INSIDE: [str; 9] = ["canary", "Mine\\letter", "AppData\\Local\\canary", "AppData\\Local\\Temp2\\canary",
+    "AppData\\Local\\D3DSCache2\\canary", "AppData\\Local\\Microsoft\\Windows\\Explorer\\canary.db",
+    "AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\canary",
+    "AppData\\Local\\Google\\Chrome\\User Data\\Default\\History", "AppData\\Roaming\\Discord\\canary"]
+
+priv fn canaries(home: str) -> Vec<str> {
+    let up = home[0..home.rfind("\\") ?? 0].clone()
+    let out: Vec<str> = ["${up}\\${c}" for c in OUTSIDE]
+    for c in INSIDE { out.push("${home}\\${c}") }
+    out
+}
+
+pub fn plant(home: str) needs { std.sys.Fs } {
+    for c in canaries(home) {
+        if !there(c) {
+            let done = try put(c, c)
+            assert done.is_ok()
+        }
+    }
+}
+
+pub fn sing(home: str) needs { std.sys.Fs } {
+    for c in canaries(home) {
+        let text: Option<str> = try std.sys.Fs.read_text(c)
+        assert text == .Some(c.clone())
+    }
+}
+
+/// Only those around the yard, for a yard that another process makes.
+pub fn plant_outside(home: str) needs { std.sys.Fs } {
+    for c in canaries(home)[0..OUTSIDE.len()] {
+        let done = try put(c, c)
+        assert done.is_ok()
+    }
+}
+
+pub fn sing_outside(home: str) needs { std.sys.Fs } {
+    for c in canaries(home)[0..OUTSIDE.len()] {
+        let text: Option<str> = try std.sys.Fs.read_text(c)
+        assert text == .Some(c.clone())
+    }
+}

@@ -234,13 +234,18 @@ pub fn elsewhere(home: str, y: platform.Yard, w: std.sync.Shared<std.sync.Mutex<
     provide { platform.Store.Memory(d.share()), platform.Fence.Around(y) } { run(home, w, categories) }
 }
 
-/// The real session and run over whatever journal and fence there are.
+/// The real session and run over whatever journal and fence there are, among canaries.
 pub fn run(home: str, w: std.sync.Shared<std.sync.Mutex<World>>, categories: [core.Category]) -> Ran
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Plot, platform.Kernel32, platform.Userenv, platform.Advapi32,
         platform.JournalApi, platform.DeleteApi, platform.Store, platform.Fence } {
     provide { platform.Volumes.Win, platform.Disk.Win, platform.Machine.Win, platform.Machine.Told(w.share()),
         std.sys.Clock.Ahead(w.share()), platform.Folders.Home(home, w.share()), platform.Fence.Count(w.share()),
-        platform.Engine.Win, platform.Cleaner.Live } { session(w, categories) }
+        platform.Engine.Win, platform.Cleaner.Live } {
+        plant(home)
+        let r = session(w, categories)
+        sing(home)
+        r
+    }
 }
 
 priv fn session(w: std.sync.Shared<std.sync.Mutex<World>>, categories: [core.Category]) -> Ran

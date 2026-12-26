@@ -1,0 +1,110 @@
+/// t0052 (contract S12): a real process killed at every boundary of a real clean. The journal
+/// it leaves and the files that are left tell the same story, and nothing is done again.
+namespace regressions.t0052
+
+/// Step and file ID of every whole record, in the documented format: 128 bytes, "EZJ" and
+/// version 1, the step at 8 (2 intent, 3 requested) and the low half of the ID at 56.
+priv fn records(raw: Vec<u8>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in 0..raw.len() / 128 {
+        if word(raw, 128 * i) == 0x014A_5A45 { out.push((word(raw, 128 * i + 8), word(raw, 128 * i + 56))) }
+    }
+    out
+}
+
+priv fn word(raw: Vec<u8>, at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8u64 { v |= raw[at + i].to_u64() << (8 * i) }
+    v
+}
+
+/// What one killed process left.
+@derive(Copy)
+priv struct Left { gone: u64, unknown: u64, ended: bool }
+
+/// Runs the clean until boundary `step`, and compares the journal with the disk.
+priv fn killed(exe: str, folder: str, step: u64) -> Left
+    needs { std.sys.Fs, std.sys.Process, platform.Kernel32, platform.Userenv, platform.JournalApi }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, platform.Stop, platform.Lost } {
+    let home = "${folder}\\yard"
+    // Those inside the yard have to wait until the process has made it.
+    regressions.run.plant_outside(home)
+    let c = std.sys.command(exe)
+    c.args = ["clean", folder.clone(), "${step}"]
+    let end = std.sys.Process.run_status(c)?
+    let ended = regressions.run.there("${folder}\\done")
+    assert ended == (end.status == std.sys.Exit.Code { code: 0 })
+    regressions.run.sing_outside(home)
+    let local = "${home}\\AppData\\Local"
+    let written = records(std.sys.Fs.read("${local}\\ezcleaner\\journal")?)
+    let left = Left { gone: 0, unknown: 0, ended }
+    let present: Vec<bool> = []
+    for line in std.sys.Fs.read_text("${folder}\\manifest")?.trim().split("\n") {
+        let cut = line.find("|")?
+        let id = std.num.parse_u64(line[cut + 1..].clone())?
+        let there = regressions.run.there("${local}\\${line[0..cut]}")
+        let intents: u64 = 0
+        let results: u64 = 0
+        for r in written {
+            let (what, whose) = r
+            if whose == id && what == 2 { intents += 1 }
+            // Anything else in the journal would be a skip.
+            if whose == id && what != 2 { assert what == 3; results += 1 }
+        }
+        // Never a deletion without its intent, a result without its deletion, or a second try.
+        assert intents <= 1 && results <= intents
+        assert there || intents == 1
+        assert !there || results == 0
+        if !there { left.gone += 1 }
+        if intents > results { left.unknown += 1 }
+        present.push(there)
+    }
+    // The next start reports exactly the rows without a result, and touches none of them.
+    provide { platform.Store.Win(local) } {
+        for _ in 0..2u64 {
+            let j = platform.journal()?
+            assert j.unknown == left.unknown && !j.gap
+        }
+    }
+    let i: u64 = 0
+    for line in std.sys.Fs.read_text("${folder}\\manifest")?.trim().split("\n") {
+        assert regressions.run.there("${local}\\${line[0..line.find("|")?]}") == present[i]
+        i += 1
+    }
+    left
+}
+
+@target(os: "windows")
+test "t0052 killed at any boundary, the journal knows every file that went" {
+    provide { std.sys.Host, platform.Kernel32, platform.Userenv, platform.JournalApi } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let exe = "${t.path()}\\crash.exe".replace("/", "\\")
+        let build = std.sys.command("blood")
+        build.args = ["build", "crash", "-o", exe.clone()]
+        let built = std.sys.Process.run_status(build)?
+        // The comparison shows what the compiler said.
+        if built.status != (std.sys.Exit.Code { code: 0 }) { assert "${built.stdout}${built.stderr}" == "" }
+        assert built.status == std.sys.Exit.Code { code: 0 }
+        let last: u64 = 0
+        let seen: Set<(u64, u64)> = Set.new<(u64, u64)>()
+        // Until a process outlives its step. The bound only ends a test gone wrong.
+        for step in 0..200u64 {
+            let l = killed(exe, regressions.run.made(t.path(), "s${step}")?, step)?
+            // Files only go in order, as the steps go by.
+            assert l.gone >= last
+            last = l.gone
+            let _ = seen.insert((l.gone, l.unknown))
+            if l.ended {
+                assert l.gone == 5 && l.unknown == 0 && step > 30
+                break
+            }
+        }
+        assert last == 5
+        // Killed before a batch, after each file of it, and after its results: two batches.
+        for story in [(0u64, 0u64), (0, 2), (1, 2), (2, 2), (2, 0), (2, 3), (3, 3), (4, 3), (5, 3), (5, 0)] {
+            assert seen.contains(story)
+        }
+        assert seen.len() == 10
+    }
+}

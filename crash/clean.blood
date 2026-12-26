@@ -1,0 +1,117 @@
+/// Test fixture: a real, confirmed clean inside a yard that this process creates itself, and
+/// that dies at one exact boundary: any call of the run to the journal, the clock, the
+/// machine or the user.
+namespace crash
+
+/// Counts boundaries once the user has confirmed.
+@derive(Copy)
+priv struct Steps { at: u64, n: u64 = 0, armed: bool = false }
+
+priv fn drop_steps(move s: std.sync.Shared<std.sync.Mutex<Steps>>) { std.sync.Shared.release_mutex(move s) }
+
+priv fn boundary(s: std.sync.Shared<std.sync.Mutex<Steps>>) needs { std.sys.Process } {
+    let now = std.sync.Shared.with_mutex(s, { mut v =>
+        let hit = v.armed && v.n == v.at
+        if v.armed { v.n += 1 }
+        hit
+    })
+    if now { std.sys.Process.kill(std.sys.Process.pid().to_u64(), 9) ?? () }
+}
+
+priv layer platform.Store.Step(move s: std.sync.Shared<std.sync.Mutex<Steps>>): platform.Store
+    needs { platform.Store, std.sys.Process } {
+    defer drop_steps(move s)
+
+    fn load() -> Vec<u8> fails { platform.Lost } {
+        boundary(s)
+        platform.Store.load()?
+    }
+    fn put(to: u64, bytes: [u8]) fails { platform.Lost } {
+        boundary(s)
+        platform.Store.put(to, bytes)?
+    }
+    fn flush() fails { platform.Lost } {
+        boundary(s)
+        platform.Store.flush()?
+    }
+}
+
+/// Everything made now is eight days old.
+priv layer std.sys.Clock.Step(move s: std.sync.Shared<std.sync.Mutex<Steps>>): std.sys.Clock
+    needs { std.sys.Clock, std.sys.Process } {
+    defer drop_steps(move s)
+
+    fn wall() -> std.time.Timestamp {
+        boundary(s)
+        std.time.Timestamp { ns: std.sys.Clock.wall().ns + 691_200_000_000_000 }
+    }
+    ..
+}
+
+/// Identities and ticks are real, the rest is a quiet machine.
+priv layer platform.Machine.Step(move s: std.sync.Shared<std.sync.Mutex<Steps>>): platform.Machine
+    needs { platform.Machine, std.sys.Process } {
+    defer drop_steps(move s)
+
+    fn running() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn pending() -> Vec<platform.Target> fails { platform.Unreadable } {
+        boundary(s)
+        []
+    }
+    fn sync_roots() -> Vec<str> fails { platform.Unreadable } { [] }
+    // Asked last of all before the deletion.
+    fn elevated() -> bool fails { platform.Unreadable } {
+        boundary(s)
+        false
+    }
+    ..
+}
+
+priv layer platform.Folders.Yard(home: str): platform.Folders {
+    fn known(f: platform.Folder, _fallback: bool) -> str fails { platform.NoFolder } {
+        match f {
+            .Local => "${home}\\AppData\\Local",
+            .Roaming => "${home}\\AppData\\Roaming",
+            .Documents | .Desktop | .Pictures | .Music | .Videos | .Downloads | .OneDrive => "${home}\\Mine",
+        }
+    }
+    fn profile() -> str fails { platform.NoFolder } { home.clone() }
+}
+
+/// Two rows in a Temp group and three in a cache. `manifest` has the name and ID of each,
+/// and is written before anything can go.
+priv fn fill(y: platform.Yard, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let local = "${y.path}\\AppData\\Local"
+    let manifest = ""
+    for name in ["Temp\\g\\a", "Temp\\g\\b", "D3DSCache\\a", "D3DSCache\\b", "D3DSCache\\sub\\c"] {
+        let file = "${local}\\${name}"
+        std.sys.Fs.make_dir_all(file[0..file.rfind("\\") ?? 0].clone())?
+        std.sys.write_text(file, name)?
+        manifest.push("${name}|${std.sys.Fs.stat(file)?.inode}\n")
+    }
+    std.sys.write_text("${folder}\\manifest", manifest)?
+}
+
+/// Writes `done`, with the number of boundaries, only when the clean ends.
+priv fn clean(y: platform.Yard, folder: str, step: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, platform.Kernel32, platform.Userenv,
+        platform.Advapi32, platform.JournalApi, platform.DeleteApi, platform.Store }
+    fails { platform.Stop, std.sys.IoError } {
+    let s: std.sync.Shared<std.sync.Mutex<Steps>> = std.sync.Shared.new_mutex<Steps>(Steps { at: step })
+    defer drop_steps(move s)
+    provide { platform.Store.Step(s.share()), platform.Volumes.Win, platform.Disk.Win,
+        platform.Machine.Win, platform.Machine.Step(s.share()), std.sys.Clock.Step(s.share()),
+        platform.Folders.Yard(y.path), platform.Fence.Around(y), platform.Engine.Win, platform.Cleaner.Live } {
+        let p = platform.Cleaner.scan([.Temp, .Shader], { _p => true })?
+        if p.ticket is .Some(t) {
+            std.sync.Shared.with_mutex(s, { mut v => v.armed = true })
+            let done = platform.Cleaner.clean(t, { =>
+                boundary(s)
+                true
+            })?
+            let all = done.outcomes.len() == 5
+            for o in done.outcomes { all = all && o == .Requested }
+            if all { std.sys.write_text("${folder}\\done", "${std.sync.Shared.with_mutex(s, { mut v => v.n })}")? }
+        }
+    }
+}
