@@ -1,0 +1,69 @@
+/// The closed v1 Main category list and the policy of docs/safety.md, as pure data.
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum Category { Temp, Browser, App, Shader, Thumbnails, Nuget }
+
+/// Every Main category, in display order.
+pub const CATEGORIES: [Category; 6] = [.Temp, .Browser, .App, .Shader, .Thumbnails, .Nuget]
+
+/// Which verified known folder a root hangs from.
+@derive(Copy, Eq, Show)
+pub enum Base { Local, Roaming }
+
+/// One exact allowlisted directory: a known folder plus literal components.
+pub struct Root { pub base: Base, pub parts: Vec<str> }
+
+/// The developer cache is offered but not selected.
+pub fn Category.on_by_default(c: Category) -> bool {
+    match c {
+        .Temp | .Browser | .App | .Shader | .Thumbnails => true,
+        .Nuget => false,
+    }
+}
+
+pub fn Category.kind(c: Category) -> Kind {
+    match c {
+        .Temp => .Temp,
+        .Browser | .App | .Shader | .Thumbnails | .Nuget => .Cache,
+    }
+}
+
+/// Exact roots. Nothing outside them belongs to the category.
+pub fn Category.roots(c: Category) -> Vec<Root> {
+    match c {
+        .Temp => [Root { base: .Local, parts: ["Temp"] }],
+        .Browser => [
+            Root { base: .Local, parts: ["Google", "Chrome", "User Data", "Default", "Cache", "Cache_Data"] },
+            Root { base: .Local, parts: ["Microsoft", "Edge", "User Data", "Default", "Cache", "Cache_Data"] },
+        ],
+        .App => [Root { base: .Roaming, parts: ["Discord", "GPUCache"] }],
+        .Shader => [Root { base: .Local, parts: ["D3DSCache"] }],
+        .Thumbnails => [Root { base: .Local, parts: ["Microsoft", "Windows", "Explorer"] }],
+        .Nuget => [Root { base: .Local, parts: ["NuGet", "v3-cache"] }],
+    }
+}
+
+/// False when only direct children of the root belong to the category.
+pub fn Category.recursive(c: Category) -> bool {
+    match c {
+        .Temp | .Browser | .App | .Shader | .Nuget => true,
+        .Thumbnails => false,
+    }
+}
+
+/// True when a busy, recent or unchecked descendant disqualifies its whole first-level folder.
+pub fn Category.grouped(c: Category) -> bool {
+    match c {
+        .Temp => true,
+        .Browser | .App | .Shader | .Thumbnails | .Nuget => false,
+    }
+}
+
+/// True when a file called `name` belongs to the category.
+pub fn Category.admits(c: Category, name: str) -> bool {
+    match c {
+        .Temp | .Browser | .App | .Shader | .Nuget => true,
+        .Thumbnails => thumbnail_name(name),
+    }
+}

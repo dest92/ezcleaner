@@ -1,0 +1,58 @@
+/// Sums. They saturate instead of trapping.
+namespace core
+
+pub fn plus(a: u64, b: u64) -> u64 { if a > std.u64.MAX - b { std.u64.MAX } else { a + b } }
+
+const REASONS: u64 = 10
+
+priv fn slot(why: Reason) -> u64 {
+    match why {
+        .Unsafe => 0,
+        .Busy => 1,
+        .Recent => 2,
+        .Pending => 3,
+        .Active => 4,
+        .Changed => 5,
+        .Clock => 6,
+        .Personal => 7,
+        .Denied => 8,
+        .Io => 9,
+    }
+}
+
+/// What one category holds. `files` and `bytes` are eligible items only.
+@derive(Eq)
+pub struct Total {
+    pub files: u64 = 0
+    pub bytes: u64 = 0
+    pub links: u64 = 0
+    priv skips: [u64; 10] = [0; 10]
+}
+
+pub fn Total.new() -> Total { Total {} }
+
+pub fn Total.count(mut t: Total, bytes: u64) {
+    t.files = plus(t.files, 1)
+    t.bytes = plus(t.bytes, bytes)
+}
+
+pub fn Total.skip(mut t: Total, why: Reason, items: u64 = 1) {
+    let i = slot(why)
+    t.skips[i] = plus(t.skips[i], items)
+}
+
+pub fn Total.skipped(t: Total, why: Reason) -> u64 { t.skips[slot(why)] }
+
+pub fn Total.add(mut t: Total, other: Total) {
+    t.files = plus(t.files, other.files)
+    t.bytes = plus(t.bytes, other.bytes)
+    t.links = plus(t.links, other.links)
+    for i in 0..REASONS { t.skips[i] = plus(t.skips[i], other.skips[i]) }
+}
+
+/// A disqualified group: nothing stays eligible, and its files are counted under `why`.
+pub fn Total.disqualify(mut t: Total, why: Reason) {
+    t.skip(why, t.files)
+    t.files = 0
+    t.bytes = 0
+}
