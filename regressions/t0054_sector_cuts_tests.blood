@@ -1,5 +1,5 @@
 /// t0054 (contract S12): the power goes while any set of the 512-byte sectors not flushed yet
-/// has reached the disk. Over many runs on one ring, no touched row is ever forgotten.
+/// has reached the disk. Over many runs in one file, no touched row is ever forgotten and no journal is lost.
 namespace regressions.t0054
 
 priv fn next(mut r: u64) -> u64 {
@@ -27,19 +27,15 @@ pub fn cut(d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>, mut r: 
     safe
 }
 
-/// Results of the newest run for the rows from `first` on.
+/// Rows from `first` on that have a result in the page with the results of the last batch.
 priv fn results(raw: Vec<u8>, first: u64) -> u64 {
-    let run: u64 = 0
     let n: u64 = 0
-    for i in 0..raw.len() / 128 {
-        if regressions.t0053.word(raw, 128 * i) != 0 && regressions.t0053.word(raw, 128 * i + 24) > run {
-            run = regressions.t0053.word(raw, 128 * i + 24)
+    for page in 0..2u64 {
+        let at = 4_096 * page
+        if regressions.t0053.word(raw, at + 24) != 1 { continue }
+        for i in 0..64u64 {
+            if raw[at + 40 + i] != 0 && regressions.t0053.word(raw, at + 104 + 32 * i) >= first { n += 1 }
         }
-    }
-    for i in 0..raw.len() / 128 {
-        let at = 128 * i
-        if regressions.t0053.word(raw, at) != 0 && regressions.t0053.word(raw, at + 24) == run
-            && regressions.t0053.word(raw, at + 8) == 3 && regressions.t0053.word(raw, at + 32) >= first { n += 1 }
     }
     n
 }
@@ -60,12 +56,9 @@ priv fn lives(seed: u64) -> (u64, u64) {
         provide { platform.Store.Memory(d.share()) } { touched = regressions.journal.run(batches, size).len() }
         safe = cut(d, mut r)
         match regressions.journal.told(regressions.journal.Disk { safe: safe.clone() }) {
-            // Refused, so it claims nothing. Start over.
-            .None => {
-                lost += 1
-                safe = []
-            }
-            .Some(told) => if touched > 0 && !told.gap {
+            // One page always survives.
+            .None => lost += 1,
+            .Some(told) => if touched > 0 {
                 // Every row of the last batch touched has a result or is unknown.
                 assert told.unknown + results(safe, touched - size) >= size
                 if told.unknown > 0 { open += 1 }
@@ -84,5 +77,5 @@ test "t0054 a cut at any sectors never hides a touched row" {
         lost += l
     }
     // The cases that matter did happen.
-    assert open > 20 && lost < 120
+    assert open > 20 && lost == 0
 }

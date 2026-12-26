@@ -2,13 +2,13 @@
 /// that, in place, and it never leads into a clean.
 namespace regressions.t0044
 
-/// The first bytes of a finished run are spoiled, far from its last batch.
+/// Both pages of a finished run are spoiled.
 priv fn spoiled() -> regressions.journal.Disk {
     let d = regressions.journal.disk(regressions.journal.Disk {})
     defer regressions.journal.release(move d)
     provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(2, 64) }
     let cut = regressions.journal.after_cut(d, 0)
-    regressions.journal.apply(mut cut.safe, 0, [9])
+    for at in [100u64, 5_000] { regressions.journal.apply(mut cut.safe, at, [9]) }
     cut
 }
 
@@ -50,8 +50,8 @@ test "t0044 a sound journal and a longer file are left as they are" {
 }
 
 test "t0044 a reset cut short never looks like a clean end" {
-    for step in 0..4u64 {
-        for kept in [0u64, 60, 128, 5_000, 1_048_575] {
+    for step in 0..2u64 {
+        for kept in [0u64, 60, 512, 2_200, 4_095] {
             let start = spoiled()
             start.fail_at = .Some(step)
             let d = regressions.journal.disk(move start)

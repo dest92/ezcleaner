@@ -1,20 +1,34 @@
-/// t0061 (contract Journal): no content of the file crashes the app, and a sequence that no run can reach is damage.
+/// t0061 (contract Journal): no content of the file crashes the app or keeps it from ever cleaning again.
 namespace regressions.t0061
 
-/// One record with a correct checksum and these words, in the slot its sequence asks for.
-pub fn place(mut data: Vec<u8>, step: u64, seq: u64, run: u64, row: u64) {
+/// One well sealed page: its number, its state and a code for each row. Rows have the ID they
+/// have in `regressions.journal.mark`.
+pub fn page(seq: u64, state: u64, codes: [u8]) -> Vec<u8> {
     let raw: Vec<u8> = []
-    for v in [0x014A_5A45u64, step, seq, run, row, row, row, row] {
-        for i in 0..8u64 { raw.push((v >> (8 * i) & 0xFF).to_u8()) }
+    let put = [0x014A_5A45u64, seq, seq, state, codes.len()]
+    for v in put { for i in 0..8u64 { raw.push((v >> (8 * i) & 0xFF).to_u8()) } }
+    for c in codes { if raw.len() < 104 { raw.push(c) } }
+    raw.resize_u8(104, 0)
+    for row in 0..codes.len() {
+        if row >= 64 { break }
+        for v in [row, 1, 2, row + 100] { for i in 0..8u64 { raw.push((v >> (8 * i) & 0xFF).to_u8()) } }
     }
-    raw.resize_u8(120, 0)
+    let fill = std.hash.xxh64(raw.view_of(), 0)
+    while raw.len() < 4_088 { for i in 0..8u64 { raw.push((fill >> (8 * i) & 0xFF).to_u8()) } }
     let sum = std.hash.xxh64(raw.view_of(), 0)
     for i in 0..8u64 { raw.push((sum >> (8 * i) & 0xFF).to_u8()) }
-    regressions.journal.apply(mut data, seq % 8_192 * 128, raw.view_of())
+    raw
+}
+
+/// A file of two pages.
+pub fn file(first: Vec<u8>, second: Vec<u8>) -> Vec<u8> {
+    let out = first.clone()
+    for b in second { out.push(b) }
+    out
 }
 
 /// The report, after a reset when the file is refused, and then a run on it.
-priv fn survives(data: Vec<u8>) -> Option<regressions.journal.Told> fails { std.NotFound } {
+pub fn survives(data: Vec<u8>) -> Option<regressions.journal.Told> fails { std.NotFound } {
     let d = regressions.journal.disk(regressions.journal.Disk { safe: data.clone() })
     defer regressions.journal.release(move d)
     let first = regressions.journal.told(regressions.journal.after_cut(d, 0))
@@ -23,39 +37,33 @@ priv fn survives(data: Vec<u8>) -> Option<regressions.journal.Told> fails { std.
         assert regressions.journal.run(1, 3).len() == 3
     }
     let end = regressions.journal.told(regressions.journal.after_cut(d, 0)).get()?
-    assert end.unknown == 0
+    assert end.unknown == 0 && !end.gap
     first
 }
 
-test "t0061 a sequence near the end of the numbers is damage, and a reset removes it" {
-    for seq in [std.u64.MAX, std.u64.MAX - 1, std.u64.MAX - 64, std.u64.MAX - 8_192, (1u64 << 62) + 2] {
-        for step in [1u64, 2, 3, 7] {
-            let data: Vec<u8> = Vec.filled<u8>(platform.JOURNAL_BYTES, 0)
-            place(mut data, step, seq, seq, seq)
-            assert survives(data)? is .None
-            // Also next to an ordinary finished run.
-            place(mut data, 1, 0, 0, 0)
-            assert survives(data)? is .None
-        }
+test "t0061 two sound pages that do not follow each other are damage, and a reset removes it" {
+    let top = std.u64.MAX
+    for (a, b) in [(0u64, 3u64), (4, 1), (1u64 << 62, 1), (top - 1, 1), (2, top), (0, top - 2)] {
+        assert survives(file(page(a, 2, []), page(b, 2, [])))? is .None
     }
-    // The highest one that is accepted leaves room for the next run.
-    let data: Vec<u8> = Vec.filled<u8>(platform.JOURNAL_BYTES, 0)
-    place(mut data, 1, (1u64 << 62) - 1_000, 0, 0)
-    assert !survives(data)?.get()?.gap
+    // In each other's place.
+    assert survives(file(page(1, 1, []), page(0, 1, [])))? is .None
 }
 
-test "t0061 any mix of sound records and rubbish is read without a crash" {
+test "t0061 any mix of sound pages and rubbish is read without a crash" {
     let r: u64 = 0x9E37_79B9
-    for _ in 0..40u64 {
-        let data: Vec<u8> = Vec.filled<u8>(platform.JOURNAL_BYTES, 0)
-        for k in 0..60u64 {
+    for k in 0..200u64 {
+        let pages: Vec<Vec<u8>> = []
+        for i in 0..2u64 {
             r ^= r << 13
             r ^= r >> 7
             r ^= r << 17
-            let near = [0u64, 8_190, 1 << 40, (1u64 << 62) - 9_000, std.u64.MAX - 70][r % 5]
-            place(mut data, r / 8 % 9, near + r / 64 % 70, r, if k % 2 == 0 { std.u64.MAX } else { r % 4 })
-            if k % 20 == 19 { data[r / 256 % platform.JOURNAL_BYTES] = 7 }
+            let near = [0u64, 8_190, 1 << 40, std.u64.MAX - 3][r % 4]
+            let codes: Vec<u8> = [(r / 32 % 6).to_u8() for _ in 0..r / 256 % 70]
+            let raw = page(near + r / 16 % 4, r / 8 % 5, codes.view_of())
+            if k % 5 == i { raw[r / 1_024 % 4_096] ^= 7 }
+            pages.push(move raw)
         }
-        let _ = survives(data)?
+        let _ = survives(file(pages[0], pages[1]))?
     }
 }

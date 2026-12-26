@@ -69,6 +69,14 @@ priv fn verify(h: i64, item: Item) needs { Kernel32 } fails { Fault } {
     }
 }
 
+/// One look below the held parent: true when `name` is not there, or is another object. An object
+/// whose deletion waits for another program cannot be opened, so it is not gone.
+priv fn gone(parent: i64, name: str, id: FileId) -> bool needs { Kernel32 } {
+    let h = try { open_as(parent, name, 2)? } catch { why => return why is .Missing }
+    defer close_handle(h)
+    try { identity(h)? != id } catch { Fault.Missing | Fault.Refused { .. } => false }
+}
+
 /// Fails when any program uses anything in the group. Children come before their folder,
 /// and each is pinned only from above, so our own handles never fail the test.
 priv fn uncontended(p: Plan, unit: Unit) needs { Kernel32, DeleteApi, Fence } fails { Fault } {

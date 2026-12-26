@@ -33,8 +33,6 @@ priv fn tweak_code(t: core.Tweak) -> u64 { match t { .Extensions => 0, .Hidden =
 /// What `t` becomes.
 priv fn target(t: core.Tweak) -> Vec<Option<core.Value>> { [.Some(s.on.clone()) for s in t.spots()] }
 
-priv fn push_word(mut out: Vec<u8>, v: u64) { for i in 0..8u64 { out.push((v >> (8 * i) & 0xFF).to_u8()) } }
-
 priv fn seal(r: Rec) -> Vec<u8> {
     let out: Vec<u8> = []
     for v in [SETTINGS_MAGIC, r.seq, tweak_code(r.tweak), r.state.code(), r.user.len()] { push_word(mut out, v) }
@@ -86,12 +84,6 @@ priv fn cell(raw: [u8], at: u64) -> Option<core.Value> {
     .Some(core.Value { kind: (word(raw, at) >> 32).to_u32(), data })
 }
 
-priv fn same_bytes(a: [u8], b: [u8]) -> bool {
-    if a.len() != b.len() { return false }
-    for i in 0..a.len() { if a[i] != b[i] { return false } }
-    true
-}
-
 priv fn load_records() -> Vec<u8> needs { Store } fails { Why } {
     try { Store.load()? } catch { Lost { .. } => { fail Why.Record } }
 }
@@ -120,6 +112,11 @@ priv fn find(t: core.Tweak) -> Last needs { Store } fails { Why } {
 priv fn alone(r: Rec) -> Last { if r.state == .Closed { .Damaged } else { .Hurt(r.clone()) } }
 
 priv fn mine(r: Rec, me: Vec<u8>) fails { Why } { if r.user != me { fail Why.AnotherUser } }
+
+priv fn blank(raw: [u8]) -> bool {
+    for b in raw { if b != 0 { return false } }
+    true
+}
 
 /// Reserves the whole file on first use.
 priv fn reserve() needs { Store } fails { Why } {

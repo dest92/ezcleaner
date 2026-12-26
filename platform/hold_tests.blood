@@ -13,8 +13,7 @@ priv fn rows_in(dir: str) -> Plan needs { Kernel32, Machine } fails { Fault } {
     let p = new_plan(.Shader)
     let place = plan_anchor(mut p, real_path(h)?, Machine.lineage(dir)?)
     for e in read_entries(h)? {
-        let row = Row { category: .Shader, path: e.name.clone(), bytes: e.bytes }
-        p.items.push(Item { row, name: e.name.clone(), place, seen: seen_of(p, e), dir: e.shape is .Dir })
+        p.items.push(Item { name: e.name.clone(), place, seen: seen_of(p, e), dir: e.shape is .Dir })
     }
     p
 }
@@ -89,7 +88,7 @@ test "hold: each fact of the scan counts, and so does each folder above" {
 priv fn id(n: u64) -> FileId { FileId { volume: 1, high: 0, low: n } }
 
 test "plan: a group is the same only with the same rows and folders" {
-    for what in ["same", "row", "one more row", "folder", "folder name", "one more folder"] {
+    for what in ["same", "row", "row name", "row folder", "one more row", "folder", "folder name", "one more folder"] {
         let plans: Vec<Plan> = [new_plan(.Temp), new_plan(.Temp)]
         for i in 0..2u64 {
             let odd = i == 1
@@ -99,7 +98,7 @@ test "plan: a group is the same only with the same rows and folders" {
                 id(if odd && what == "folder" { 9 } else { 2 }))
             for n in 0..(if odd && what == "one more row" { 2u64 } else { 1 }) {
                 let seen = Seen { id: id(if odd && what == "row" { 8 } else { 3 + n }), bytes: 1, raw: Raw {} }
-                plans[i].items.push(Item { row: Row { category: .Temp, path: "r", bytes: 1 }, name: "r", place: sub, seen, dir: false })
+                plans[i].items.push(Item { name: if odd && what == "row name" { "s" } else { "r" }, place: if odd && what == "row folder" { top } else { sub }, seen, dir: false })
             }
             if odd && what == "one more folder" { let _ = plan_place(mut plans[i], top, "more", id(7)) }
             plan_unit(mut plans[i], core.Root { base: .Local, parts: [] }, "C:", .Some("sub"), top, 0, places)
@@ -117,7 +116,49 @@ test "plan: only groups that count have rows" {
     let faults: Map<str, core.Reason> = []
     provide { Disk.Fake(tree, faults), Machine.Quiet, Folders.Fake(L, "", "C:\\Users\\u\\Documents", ""), std.sys.Clock.At(NOW_S) } {
         let report = scan(roots()?, [.Temp], { _p => true })?
-        assert [i.row.path.clone() for i in report.plans[0].items] == ["${L}\\Temp\\other\\a", "${L}\\Temp\\loose"]
+        assert [report.plans[0].row(i).path.clone() for i in 0..report.plans[0].items.len()] == ["${L}\\Temp\\other\\a", "${L}\\Temp\\loose"]
         assert report.plans[0].units.len() == 2
+    }
+}
+
+/// Files made now are eight days old.
+priv layer std.sys.Clock.Later: std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sys.Clock.wall().ns + 691_200_000_000_000 } }
+    ..
+}
+
+@target(os: "windows")
+test "hold: t0077 a new object with the same name is not touched, and the old one counts as removed" {
+    provide { std.sys.Host, Kernel32, Userenv, Advapi32, DeleteApi, Machine.Win } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = yard(t.path())?
+        for old in ["file", "folder"] {
+            for new in ["file", "folder"] {
+                let dir = "${y.path}\\${old}-${new}"
+                let mine = "${dir}\\mine"
+                std.sys.Fs.make_dir_all(if old == "folder" { mine } else { dir })?
+                if old == "file" { std.sys.write_text(mine, "1")? }
+                let p = rows_in(dir)?
+                let pins = pin(p, p.items[0].place)?
+                defer release(pins)
+                let id = p.items[0].seen.id
+                assert !gone(parent_of(pins), "mine", id)
+                provide { std.sys.Clock.Later, Fence.Around(y) } { finish(sample()?, p, p.items[0], pins)? }
+                assert gone(parent_of(pins), "mine", id)
+                // Another program is faster than the look.
+                if new == "folder" { std.sys.Fs.make_dir_all(mine)? } else { std.sys.Fs.write(mine, [7])? }
+                assert gone(parent_of(pins), "mine", id)
+                // Attributes alone never conflict, not even while it shares nothing.
+                let theirs = hold_at(parent_of(pins), "mine", if new == "folder" { TARGET_DIR } else { TARGET_FILE })?
+                let seen = gone(parent_of(pins), "mine", id)
+                close_handle(theirs)
+                assert seen
+                let now = rows_in(dir)?
+                assert now.items.len() == 1 && now.items[0].seen.id != id
+                assert now.items[0].dir == (new == "folder")
+                if new == "file" { assert std.sys.Fs.read(mine)? == [7] }
+            }
+        }
     }
 }

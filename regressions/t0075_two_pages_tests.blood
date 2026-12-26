@@ -1,0 +1,153 @@
+/// t0075 (contract S12 and Journal, review 0032 B1, B2): the journal against a simple model. Never
+/// clean when something is unknown, never a gap that did not happen, and never told again.
+namespace regressions.t0075
+
+priv fn is_clean(d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>) -> bool {
+    match regressions.journal.told(regressions.journal.after_cut(d, 0)) { .Some(t) => !t.gap && t.unknown == 0, .None => false }
+}
+
+test "t0075 B1 what was torn is told once, over any number of later runs" {
+    for first in [0u64, 1, 2] {
+        // One finished run, then a write torn in either page. 2 is a journal that was reset.
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(1, 1) }
+        let cut = regressions.journal.after_cut(d, 0)
+        let torn: Vec<u8> = Vec.filled<u8>(60, 0xAA)
+        for page in 0..2u64 { if first == 2 || first == page { regressions.journal.apply(mut cut.safe, page * 4_096 + 384, torn.view_of()) } }
+        let e = regressions.journal.disk(move cut)
+        defer regressions.journal.release(move e)
+        provide { platform.Store.Memory(e.share()) } {
+            if first == 2 { platform.reset_journal()? }
+            assert platform.journal()?.gap
+            // The review ran 63 full batches to come round to the torn slot.
+            for batches in [1u64, 63, 1, 2] {
+                assert regressions.journal.run(batches, 64).len() == batches * 64
+                let after = platform.journal()?
+                assert after.unknown == 0 && !after.gap
+            }
+        }
+    }
+}
+
+test "t0075 B2 no damaged byte of the file goes untold" {
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { let _ = regressions.journal.run(1, 1) }
+    assert is_clean(d)
+    // Every byte is part of a page.
+    for at in 0..platform.JOURNAL_BYTES {
+        let out = regressions.journal.after_cut(d, 0)
+        out.safe[at] ^= 0x5A
+        assert regressions.journal.told(move out).get()?.gap
+    }
+    // The review spoiled a long stretch. Over both pages nothing can be believed.
+    let out = regressions.journal.after_cut(d, 0)
+    let junk: Vec<u8> = Vec.filled<u8>(5_000, 0x5A)
+    regressions.journal.apply(mut out.safe, 1_000, junk.view_of())
+    assert regressions.journal.told(move out) is .None
+}
+
+/// What the journal has to say.
+@derive(Copy, Eq)
+priv struct Truth { unknown: u64, gap: bool }
+
+/// Cuts one write at every set of its sectors and compares each result with the model: before
+/// the write, after it, or the page before it with a gap. Then one run must end clean.
+priv fn every_cut(before: Vec<u8>, after: Vec<u8>, at: u64, was: Truth, now: Truth, then_run: bool) fails { std.NotFound } {
+    for set in 0..256u64 {
+        let safe = before.clone()
+        for s in 0..8u64 {
+            let from = at + 512 * s
+            if set >> s & 1 != 0 { regressions.journal.apply(mut safe, from, after.view_of()[from..from + 512]) }
+        }
+        let want = if safe == after { now } else if safe == before { was } else { Truth { unknown: was.unknown, gap: true } }
+        let told = regressions.journal.told(regressions.journal.Disk { safe: safe.clone() }).get()?
+        assert told.unknown == want.unknown && told.gap == want.gap
+        if set % 51 == 0 && then_run {
+            let d = regressions.journal.disk(regressions.journal.Disk { safe: move safe })
+            defer regressions.journal.release(move d)
+            provide { platform.Store.Memory(d.share()) } { assert regressions.journal.run(1, 2).len() == 2 }
+            assert is_clean(d)
+        }
+    }
+}
+
+priv fn bytes(d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>) -> Vec<u8> { std.sync.Shared.with_mutex(d, { mut s => s.safe.clone() }) }
+
+/// Several runs, each write of each cut everywhere. They start on `safe`, which tells `truth`.
+priv fn runs(move safe: Vec<u8>, truth: Truth) fails { std.NotFound, platform.Lost } {
+    let d = regressions.journal.disk(regressions.journal.Disk { safe: move safe })
+    defer regressions.journal.release(move d)
+    let was = truth
+    provide { platform.Store.Memory(d.share()) } {
+        for sizes in [[1u64, 3], [64, 14], [2, 64]] {
+            let j = platform.journal()?
+            let old = bytes(d)
+            j.begin()?
+            let new = bytes(d)
+            let idle = Truth { unknown: 0, gap: false }
+            every_cut(old, new, changed(old, new), was, idle, true)?
+            was = idle
+            for size in sizes {
+                let rows: Vec<platform.Mark> = [regressions.journal.mark(i) for i in 0..size]
+                let results: Vec<platform.Outcome> = [if i % 3 == 0 { .Requested } else { .Skipped(.Busy) } for i in 0..size]
+                for settling in [false, true] {
+                    let a = bytes(d)
+                    if settling { j.settle(results.view_of())? } else { j.intend(rows.view_of())? }
+                    let b = bytes(d)
+                    let next = Truth { unknown: if settling { 0 } else { size }, gap: false }
+                    every_cut(a, b, changed(a, b), was, next, settling)?
+                    was = next
+                }
+            }
+        }
+    }
+}
+
+/// Where the one page that a write replaced begins.
+priv fn changed(a: Vec<u8>, b: Vec<u8>) -> u64 {
+    for i in 0..4_096u64 { if a[i] != b[i] { return 0 } }
+    4_096
+}
+
+priv fn fresh() -> Vec<u8> fails { platform.Lost } {
+    let d = regressions.journal.disk(regressions.journal.Disk {})
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { let _ = platform.journal()? }
+    bytes(d)
+}
+
+test "t0075 every write cut at every set of its sectors, over several runs" {
+    runs(fresh()?, Truth { unknown: 0, gap: false })?
+}
+
+test "t0075 the same after a torn write, and after a reset" {
+    let torn = fresh()?
+    torn[700] = 9
+    runs(move torn, Truth { unknown: 0, gap: true })?
+    let open = regressions.t0061.file(regressions.t0061.page(8, 1, [1]), regressions.t0061.page(9, 2, [0, 0, 0]))
+    open[41] = 9
+    runs(move open, Truth { unknown: 3, gap: true })?
+    let d = regressions.journal.disk(regressions.journal.Disk { safe: Vec.filled<u8>(platform.JOURNAL_BYTES, 7) })
+    defer regressions.journal.release(move d)
+    provide { platform.Store.Memory(d.share()) } { platform.reset_journal()? }
+    runs(bytes(d), Truth { unknown: 0, gap: true })?
+}
+
+test "t0075 a first reservation cut at any set of sectors is made again, silently" {
+    let whole = fresh()?
+    for set in 0..65_536u64 {
+        // Every way for one page, and mixed ones for both.
+        if set % 256 != 0 && set >= 256 && set % 257 != 0 { continue }
+        for size in [8_192u64, 4_096 + 512, 512] {
+            let safe: Vec<u8> = Vec.filled<u8>(size, 0)
+            for s in 0..size / 512 {
+                if set >> s & 1 != 0 { regressions.journal.apply(mut safe, 512 * s, whole.view_of()[512 * s..512 * (s + 1)]) }
+            }
+            let d = regressions.journal.disk(regressions.journal.Disk { safe: move safe })
+            defer regressions.journal.release(move d)
+            assert is_clean(d)
+        }
+    }
+}

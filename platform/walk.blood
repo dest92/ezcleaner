@@ -41,8 +41,8 @@ priv fn scan_entry(mut walk: Walk, guards: Guards, root: Dir, base: u64, names: 
         let first = sub_of(walk, e)
         walk_tree(mut walk, root, first, mut group, mut skips, watch)
     }
-    // A group cut short may hide something recent, so it counts for nothing.
-    if grouped && walk.stopped { return }
+    // A group cut short may hide something recent, so it counts for nothing and shows nothing.
+    if grouped && walk.stopped { return plan_cut(mut walk.plan, from, places) }
     if grouped {
         if walk.tainted is .Some(why) {
             group.disqualify(why)
@@ -128,7 +128,7 @@ priv fn empty_dir(mut walk: Walk, path: str, sub: Sub, mut total: core.Total,
     mut skips: Vec<Skip>) {
     if core.eligible(walk.seen.category.kind(), sub.age) {
         total.count_dir()
-        offer(mut walk, path, sub.name, sub.up, sub.seen, true)
+        offer(mut walk, sub.name, sub.up, sub.seen, true)
     } else if !walk.seen.category.grouped() {
         refuse(mut walk, mut total, .Clock, path, mut skips)
     }
@@ -203,12 +203,11 @@ priv fn count(mut walk: Walk, dir: Dir, e: Entry, mut total: core.Total, mut ski
         Fault.Refused { why } => return refuse(mut walk, mut total, why, path, mut skips),
     }
     total.count(e.bytes)
-    offer(mut walk, path, e.name, walk.place, seen_of(walk.plan, e), false)
+    offer(mut walk, e.name, walk.place, seen_of(walk.plan, e), false)
     if !grouped { found(mut walk, 1, e.bytes) }
 }
 
 /// Adds a row. `plan_cut` takes it back when its group turns out to be disqualified.
-priv fn offer(mut walk: Walk, path: str, name: str, place: u64, seen: Seen, dir: bool) {
-    let row = Row { category: walk.seen.category, path: path.clone(), bytes: if dir { 0 } else { seen.bytes } }
-    walk.plan.items.push(Item { row, name: name.clone(), place, seen, dir })
+priv fn offer(mut walk: Walk, name: str, place: u64, seen: Seen, dir: bool) {
+    walk.plan.items.push(Item { name: name.clone(), place, seen, dir })
 }

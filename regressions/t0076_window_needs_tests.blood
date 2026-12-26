@@ -1,0 +1,65 @@
+/// t0076 (contract Run, review 0032 notes): what the window is told while a scan and a run work.
+namespace regressions.t0076
+
+@target(os: "windows")
+test "t0076 go hears how many rows are finished, before each batch and each row" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        let local = "${y.path}\\AppData\\Local"
+        for f in ["Temp\\g\\a", "Temp\\g\\b"] { regressions.run.put("${local}\\${f}")? }
+        for i in 0..66u64 { regressions.run.put("${local}\\D3DSCache\\f${i}")? }
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Temp, .Shader]) }
+        assert r.outcomes.len() == 68 && r.stopped is .None
+        // Batches start at rows 0, 2 and 66.
+        let want: Vec<u64> = []
+        for i in 0..68u64 {
+            if i == 0 || i == 2 || i == 66 { want.push(i) }
+            want.push(i)
+        }
+        let heard: Vec<u64> = std.sync.Shared.with_mutex(w, { mut s => s.finished.clone() })
+        assert heard == want
+    }
+}
+
+priv fn nodes() -> Vec<regressions.scan.Node> {
+    let temp = "${regressions.scan.LOCAL}\\Temp"
+    [regressions.scan.Node { dir: temp.clone(), name: "g", shape: .Dir }, regressions.scan.Node { dir: "${temp}\\g", name: "one" },
+        regressions.scan.Node { dir: temp.clone(), name: "h", shape: .Dir }, regressions.scan.Node { dir: "${temp}\\h", name: "two" },
+        regressions.scan.Node { dir: "${temp}\\h", name: "deep", shape: .Dir },
+        regressions.scan.Node { dir: "${temp}\\h\\deep", name: "three" },
+        regressions.scan.Node { dir: "${temp}\\h\\deep", name: "empty", shape: .Dir }]
+}
+
+priv fn shown(r: platform.Report) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in r.plans { for i in 0..p.items.len() { out.push(p.row(i).path.clone()) } }
+    out
+}
+
+test "t0076 a cancelled scan shows only whole groups" {
+    let temp = "${regressions.scan.LOCAL}\\Temp"
+    let all = ["${temp}\\g\\one", "${temp}\\h\\two", "${temp}\\h\\deep\\three", "${temp}\\h\\deep\\empty"]
+    let whole = regressions.scan.watched(nodes(), { _p => true })?
+    assert shown(whole) == all
+    // The empty folder frees nothing by itself.
+    assert [whole.plans[0].row(i).bytes == 0 for i in 0..4u64] == [false, false, false, true]
+    let partial: u64 = 0
+    for stop_at in 0..12u64 {
+        let n: u64 = 0
+        let r = regressions.scan.watched(nodes(), { _p =>
+            n += 1
+            n <= stop_at
+        })?
+        let rows = shown(r)
+        assert rows.is_empty() || rows == ["${temp}\\g\\one"] || rows == all
+        if r.cancelled { assert rows != all }
+        if r.cancelled && rows.len() == 1 { partial += 1 }
+    }
+    assert partial > 1
+}

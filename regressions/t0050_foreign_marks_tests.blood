@@ -64,7 +64,7 @@ priv fn check(t: str, what: str, late: bool) needs { std.sys.Fs, std.sys.Process
     let local = "${y.path}\\AppData\\Local"
     let kept: Vec<str> = ["${local}\\Temp\\a\\near", "${local}\\Temp\\b\\near"]
     for p in marked(local) { kept.push(if p.ends_with("dir") { "${p}\\child" } else { p.clone() }) }
-    let gone = ["${local}\\Temp\\free\\near", "${local}\\D3DSCache\\near", "${local}\\D3DSCache\\sub\\near"]
+    let gone: Vec<str> = ["${local}\\Temp\\free\\near", "${local}\\D3DSCache\\near", "${local}\\D3DSCache\\sub\\near"]
     for p in kept { regressions.run.put(p)? }
     for p in gone { regressions.run.put(p)? }
     if !late { mark(what, local)? }
@@ -78,7 +78,8 @@ priv fn check(t: str, what: str, late: bool) needs { std.sys.Fs, std.sys.Process
     }
     if what == "tag" { mark("untag", local)? }
     assert r.stopped is .None && r.rows.len() == (if late { kept.len() + gone.len() } else { gone.len() })
-    for i in 0..r.rows.len() { assert (r.outcomes[i] == .Requested) == r.rows[i].ends_with("near") || r.rows[i].contains("\\Temp\\") }
+    // The rows that went are exactly those of `gone`. In a marked group nothing goes.
+    for i in 0..r.rows.len() { assert (r.outcomes[i] == .Removed) == gone.contains(r.rows[i]) }
     for p in kept { assert regressions.run.there(p) }
     for p in gone { assert !regressions.run.there(p) }
 }

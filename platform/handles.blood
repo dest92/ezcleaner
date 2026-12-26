@@ -27,8 +27,13 @@ priv fn open_volume(drive: str) -> i64 needs { Kernel32 } fails { Fault } {
 
 /// Opens one component of `parent`, a link as itself.
 priv fn open_at(parent: i64, name: str, file: bool) -> i64 needs { Kernel32 } fails { Fault } {
+    open_as(parent, name, if file { 1 } else { 0 })?
+}
+
+/// `what` is 0 for a folder to list, 1 for a file, and 2 for either, to ask only what it is.
+priv fn open_as(parent: i64, name: str, what: i32) -> i64 needs { Kernel32 } fails { Fault } {
     let wide: Vec<u16> = std.utf16.utf8_to_utf16(name)
-    let h = Kernel32.open_at(parent, wide.view_of(), wide.len(), if file { 1 } else { 0 })
+    let h = Kernel32.open_at(parent, wide.view_of(), wide.len(), what)
     if h < 0 { fail fault((0 - h).to_u32()) }
     h
 }

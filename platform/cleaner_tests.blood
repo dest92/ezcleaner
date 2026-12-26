@@ -1,0 +1,12 @@
+/// The part of the session no caller can reach at the right moment.
+namespace platform
+
+test "cleaner: t0076 a cancel heard while the journal is judged leaves nothing to confirm" {
+    for heard in [false, true] {
+        let desk: std.sync.Shared<std.sync.Mutex<Desk>> = std.sync.Shared.new_mutex<Desk>(Desk { cancelled: heard })
+        defer forget(move desk)
+        let r = Reset { ticket: Ticket { hi: 1, lo: 2 } }
+        assert offered(desk, r) == !heard
+        assert std.sync.Shared.with_mutex(desk, { mut d => d.reset == .Some(r) }) == !heard
+    }
+}

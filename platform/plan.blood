@@ -1,7 +1,7 @@
 /// What the scan remembers of each row, so that a run can prove it holds the same object.
 namespace platform
 
-/// One file or empty directory offered for cleaning.
+/// One file or empty directory offered for cleaning, as it is shown.
 pub struct Row { pub category: core.Category, pub path: str, pub bytes: u64 }
 
 /// An object as it was listed.
@@ -11,8 +11,8 @@ priv struct Seen { id: FileId, bytes: u64, raw: Raw }
 /// A directory on the way to a row. `up` is the place above; a volume root is its own.
 priv struct Place { up: u64, name: str, id: FileId }
 
-/// A row with its evidence. Only a scan makes one.
-pub struct Item { pub row: Row, priv name: str, priv place: u64, priv seen: Seen, priv dir: bool }
+/// A row with its evidence. Only a scan makes one. Its path is its name below its place.
+pub struct Item { priv name: str, priv place: u64, priv seen: Seen, priv dir: bool }
 
 /// Rows that are judged together: one Temp group, or the folder of another category.
 /// `items` and `places` are ranges of the plan.
@@ -36,6 +36,18 @@ pub struct Plan {
 priv const NOBODY: FileId = FileId { volume: 0, high: 0, low: 0 }
 
 priv fn new_plan(c: core.Category) -> Plan { Plan { category: c, items: [], places: [], units: [] } }
+
+/// Row `i` as it is shown. Its path is put together here, so that only the preview keeps one.
+pub fn Plan.row(p: Plan, i: u64) -> Row {
+    let item = p.items[i]
+    let path = ""
+    for at in plan_way(p, item.place) {
+        path.push(p.places[at].name)
+        path.push("\\")
+    }
+    path.push(item.name)
+    Row { category: p.category, path, bytes: if item.dir { 0 } else { item.seen.bytes } }
+}
 
 /// Adds the way from the volume to a root and returns the root's place. `ids` runs from the
 /// root up. When it does not fit the path, the places match no real directory.
@@ -99,7 +111,7 @@ priv fn same_group(old: Plan, unit: Unit, now: Plan) -> bool {
     for i in 0..to - from {
         let a = old.items[from + i]
         let b = now.items[i]
-        if a.row.path != b.row.path || a.seen != b.seen || a.dir != b.dir { return false }
+        if old.row(from + i).path != now.row(i).path || a.seen != b.seen || a.dir != b.dir { return false }
     }
     for i in 0..last - first {
         let a = old.places[first + i]
