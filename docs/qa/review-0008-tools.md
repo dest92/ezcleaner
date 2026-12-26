@@ -10,7 +10,7 @@ Scope: tools/integrate.blood, tools/gateway.blood, tools/gates.blood, tools/chec
 ### F1 (High) - Unreviewed change outside `docs/qa/` lands through a leading-space path
 
 - `tools/git.blood:45` (`git_run` trims stdout), `tools/integrate.blood:67-75` (`changed_files` trims every path line), and `tools/integrate.blood:149-152` (`starts_with("docs/qa/")`).
-- Reproduction (throwaway repo + bare origin, all under `C:/Users/matug/AppData/Local/Temp/ezc-gates-review/`):
+- Reproduction (throwaway repo + bare origin, all under `C:/Users/<user>/AppData/Local/Temp/ezc-gates-review/`):
   - Branch `feat/x`: commit `a.txt`, commit PASS review pointing at it, then commit a path ` docs/qa/evil.blood` (directory ` docs/qa`, leading space).
   - `git diff --name-only main..<tip>` prints ` docs/qa/evil.blood` with the leading space.
   - `ezt integrate feat/x <tip>` exits 0 (`main=... verified`); `main` and `origin/main` move, and ` docs/qa/evil.blood` is present on `main`.
@@ -81,7 +81,7 @@ Scope: tools/integrate.blood, tools/gateway.blood, tools/gates.blood, tools/chec
 
 ## Verified behaviors that passed
 
-All in throwaway repos under `C:/Users/matug/AppData/Local/Temp/ezc-gates-review/` with local bare origins; the real repository/origin was not touched.
+All in throwaway repos under `C:/Users/<user>/AppData/Local/Temp/ezc-gates-review/` with local bare origins; the real repository/origin was not touched.
 
 - Refused with local `main`, `origin/main` and candidate directory unchanged: FAIL after PASS (`latest verdict is FAIL`); PASS naming base commit (`unreviewed changes`); PASS naming nonexistent commit (`not in the branch`); deleted report (`review report was deleted`); code commit after review (`unreviewed changes`); deleted/edited valid regression; moved branch / wrong tip; `origin/main` differs local `main`; main-branch overlap; gate exit 1 (`the gate failed on the merged candidate`); gate creates untracked file or modifies tracked file (`the gate modified the candidate`).
 - Positive: normal reviewed branch lands and remote matches; edited valid regression with a proper `Regression-Change: <path> <reason>` trailer lands; branch name with shell characters `feat/a&b;c$d(e)` and repo path/file containing spaces and `&;$(...)` integrated without shell execution.
