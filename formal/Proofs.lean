@@ -110,10 +110,11 @@ structure Safe (c : Catalog) (fs : FS) (x : Context) (r : Row) (o : Obj) : Prop 
   single : o.info.links = 1
   notRoot : c o.id = none
   dated : o.info.created ≠ 0 ∧ o.info.written ≠ 0 ∧ o.info.changed ≠ 0
-  past : o.info.created ≤ x.clock.utc / 1000 ∧ o.info.written ≤ x.clock.utc / 1000 ∧
-    o.info.changed ≤ x.clock.utc / 1000
-  week : r.path.kind = .temp → o.info.created + 604800 ≤ x.clock.utc / 1000 ∧
-    o.info.written + 604800 ≤ x.clock.utc / 1000 ∧ o.info.changed + 604800 ≤ x.clock.utc / 1000
+  -- Ages are measured from the start of the scan, never from the time of cleaning.
+  past : o.info.created ≤ r.scanned.utc / 1000 ∧ o.info.written ≤ r.scanned.utc / 1000 ∧
+    o.info.changed ≤ r.scanned.utc / 1000
+  week : r.path.kind = .temp → o.info.created + 604800 ≤ r.scanned.utc / 1000 ∧
+    o.info.written + 604800 ≤ r.scanned.utc / 1000 ∧ o.info.changed + 604800 ≤ r.scanned.utc / 1000
   under : Under c fs r.path.kind o.info.parent r.path.parents
   parents : ∀ h, h ∈ r.path.parents → ∃ d, fs h.slot = some d ∧ d.id = h.id ∧
     d.info.form = .dir ∧ d.info.guarded = false ∧ d.evidence = some true ∧
@@ -136,15 +137,15 @@ theorem attempt_safe {c : Catalog} {fs : FS} {x : Context} {r : Row} {b : Bool}
       Bool.not_eq_true', List.all_eq_true] at ok
     obtain ⟨⟨⟨⟨⟨⟨⟨⟨ev,gu⟩,fo⟩,li⟩,ro⟩,_⟩,path⟩,bu,pb⟩,⟨⟨u,t⟩,j⟩,j'⟩ := ok
     have ⟨un,ps⟩ := chain_sound _ _ _ _ _ path
-    have valid : x.clock.age o.info ≠ .invalid := by
+    have valid : r.scanned.age o.info ≠ .invalid := by
       intro bad
       simp only [facts, bad] at a
       revert a; cases r.path.kind <;> decide
-    have dates := mt (age_invalid (x.clock.utc / 1000) o.info).mpr valid
+    have dates := mt (age_invalid (r.scanned.utc / 1000) o.info).mpr valid
     refine ⟨yes,o,found,same.1.1,same.1.2,ev,gu,bu,fo,li,ro,by omega,by omega,?_,un,?_,⟨u,t⟩,⟨j,j'⟩,
       fun k => (v1 k).symm⟩
     · intro k
-      have w : x.clock.age o.info = .week := by simpa [facts, k, eligible] using a
+      have w : r.scanned.age o.info = .week := by simpa [facts, k, eligible] using a
       exact ((age_week _ _).mp w).2
     · intro h hm
       obtain ⟨d,fd,rest⟩ := ps h hm
@@ -165,8 +166,8 @@ theorem refuse (found : fs r.path.slot = some o) (bad : ¬ Safe c fs x r o) :
   obtain ⟨_,o',s⟩ := attempt_safe h
   exact bad (Option.some.inj (found.symm.trans s.found) ▸ s)
 
-theorem future_skip (found : fs r.path.slot = some o) (bad : x.clock.utc / 1000 < o.info.created ∨
-    x.clock.utc / 1000 < o.info.written ∨ x.clock.utc / 1000 < o.info.changed) :
+theorem future_skip (found : fs r.path.slot = some o) (bad : r.scanned.utc / 1000 < o.info.created ∨
+    r.scanned.utc / 1000 < o.info.written ∨ r.scanned.utc / 1000 < o.info.changed) :
     attempt c fs x r b = false := refuse found fun s => by have := s.past; omega
 
 theorem undated_skip (found : fs r.path.slot = some o)
@@ -174,8 +175,8 @@ theorem undated_skip (found : fs r.path.slot = some o)
     attempt c fs x r b = false := refuse found fun s => by have := s.dated; omega
 
 theorem recent_skip (found : fs r.path.slot = some o) (temp : r.path.kind = .temp)
-    (bad : x.clock.utc / 1000 < o.info.created + 604800 ∨
-      x.clock.utc / 1000 < o.info.written + 604800 ∨ x.clock.utc / 1000 < o.info.changed + 604800) :
+    (bad : r.scanned.utc / 1000 < o.info.created + 604800 ∨
+      r.scanned.utc / 1000 < o.info.written + 604800 ∨ r.scanned.utc / 1000 < o.info.changed + 604800) :
     attempt c fs x r b = false := refuse found fun s => by have := s.week temp; omega
 
 theorem guarded_skip (found : fs r.path.slot = some o) (bad : o.info.guarded = true) :
@@ -237,12 +238,31 @@ theorem unconfirmed_skip : attempt c fs x r false = false :=
   Bool.eq_false_iff.mpr fun a => by simpa using (attempt_safe a).1
 end refusals
 
+-- What is true of every row of a preview. Contention is not tested while scanning.
+structure Listed (c : Catalog) (fs : FS) (k : Clock) (r : Row) : Prop where
+  verified : r.saved.evidence = some true
+  unguarded : r.saved.info.guarded = false
+  shape : r.saved.info.form = .file ∨ r.saved.info.form = .emptyDir
+  single : r.saved.info.links = 1
+  notRoot : c r.saved.id = none
+  unmanaged : r.path.kind ≠ .managed
+  under : Under c fs r.path.kind r.saved.info.parent r.path.parents
+  parents : ∀ h, h ∈ r.path.parents → ∃ d, fs h.slot = some d ∧ d.id = h.id ∧
+    d.info.form = .dir ∧ d.info.guarded = false ∧ d.evidence = some true ∧ d.info.links = 1
+  dated : r.saved.info.created ≠ 0 ∧ r.saved.info.written ≠ 0 ∧ r.saved.info.changed ≠ 0
+  past : r.saved.info.created ≤ k.utc / 1000 ∧ r.saved.info.written ≤ k.utc / 1000 ∧
+    r.saved.info.changed ≤ k.utc / 1000
+  week : r.path.kind = .temp ∨ r.path.kind = .adminTemp →
+    r.saved.info.created + 604800 ≤ k.utc / 1000 ∧
+    r.saved.info.written + 604800 ≤ k.utc / 1000 ∧ r.saved.info.changed + 604800 ≤ k.utc / 1000
+  group : r.path.kind = .temp → ∀ m, m ∈ r.path.group → ∃ o, fs m = some o ∧
+    o.evidence = some true ∧ o.info.guarded = false ∧ o.info.form ≠ .reparse ∧ o.info.links = 1 ∧
+    (o.info.created ≠ 0 ∧ o.info.written ≠ 0 ∧ o.info.changed ≠ 0) ∧
+    o.info.created + 604800 ≤ k.utc / 1000 ∧ o.info.written + 604800 ≤ k.utc / 1000 ∧
+    o.info.changed + 604800 ≤ k.utc / 1000
+
 theorem scan_origin {c : Catalog} {fs : FS} {k : Clock} {ps : List Path} {r : Row}
-    (h : r ∈ scan c fs k ps) : fs r.path.slot = some r.saved ∧ r.scanned = k ∧
-    (r.path.kind = .temp → ∀ m, m ∈ r.path.group → ∃ o, fs m = some o ∧
-      o.evidence = some true ∧ o.info.guarded = false ∧ o.info.form ≠ .reparse ∧ o.info.links = 1 ∧
-      o.info.created + 604800 ≤ k.utc / 1000 ∧ o.info.written + 604800 ≤ k.utc / 1000 ∧
-      o.info.changed + 604800 ≤ k.utc / 1000) := by
+    (h : r ∈ scan c fs k ps) : fs r.path.slot = some r.saved ∧ r.scanned = k ∧ Listed c fs k r := by
   obtain ⟨p,_,hp⟩ := List.mem_filterMap.mp h
   unfold candidate at hp
   cases he : fs p.slot with
@@ -251,24 +271,53 @@ theorem scan_origin {c : Catalog} {fs : FS} {k : Clock} {ps : List Path} {r : Ro
     simp only [he, Option.bind_eq_bind, Option.bind_some, Option.ite_none_right_eq_some,
       Option.some.injEq] at hp
     obtain ⟨ok,rfl⟩ := hp
-    refine ⟨he,rfl,fun temp m mem => ?_⟩
     simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, List.all_eq_true] at ok
-    have q := ok.2.resolve_left (fun no => no temp) m mem
-    unfold calm at q
-    split at q
-    · contradiction
-    next g fg =>
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at q
-      exact ⟨g,fg,q.1.1.1.1,q.1.1.1.2,q.1.1.2,q.1.2,((age_week _ _).mp q.2).2⟩
+    obtain ⟨⟨seen,old⟩,grp⟩ := ok
+    simp only [checked, clear, Bool.and_eq_true, decide_eq_true_eq] at seen
+    obtain ⟨⟨⟨⟨⟨⟨ev,gu⟩,fo⟩,li⟩,ro⟩,ma⟩,path⟩ := seen
+    have ⟨un,ps⟩ := chain_sound _ _ _ _ _ path
+    have valid : k.age o.info ≠ .invalid := by
+      intro bad; rw [bad] at old; revert old; cases p.kind <;> decide
+    have dates := mt (age_invalid (k.utc / 1000) o.info).mpr valid
+    refine ⟨he,rfl,ev,gu,fo,li,ro,ma,un,ps,by simp only; omega,by simp only; omega,?_,?_⟩
+    · intro temp
+      have w : k.age o.info = .week := by
+        rcases temp with t | t <;> simp only at t <;> simpa [t,eligible] using old
+      exact ((age_week _ _).mp w).2
+    · intro temp m mem
+      have q := grp.resolve_left (fun no => no temp) m mem
+      unfold calm at q
+      split at q
+      · contradiction
+      next g fg =>
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at q
+        have w := (age_week _ _).mp q.2
+        exact ⟨g,fg,q.1.1.1.1,q.1.1.1.2,q.1.1.2,q.1.2,w.1,w.2⟩
+
+-- The clock check at the end of a scan, in plain terms.
+def InStep (a b : Clock) : Prop := a.utc ≤ b.utc ∧ a.ticks ≤ b.ticks ∧
+  b.utc - a.utc ≤ b.ticks - a.ticks + 1000 ∧ b.ticks - a.ticks ≤ b.utc - a.utc + 1000
+
+theorem bad_scan_clock (c : Catalog) (s : State) (k e : Clock) (ps : List Path)
+    (bad : ¬ InStep k e) : (step c s (.showRows k e ps)).shown = none := by
+  have off : steady k e = false := by
+    refine Bool.eq_false_iff.mpr fun h => bad ?_
+    simp only [steady, Bool.and_eq_true, decide_eq_true_eq] at h
+    exact ⟨h.1.1.1,h.1.1.2,h.1.2,h.2⟩
+  simp [step,off]
+
+-- For a handler item, isolation never changes the answer.
+theorem managed_isolation (f : Facts) (h : f.kind = .managed) (b : Bool) :
+    allow { f with isolated := b } = allow f := by simp [allow, h]
 
 def Displayed (c : Catalog) (start : State) (xs : List Cmd) (t : Nat) (rs : List Row) : Prop :=
-  ∃ later earlier k paths, xs = later ++ .showRows k paths :: earlier ∧
+  ∃ later earlier k e paths, xs = later ++ .showRows k e paths :: earlier ∧ InStep k e ∧
     t = (run c start earlier).epoch + 1 ∧ rs = scan c (run c start earlier).fs k paths
 
 theorem Displayed.extend {c start xs t rs} (h : Displayed c start xs t rs) (a : Cmd) :
     Displayed c start (a :: xs) t rs := by
-  obtain ⟨l,e,n,ps,rfl,rest⟩ := h
-  exact ⟨a :: l,e,n,ps,rfl,rest⟩
+  obtain ⟨l,e,n,m,ps,rfl,rest⟩ := h
+  exact ⟨a :: l,e,n,m,ps,rfl,rest⟩
 
 -- The row was in a preview, and that preview's ticket was confirmed while live.
 def Approved (c : Catalog) (start : State) (xs : List Cmd) (r : Row) : Prop :=
@@ -300,10 +349,13 @@ theorem invariant (c : Catalog) (fs : FS) (n : Nat) (xs : List Cmd) :
     let s := run c (idle fs n) xs
     change Valid _ _ _ (step c s a)
     cases a with
-    | showRows now paths =>
+    | showRows start stop paths =>
       refine ⟨?_,by simp [step]⟩
       intro rs eq
-      exact ⟨[],xs,now,paths,rfl,rfl,(Option.some.inj eq).symm⟩
+      simp only [step, Option.ite_none_right_eq_some, Option.some.injEq] at eq
+      obtain ⟨ok,rfl⟩ := eq
+      simp only [steady, Bool.and_eq_true, decide_eq_true_eq] at ok
+      exact ⟨[],xs,start,stop,paths,rfl,⟨ok.1.1.1,ok.1.1.2,ok.1.2,ok.2⟩,rfl,rfl⟩
     | reset => exact ⟨by simp [step,idle],by simp [step,idle]⟩
     | env other => exact ⟨fun rs eq => (ih.displayed rs eq).extend _,fun r h => (ih.queued r h).extend _⟩
     | confirm t =>
@@ -351,12 +403,12 @@ theorem delete_safe (c : Catalog) (fs : FS) (n : Nat) (xs : List Cmd)
 -- An approved row was scanned from the disk as it was then. For Temp, so was its group.
 theorem original_object {c : Catalog} {start : State} {xs : List Cmd} {r : Row}
     (h : Approved c start xs r) :
-    ∃ later earlier k ps, xs = later ++ .showRows k ps :: earlier ∧
+    ∃ later earlier k e ps, xs = later ++ .showRows k e ps :: earlier ∧ InStep k e ∧
       (run c start earlier).fs r.path.slot = some r.saved ∧ r.scanned = k ∧
-      r ∈ scan c (run c start earlier).fs k ps := by
-  obtain ⟨l,e,t,rs,rfl,_,_,⟨l',e',k,ps,rfl,_,rfl⟩,mem⟩ := h
+      Listed c (run c start earlier).fs k r := by
+  obtain ⟨l,e,t,rs,rfl,_,_,⟨l',e',k,m,ps,rfl,ok,_,rfl⟩,mem⟩ := h
   have origin := scan_origin mem
-  exact ⟨l ++ .confirm t :: l',e',k,ps,by simp,origin.1,origin.2.1,mem⟩
+  exact ⟨l ++ .confirm t :: l',e',k,m,ps,by simp,ok,origin⟩
 
 def Unconfirmed (xs : List Cmd) : Prop := ∀ t, Cmd.confirm t ∉ xs
 
@@ -402,6 +454,29 @@ theorem frame (c : Catalog) (s : State) (a : Cmd)
     (host : ∀ fs, a ≠ .env fs) (engine : ∀ x, a ≠ .clean x) :
     (step c s a).fs = s.fs := by
   cases a <;> simp_all [step,idle]
+
+-- An empty queue stays empty until something is confirmed.
+theorem idle_queue (c : Catalog) (s : State) (empty : s.todo = []) (xs : List Cmd)
+    (no : Unconfirmed xs) : (run c s xs).todo = [] := by
+  induction xs with
+  | nil => exact empty
+  | cons a xs ih =>
+    have tail : Unconfirmed xs := fun t mem => no t (List.mem_cons_of_mem a mem)
+    cases a with
+    | confirm t => exact (no t (by simp)).elim
+    | env => exact ih tail
+    | showRows => simp [run,step]
+    | reset => simp [run,step,idle]
+    | clean => simp [run,step,ih tail]
+
+-- A new scan voids earlier consent: until a confirmation, cleaning does nothing.
+theorem rescan_voids (c : Catalog) (s : State) (k e : Clock) (ps : List Path) (xs : List Cmd)
+    (x : Context) (no : Unconfirmed xs) :
+    let later := run c (step c s (.showRows k e ps)) xs
+    step c later (.clean x) = later := by
+  have empty := idle_queue c (step c s (.showRows k e ps)) (by simp [step]) xs no
+  simp only [step] at empty ⊢
+  simp [empty]
 
 -- What the disk would be if only other programs had acted.
 def environmentOnly (fs : FS) : List Cmd → FS

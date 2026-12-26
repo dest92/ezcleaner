@@ -102,7 +102,7 @@ structure Clock where
 structure Row where
   path : Path
   saved : Obj
-  scanned : Clock
+  scanned : Clock  -- the sample taken when the scan started
 
 structure Context where
   clock : Clock
@@ -161,7 +161,7 @@ def free (fs : FS) (r : Row) (o : Obj) : Bool :=
 
 def facts (c : Catalog) (fs : FS) (x : Context) (r : Row) (o : Obj)
     (confirmed : Bool) : Facts :=
-  ⟨r.path.kind, x.clock.age o.info, x.advanced, x.elevated,
+  ⟨r.path.kind, r.scanned.age o.info, x.advanced, x.elevated,
    checked c fs r o && free fs r o && steady r.scanned x.clock,
    decide (o.id = r.saved.id) && decide (o.info = r.saved.info) && decide (o.evidence = r.saved.evidence),
    confirmed, x.isolated⟩
@@ -197,7 +197,7 @@ structure State where
   todo : List Row
 
 inductive Cmd where
-  | showRows (k : Clock) (paths : List Path)
+  | showRows (start stop : Clock) (paths : List Path)  -- samples around the scan
   | confirm (ticket : Nat)
   | clean (x : Context)
   | env (replacement : FS)
@@ -208,7 +208,8 @@ def idle (fs : FS) (epoch : Nat) : State := ⟨fs, epoch, none, []⟩
 def erase (fs : FS) (slot : Nat) : FS := fun x => if x = slot then none else fs x
 
 def step (c : Catalog) (s : State) : Cmd → State
-  | .showRows k paths => ⟨s.fs, s.epoch + 1, some (scan c s.fs k paths), []⟩
+  | .showRows k e paths =>
+    ⟨s.fs, s.epoch + 1, if steady k e then some (scan c s.fs k paths) else none, []⟩
   | .confirm n =>
     let rows := if n = s.epoch then s.shown.getD [] else []
     ⟨s.fs, s.epoch + 1, none, rows⟩

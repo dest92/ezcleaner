@@ -88,9 +88,28 @@ theorem group : shown .temp sub = 1 ∧ shown .temp (dir_ {sub.info with changed
     shown .temp (dir_ {sub.info with guarded := true}) = 0 ∧
     shown .cache (dir_ {sub.info with changed := 102}) = 1 := by decide
 
+theorem missing_member :
+    (scan (catalog .temp) (disk root sub leaf) now [⟨2,direct,.temp,[2,9]⟩]).length = 0 := by decide
+
+-- A preview of one object, with no group to hide behind.
+def listed (kind : Kind) (o : Obj) : Nat :=
+  (scan (catalog kind) (disk root sub o) now [⟨2,direct,kind,[]⟩]).length
+theorem preview_checks : listed .cache leaf = 1 ∧
+    listed .cache (with_ {info with guarded := true}) = 0 ∧
+    listed .cache (with_ {info with form := .reparse}) = 0 ∧
+    listed .cache (with_ {info with links := 2}) = 0 ∧
+    listed .cache {leaf with evidence := none} = 0 := by decide
+theorem preview_age : listed .cache (with_ {info with changed := 604902}) = 0 ∧
+    listed .temp (with_ {info with changed := 102}) = 0 ∧
+    listed .cache (with_ {info with changed := 102}) = 1 := by decide
+
+-- Recent when the scan started stays recent, however late the cleaning runs.
+theorem scan_age : ¬ target .temp (with_ {info with changed := 102})
+    ⟨⟨604902000,6000⟩,false,false,false⟩ := by decide
+
 def path : Path := ⟨2,direct,.temp,[2]⟩
 def after_ (xs : List Cmd) : State := run (catalog .temp) (idle (disk root sub leaf) 0) xs
-def show_ := Cmd.showRows now [path]
+def show_ := Cmd.showRows now now [path]
 theorem deletes : (after_ [.clean user,.confirm 1,show_]).fs 2 = none ∧
     (after_ [.clean user,.confirm 1,show_]).fs 1 = some root := by decide
 theorem no_consent : (after_ [.clean user,show_]).fs 2 = some leaf ∧
@@ -101,6 +120,12 @@ theorem old_ticket : (after_ [.confirm 1,.reset,show_]).todo.length = 0 ∧
 theorem pops : (after_ [.confirm 1,show_]).todo.length = 1 ∧
     (after_ [.clean user,.confirm 1,show_]).todo.length = 0 ∧
     (after_ [.clean user,.env (fun _ => none),.confirm 1,show_]).todo.length = 0 := by decide
+
+theorem rescan : (after_ [show_,.confirm 1,show_]).todo.length = 0 := by decide
+theorem used_preview : (after_ [.confirm 2,.confirm 1,show_]).todo.length = 0 := by decide
+theorem bad_ticket : (after_ [.confirm 99,.confirm 1,show_]).todo.length = 0 := by decide
+theorem scan_clock :
+    (after_ [.confirm 1,.showRows now ⟨604903001,5000⟩ [path]]).todo.length = 0 := by decide
 
 def v (n : Nat) : Image := some ⟨n,[1]⟩
 theorem undoing : undo ⟨v 1,v 2⟩ (v 2) true true = .restore (v 1) ∧
@@ -113,5 +138,6 @@ theorem applying : applyChange (v 1) (v 1) (v 2) true = some (⟨v 1,v 2⟩,v 2)
 -- Not used by v1, but part of the shared decision function.
 theorem isolation : ¬ allow ⟨.adminTemp,.week,true,true,true,true,true,false⟩ ∧
     allow ⟨.adminTemp,.week,true,true,true,true,true,true⟩ := by decide
+theorem handler : allow ⟨.managed,.unused,true,true,true,true,true,false⟩ := by decide
 
 end Witness

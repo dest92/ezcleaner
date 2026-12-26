@@ -26,6 +26,14 @@ fn run_all(move cmds: Vec<std.sys.Command>, width: u64) -> Vec<std.sys.Output> n
 
 fn worked(o: std.sys.Output) -> bool { !o.timed_out && o.status is .Code { code: 0 } }
 
+/// A shorter list means a guard is no longer attacked. Raise these when adding mutants.
+const MODEL_MUTANTS: u64 = 50
+const POLICY_MUTANTS: u64 = 14
+
+fn complete(mutants: Vec<Mutant>, least: u64) fails { Stop } {
+    if mutants.len() < least { fail Stop { why: "${mutants.len()} mutants listed, ${least} expected" } }
+}
+
 fn lean() -> str needs { std.sys.Env, std.sys.Fs } {
     let home = std.os.env("USERPROFILE") catch { std.NotFound { .. } => std.os.env("HOME") ?? "" }
     let elan = "${home}/.elan/bin/lean.exe"
@@ -132,6 +140,7 @@ test "model: every weakened guard is caught twice" {
 
 /// A witness must be decided false and a general theorem must stop compiling.
 fn attack_model(dir: std.r#test.TempDir) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    complete(model_mutants(), MODEL_MUTANTS)?
     let model = body("Model")?
     let rest = [body("Witness")?, body("Proofs")?]
     let files: Vec<str> = []
@@ -146,7 +155,7 @@ fn attack_model(dir: std.r#test.TempDir) needs { std.sys.Fs, std.sys.Process, st
             cmds.push(command([lean(), path], ".."))
         }
     }
-    let out = run_all(move cmds, 8)?
+    let out = run_all(move cmds, 24)?
     let survived: u64 = 0
     let at: u64 = 0
     for x in model_mutants() {
@@ -177,6 +186,7 @@ fn package(dir: std.r#test.TempDir, name: str, sources: [Source]) -> str needs {
 
 /// Replays the vectors on both engines, then requires every weakened guard to fail them.
 fn replay(dir: std.r#test.TempDir, sources: Vec<Source>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    complete(policy_mutants(), POLICY_MUTANTS)?
     let good = package(dir, "good", sources)?
     std.sys.write_text(dir.join("good/models_tests.blood")?, text("../../.claude/skills/safe-testing/examples/models_tests.blood")?)?
     for line in ["pkg add verify --test", "check", "lint", "test --engine vm", "test --engine native"] {
@@ -225,17 +235,19 @@ test "policy: the example agrees with the model" {
 test "core: production agrees with the model" {
     provide { std.sys.Host } {
         let list = run_all([command(["git", "ls-files", "-co", "--exclude-standard", "core"], "../..")], 1)?
+        assert worked(list[0])
         let sources: Vec<Source> = []
         let ready = false
         for f in list[0].stdout.lines() {
             if !f.ends_with(".blood") || f.ends_with("_tests.blood") || f.ends_with("package.blood") { continue }
             let code = text("../../${f}")?
-            if code.contains("pub fn allow(") { ready = true }
+            if f == "core/policy.blood" || f == "core/entry.blood" { ready = true }
+            if code.contains("fn allow") || code.contains("fn age(") { ready = true }
             sources.push(Source { name: f.replace("/", "_"), code: move code })
         }
         assert sources.len() > 0
         if !ready {
-            say("PENDING: core has no `allow` yet, so the product is NOT checked against the model")
+            say("PENDING: core has no policy or age code yet, so the product is NOT checked")
             return
         }
         let dir = std.r#test.TempDir.new()?

@@ -5,7 +5,7 @@ example and the exact observable effect. A green test that would pass with
 deletion disabled is insufficient. Include an eligible control.
 
 Run `blood test` in `formal/gate` and `just check-all` from the root. The former
-checks the model, an example policy and, once it has `allow`, production `core`.
+checks the model, an example policy and, once it has policy or age code, production `core`.
 See [verification](verification.md) for what is proven and the assumptions
 W01 to W12. The following platform tests and fence are release requirements to
 implement with their features.
@@ -92,21 +92,21 @@ show the method and are **not** evidence about the product.
 | --- | --- | --- |
 | S01 | Ignore route or token | Lean policy vectors |
 | S02 | Trust a path despite root or volume changes, or let one bad root stop the others | roots |
-| S03 | Permit overlap in either direction | roots |
+| S03 | Permit overlap in either direction, or miss a redirected personal folder (t0029) | roots |
 | S04 | Accept an alias or nonexact name | names |
-| S05 | Follow a junction or ignore recall flags | junction |
+| S05 | Follow a junction or ignore a cloud attribute, also after the scan | junction |
 | S06 | Ignore link count, extra stream or nonempty child | shape |
 | S07 | Accept recent Temp, a missing or future time, or drop one of the three times | Lean age vectors, times |
 | S08 | Ignore checks, snapshot or consent separately | Lean policy vectors |
-| S09 | Drop ID comparison, rediscover siblings or dispose by name | identity, dispose |
+| S09 | Drop ID comparison, rediscover siblings, dispose by name or trust a swapped parent (t0026) | identity, dispose |
 | S11 | Retry a denied, mapped or busy file | sharing, dispose |
 | S12 | Skip intent flush or resume after restart | torn |
-| S13 | Replace exact bytes with defaults or ignore conflict | restore |
+| S13 | Replace exact bytes with defaults, ignore conflict or trust an unverified record file | restore |
 | S14 | Reuse a ticket or accept a stale selection | grant |
-| S18 | Ignore a busy, recent or skipped member, or test contention during the scan | group |
-| S19 | Ignore a prefix, the second value or an unreadable list | pending |
+| S18 | Ignore a busy, recent, read-only or skipped member, miss a running program or DLL (t0027), or test contention during the scan | group |
+| S19 | Ignore a prefix, `..`, a new name in a group, the second value or an unreadable list | pending |
 | S20 | Ignore an owner without a window, or one started after the preview | owners |
-| S21 | Compare with only one clock | times |
+| S21 | Compare with only one clock, or skip the check at the end of the scan (t0028) | times |
 | S22 | Omit a skipped entry, its reason or the program to close | report |
 | S23 | Need new disk space while cleaning, or read the journal of a running instance | full, second |
 

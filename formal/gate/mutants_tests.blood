@@ -51,6 +51,15 @@ fn model_mutants() -> Vec<Mutant> {
         m("N23", "undo ignores the live value", "decide (live = r.after)", "true"),
         m("N24", "change ignores the expected value", "decide (live = expected)", "true"),
         m("N25", "scan accepts linked sibling", "decide (o.info.form ≠ .reparse) &&"),
+        m("X01", "preview skips the checks", "checked c fs r o && eligible", "eligible"),
+        m("X02", "preview ignores age", "checked c fs r o && eligible p.kind (k.age o.info) &&", "checked c fs r o &&"),
+        m("X03", "missing group member accepted", "  | none => false\n  | some o =>\n    decide (o.evidence", "  | none => true\n  | some o =>\n    decide (o.evidence"),
+        m("X06", "new scan keeps the queue", "else none, []⟩", "else none, s.todo⟩"),
+        m("X07", "confirmed preview stays usable", "s.epoch + 1, none, rows⟩", "s.epoch + 1, s.shown, rows⟩"),
+        m("X08", "wrong ticket keeps the queue", "s.shown.getD [] else []", "s.shown.getD [] else s.todo"),
+        m("X12", "handler needs isolation", " || decide (f.kind = .managed)"),
+        m("C01", "clock unchecked when the scan ends", "if steady k e then", "if true then"),
+        m("C02", "age measured when cleaning", "r.scanned.age o.info", "x.clock.age o.info"),
     ]
 }
 

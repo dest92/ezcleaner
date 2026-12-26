@@ -30,6 +30,8 @@ import Witness
 #print axioms elevated_skip
 #print axioms unconfirmed_skip
 #print axioms scan_origin
+#print axioms bad_scan_clock
+#print axioms managed_isolation
 #print axioms Displayed.extend
 #print axioms Approved.extend
 #print axioms clean_pops
@@ -43,6 +45,8 @@ import Witness
 #print axioms reset_safe
 #print axioms frame
 #print axioms unconfirmed_history
+#print axioms idle_queue
+#print axioms rescan_voids
 #print axioms Witness.accepted
 #print axioms Witness.future_time
 #print axioms Witness.missing_time
@@ -77,3 +81,12 @@ import Witness
 #print axioms Witness.undoing
 #print axioms Witness.applying
 #print axioms Witness.isolation
+#print axioms Witness.handler
+#print axioms Witness.scan_clock
+#print axioms Witness.bad_ticket
+#print axioms Witness.used_preview
+#print axioms Witness.rescan
+#print axioms Witness.scan_age
+#print axioms Witness.preview_age
+#print axioms Witness.preview_checks
+#print axioms Witness.missing_member
