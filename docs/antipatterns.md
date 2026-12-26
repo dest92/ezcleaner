@@ -7,7 +7,7 @@ What to avoid in a program that deletes files, and how to find it. The rules beh
 | Avoid | Do instead | How to spot it |
 | --- | --- | --- |
 | `Fs.remove_tree` on user data | Remove enumerated files one at a time, each with its own check and outcome | `git grep -n -e remove_tree -e remove_all -- platform app` |
-| Building the delete list again at clean time | Clean exactly the previewed items; anything new waits for the next scan (managed exception: [safety.md](safety.md#advanced)) | A `list` or a glob reachable from the clean function |
+| Building the delete list again at clean time | Clean exactly the previewed items; anything new waits for the next scan | A `list` or a glob reachable from the clean function |
 | Check a path, then act on the same string later | Bind the check to the object that is acted on, as `docs/safety.md` requires | A `lstat` or `exists` followed by `remove` with the same `str` |
 | Checking only the last component for links | Check every component from the root down. `lstat("link/file")` is an ordinary file | A link test applied only to leaves |
 | `is_link` as "safe to enter" | Require positive proof of an ordinary folder. Cloud placeholders and other reparse points are not reported as `.Symlink` | `!is_link(..)` used as permission |

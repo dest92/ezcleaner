@@ -1,6 +1,6 @@
 # Conventions
 
-Hard limits live in [AGENTS.md](../AGENTS.md), the process in [RDD](rdd.md), boundaries in `docs/architecture.md` and deletion rules in `docs/safety.md`. This file says how code is shaped inside them. Violations to look for are in [antipatterns](antipatterns.md). Statements about Blood were checked with 0.0.23 on Windows.
+Hard limits live in [AGENTS.md](../AGENTS.md), the process in [RDD](rdd.md), boundaries in `docs/architecture.md` and deletion rules in [safety.md](safety.md). v1 forbids all elevation, Windows-managed handlers and Recycle Bin actions, with no exceptions ([advanced.md](advanced.md) is not approved). This file says how code is shaped inside them. Violations to look for are in [antipatterns](antipatterns.md). Statements about Blood were checked with 0.0.23 on Windows.
 
 ## Names
 
@@ -65,7 +65,7 @@ Follow `blood guide naming` and `blood guide style`. On top of them:
 ## Effects, threads and time
 
 - `provide` appears in `main` and tests only.
-- Keep one UTC age reference for the preview. Before each mutation, compare elapsed UTC and monotonic time within tolerance per [S21](safety.md#required-evidence).
+- Keep one UTC age reference for the preview. Before each mutation, compare elapsed UTC and monotonic time within tolerance per [safety.md](safety.md#run).
 - One owner per kind of state: the UI thread owns `State`, one worker does the file work, and at most one clean runs. Workers send values; they never share `State`.
 - `Channel.new(0)` is unbounded. Give a capacity, and say in a comment what happens when it is full.
 - Check for cancellation between items, never in the middle of one. Cancelling still reports what was already done.
@@ -95,4 +95,4 @@ A new `Dep` needs a line in the spec: what it replaces, the caps it asks for and
 
 ## Pending review 0004 evals
 
-Add `regressions/` files once production code exists to run them (see [review 0004](qa/review-0004-conventions.md)): **v0401** (forged row/middle failure), **v0402** (elevation and managed warning), **v0403** (UTC jump, S21), **v0404** (`is_link` retained), **v0405** (checked byte sum), **v0406** (`move` close sink), **v0407** (denied lookup and shared 7-day threshold), **v0408** (no `std.perf`/`dbg` in production `core`).
+A finding about guidance, with no production code to run, is closed by a compiled example or a named gate. Evals due with the code they test (see [review 0004](qa/review-0004-conventions.md)): **v0401** (forged row/middle failure), **v0402** (no elevation or managed/Recycle Bin action in v1), **v0403** (UTC jump, S21), **v0404** (`is_link` retained), **v0405** (checked byte sum), **v0406** (`move` close sink), **v0407** (denied lookup and shared 7-day threshold), **v0408** (no `std.perf`/`dbg` in production `core`).
