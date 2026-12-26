@@ -131,6 +131,12 @@ priv fn scan_root(mut walk: Walk, guards: Guards, root: core.Root, known: Option
         .Some(p) => p.clone(),
         .None => return leave(mut report, mut total, Skipped { category: c, why: .Personal }),
     }
+    let dir = ""
+    try { dir = Disk.resolve(path)? } catch {
+        // No folder, so there is nothing to ask the user to close it for.
+        Fault.Missing => return,
+        Fault.Refused { why } => return leave(mut report, mut total, Skipped { category: c, why }),
+    }
     try {
         if open_owner(root.owners.view_of())? is .Some(app) {
             return leave(mut report, mut total, Skipped { category: c, why: .Active, app: .Some(app) })
@@ -138,12 +144,8 @@ priv fn scan_root(mut walk: Walk, guards: Guards, root: core.Root, known: Option
     } catch {
         Unreadable { .. } => return leave(mut report, mut total, Skipped { category: c, why: .Active }),
     }
-    let dir = ""
     let entries: Vec<Entry> = []
-    try {
-        dir = Disk.resolve(path)?
-        entries = Disk.list(dir)?
-    } catch {
+    try { entries = Disk.list(dir)? } catch {
         Fault.Missing => return,
         Fault.Refused { why } => return leave(mut report, mut total, Skipped { category: c, why }),
     }

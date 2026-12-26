@@ -166,6 +166,11 @@ test "only the running owner's cache is left, and unknown processes leave every 
     assert look(shader, .Shader, [], [], [], true)?.found[0].total.files == 1
 }
 
+test "an owner is only reported for a folder that exists" {
+    let r = look([], .Nuget, ["dotnet.exe"], [], [], false)?
+    assert r.skipped.is_empty() && r.found[0].total.skipped(.Active) == 0
+}
+
 test "an unreadable pending list leaves Temp out and says why" {
     let tree: Map<str, Vec<Node>> = []
     put(mut tree, "${L}\\Temp", [file("a")])
