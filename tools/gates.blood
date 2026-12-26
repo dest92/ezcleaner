@@ -116,8 +116,33 @@ fn check_pkg_deps(pkg: str, manifest: str, allowed: [str], mut out: Vec<str>) {
     }
 }
 
+fn require_scanned(gate: str, count: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    if count == 0 { out.push("${gate}: no matching files found.") }
+    out
+}
+
+fn check_utf8_text(rel: str, data: [u8]) -> Vec<str> {
+    let out = Vec.new<str>()
+    try {
+        let s = std.text.from_utf8_slice(data)?
+        if s.len() != data.len() { out.push("${rel}: invalid UTF-8.") }
+    } catch {
+        std.Malformed { .. } => out.push("${rel}: invalid UTF-8."),
+    }
+    out
+}
+
 fn check_architecture(a: ArchInputs) -> Vec<str> {
     let out = Vec.new<str>()
+    if std.text.trim(a.ws).is_empty() {
+        out.push("workspace.blood: missing workspace manifest.")
+        return out
+    }
+    if std.text.trim(a.core_pkg).is_empty() { out.push("core/package.blood: missing package manifest.") }
+    if std.text.trim(a.plat_pkg).is_empty() { out.push("platform/package.blood: missing package manifest.") }
+    if std.text.trim(a.app_pkg).is_empty() { out.push("app/package.blood: missing package manifest.") }
+    if std.text.trim(a.tools_pkg).is_empty() { out.push("tools/package.blood: missing package manifest.") }
     let clean_ws = strip_blood(a.ws, false)
     let .Some(members_body) = bracket_body(clean_ws, "members") else {
         out.push("workspace.blood: missing members list.")
@@ -128,10 +153,10 @@ fn check_architecture(a: ArchInputs) -> Vec<str> {
             out.push("workspace.blood: unexpected member '${m}'; update architecture check.")
         }
     }
-    check_pkg_deps("core", a.core_pkg, [], mut out)
-    check_pkg_deps("platform", a.plat_pkg, ["core"], mut out)
-    check_pkg_deps("app", a.app_pkg, ["platform", "core", "ui", "ui.app"], mut out)
-    check_pkg_deps("tools", a.tools_pkg, [], mut out)
+    if !std.text.trim(a.core_pkg).is_empty() { check_pkg_deps("core", a.core_pkg, [], mut out) }
+    if !std.text.trim(a.plat_pkg).is_empty() { check_pkg_deps("platform", a.plat_pkg, ["core"], mut out) }
+    if !std.text.trim(a.app_pkg).is_empty() { check_pkg_deps("app", a.app_pkg, ["platform", "core", "ui", "ui.app"], mut out) }
+    if !std.text.trim(a.tools_pkg).is_empty() { check_pkg_deps("tools", a.tools_pkg, [], mut out) }
     out
 }
 

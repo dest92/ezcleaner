@@ -123,3 +123,20 @@ test "links resolves relative links and ignores code spans, fences, externals" {
     let bad = "See [broken](missing.md#sec) and ![img](img/x.png).\n"
     assert check_links_in("docs/a.md", bad, existing).len() == 2
 }
+
+test "F7 missing manifest and empty file sets fail" {
+    let ws = "Workspace { members: [\"core\", \"platform\", \"app\", \"regressions\", \"tools\"] toolchain: \"0.0.23\" }"
+    let c = "Package { name: \"core\" caps: [] }"
+    let t = "Package { name: \"tools\" caps: [.Fs] }"
+    let miss = check_architecture(ArchInputs { ws, core_pkg: c, plat_pkg: "", app_pkg: "", tools_pkg: t })
+    assert has_msg(miss, "platform/package.blood")
+    assert has_msg(miss, "app/package.blood")
+    assert has_msg(require_scanned("file-size", 0), "no matching files")
+    assert require_scanned("file-size", 1).is_empty()
+}
+
+test "F8 invalid UTF-8 bytes fail check_utf8_text" {
+    let bad = check_utf8_text("app/evil.blood", [255u8, 254u8, 10u8])
+    assert has_msg(bad, "invalid UTF-8")
+    assert check_utf8_text("app/ok.blood", b"fn ok() {}\n").is_empty()
+}

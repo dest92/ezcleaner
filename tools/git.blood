@@ -31,7 +31,8 @@ fn git_raw(root: str, args: [str]) -> std.sys.Output needs { std.sys.Process } f
     run_proc(root, "git", args, 120_000_000_000)?
 }
 
-fn git_run(root: str, args: [str]) -> str needs { std.sys.Process } fails { Refused } {
+/// Returns raw stdout without trimming (required for `-z` NUL-framed outputs).
+fn git_run_raw(root: str, args: [str]) -> str needs { std.sys.Process } fails { Refused } {
     let out = git_raw(root, args)?
     if !exit_ok(out) {
         let detail = if std.text.trim(out.stderr).is_empty() {
@@ -42,7 +43,11 @@ fn git_run(root: str, args: [str]) -> str needs { std.sys.Process } fails { Refu
         let joined = std.text.join(args.to_vec(), " ")
         fail Refused { msg: "git ${joined}: ${detail}" }
     }
-    std.text.trim(out.stdout)
+    out.stdout
+}
+
+fn git_run(root: str, args: [str]) -> str needs { std.sys.Process } fails { Refused } {
+    std.text.trim(git_run_raw(root, args)?)
 }
 
 fn git_try(root: str, args: [str]) -> Option<str> needs { std.sys.Process } {
@@ -51,15 +56,37 @@ fn git_try(root: str, args: [str]) -> Option<str> needs { std.sys.Process } {
     .Some(std.text.trim(out.stdout))
 }
 
-fn repo_files(root: str) -> Vec<str> needs { std.sys.Process } fails { Refused } {
-    let out = git_raw(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?
-    if !exit_ok(out) {
-        fail Refused { msg: "git ls-files failed: ${std.text.trim(out.stderr)}" }
+/// Split NUL-framed output without trimming individual entries.
+fn split_nul(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for entry in std.text.split(s, "\0") {
+        if !entry.is_empty() { out.push(entry.clone()) }
     }
+    out
+}
+
+/// Reject paths with leading/trailing space or tab, control chars, `..`, backslash, or leading `/`.
+fn is_plain_path(p: str) -> bool {
+    if p.is_empty() { return false }
+    let first = byte_at(p, 0)
+    let last = byte_at(p, p.len() - 1)
+    if first == 32 || first == 9 || first == 47 || last == 32 || last == 9 { return false }
+    for i in 0..p.len() {
+        let b = byte_at(p, i)
+        if b < 32 || b == 127 || b == 92 { return false }
+    }
+    for seg in std.text.split(p, "/") {
+        if seg == ".." || seg.is_empty() { return false }
+    }
+    true
+}
+
+fn repo_files(root: str) -> Vec<str> needs { std.sys.Process } fails { Refused } {
+    let stdout = git_run_raw(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?
     let files = Vec.new<str>()
     let seen = Set.new<str>()
-    for entry in std.text.split(out.stdout, "\0") {
-        if entry.is_empty() || seen.contains(entry) { continue }
+    for entry in split_nul(stdout) {
+        if seen.contains(entry) { continue }
         seen.insert(entry.clone())
         files.push(entry.clone())
     }
