@@ -1,0 +1,269 @@
+/// The real run on real NTFS objects, all of them inside one yard of a TempDir. What Windows
+/// says about folders, processes, restarts and time comes from the test.
+namespace regressions.run
+
+/// Every Windows call the run makes.
+pub bundle Native = { platform.Kernel32, platform.Userenv, platform.Advapi32, platform.JournalApi, platform.DeleteApi }
+
+pub struct World {
+    /// Files made now are eight days old for the engine.
+    pub ahead_ms: i64 = 691_200_000
+    pub running: Vec<str> = []
+    pub pending: Vec<str> = []
+    pub unreadable: bool = false
+    pub elevated: bool = false
+    pub documents: str = ""
+    /// Times the fence was asked: before an open for deletion, and again before the deletion.
+    pub fenced: u64 = 0
+    /// While the first target is open: move this folder away, and save a file in it by renaming.
+    pub probe: str = ""
+    pub moved: bool = false
+    pub saved: bool = false
+    /// Times the run asked whether to go on.
+    pub asked: u64 = 0
+}
+
+pub fn world(move w: World) -> std.sync.Shared<std.sync.Mutex<World>> { std.sync.Shared.new_mutex<World>(move w) }
+
+pub fn release(move w: std.sync.Shared<std.sync.Mutex<World>>) { std.sync.Shared.release_mutex(move w) }
+
+pub layer std.sys.Clock.Ahead(move w: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Clock needs { std.sys.Clock } {
+    defer release(move w)
+
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: std.sys.Clock.wall().ns + std.sync.Shared.with_mutex(w, { mut s => s.ahead_ms }) * 1_000_000 }
+    }
+    ..
+}
+
+/// Identities and ticks are real.
+pub layer platform.Machine.Told(move w: std.sync.Shared<std.sync.Mutex<World>>): platform.Machine
+    needs { platform.Machine } {
+    defer release(move w)
+
+    fn running() -> Vec<str> fails { platform.Unreadable } {
+        if std.sync.Shared.with_mutex(w, { mut s => s.unreadable }) { fail platform.Unreadable {} }
+        std.sync.Shared.with_mutex(w, { mut s => s.running.clone() })
+    }
+    fn pending() -> Vec<platform.Target> fails { platform.Unreadable } {
+        [platform.pending_target(raw) for raw in std.sync.Shared.with_mutex(w, { mut s => s.pending.clone() })]
+    }
+    fn sync_roots() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn elevated() -> bool fails { platform.Unreadable } { std.sync.Shared.with_mutex(w, { mut s => s.elevated }) }
+    ..
+}
+
+/// One user whose profile is `home`.
+pub layer platform.Folders.Home(home: str, move w: std.sync.Shared<std.sync.Mutex<World>>): platform.Folders {
+    defer release(move w)
+
+    fn known(f: platform.Folder, _fallback: bool) -> str fails { platform.NoFolder } {
+        match f {
+            .Local => "${home}\\AppData\\Local",
+            .Roaming => "${home}\\AppData\\Roaming",
+            .Documents => {
+                let d = std.sync.Shared.with_mutex(w, { mut s => s.documents.clone() })
+                if d.is_empty() { "${home}\\Mine" } else { d }
+            }
+            .Desktop | .Pictures | .Music | .Videos | .Downloads | .OneDrive => "${home}\\Mine",
+        }
+    }
+    fn profile() -> str fails { platform.NoFolder } { home.clone() }
+}
+
+/// Counts what the real fence is asked, and never answers for it.
+priv layer platform.Fence.Count(move w: std.sync.Shared<std.sync.Mutex<World>>): platform.Fence
+    needs { platform.Fence, std.sys.Fs } {
+    defer release(move w)
+
+    fn holds(way: [platform.FileId]) -> bool {
+        let n = std.sync.Shared.with_mutex(w, { mut s => s.fenced += 1; s.fenced })
+        let probe = std.sync.Shared.with_mutex(w, { mut s => s.probe.clone() })
+        // The second question about a row comes with its target and all its parents held.
+        if n == 2 && !probe.is_empty() {
+            let moved = (try std.sys.Fs.rename(probe, "${probe}-away")).is_ok()
+            let saved = (try std.sys.Fs.write("${probe}\\new", [2])).is_ok()
+                && (try std.sys.Fs.rename("${probe}\\new", "${probe}\\saved")).is_ok()
+            std.sync.Shared.with_mutex(w, { mut s =>
+                s.moved = moved
+                s.saved = saved
+            })
+        }
+        platform.Fence.holds(way)
+    }
+}
+
+/// What happens around the run.
+pub service Plot {
+    /// The user reads the preview.
+    fn preview();
+    /// The run asks whether to go on: at the start of each batch, then before each row.
+    fn go(n: u64) -> bool;
+}
+
+pub layer Plot.Quiet: Plot {
+    fn preview() { () }
+    fn go(_n: u64) -> bool { true }
+}
+
+/// Does `what` to `target` during the preview, or at question `at - 1`.
+pub layer Plot.Act(what: str, target: str, at: u64, move w: std.sync.Shared<std.sync.Mutex<World>>): Plot
+    needs { std.sys.Fs, std.sys.Process } {
+    defer release(move w)
+
+    fn preview() { if at == 0 { act(what, target, w) } }
+    fn go(n: u64) -> bool {
+        if at != n + 1 { return true }
+        if what == "cancel" { return false }
+        act(what, target, w)
+        true
+    }
+}
+
+priv fn act(what: str, target: str, w: std.sync.Shared<std.sync.Mutex<World>>) needs { std.sys.Fs, std.sys.Process } {
+    match what {
+        "pending" => std.sync.Shared.with_mutex(w, { mut s => s.pending = [target.clone()] }),
+        "running" => std.sync.Shared.with_mutex(w, { mut s => s.running = [target.clone()] }),
+        "unreadable" => std.sync.Shared.with_mutex(w, { mut s => s.unreadable = true }),
+        "elevated" => std.sync.Shared.with_mutex(w, { mut s => s.elevated = true }),
+        "documents" => std.sync.Shared.with_mutex(w, { mut s => s.documents = target.clone() }),
+        "clock" => std.sync.Shared.with_mutex(w, { mut s => s.ahead_ms += 691_200_000 }),
+        "back" => std.sync.Shared.with_mutex(w, { mut s => s.ahead_ms -= 1_500 }),
+        _ => {
+            let done: Option<()> = try change(what, target)
+            assert done is .Some
+        }
+    }
+}
+
+/// Changes one object the way another program could.
+pub fn change(what: str, f: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    match what {
+        "replaced" => {
+            std.sys.write_text("${f}.new", "1")?
+            std.sys.Fs.rename("${f}.new", f)?
+        }
+        "grown" => std.sys.write_text(f, "12")?,
+        "rewritten" => std.sys.write_text(f, "2")?,
+        "linked" => sh("mklink /H \"${f}.twin\" \"${f}\"")?,
+        "stream" => sh("echo x> \"${f}:extra\"")?,
+        "hidden" => sh("attrib +h \"${f}\"")?,
+        "readonly" => sh("attrib +r \"${f}\"")?,
+        "denied" => {
+            sh("icacls \"${f[0..f.rfind("\\") ?? 0]}\" /deny *S-1-1-0:(DC)")?
+            sh("icacls \"${f}\" /deny *S-1-1-0:(DE)")?
+        }
+        "late" => put("${f}\\late")?,
+        "missing" => std.sys.Fs.rename(f, "${f}.gone")?,
+        // The same path now leads to the same objects somewhere else.
+        "junction" => {
+            std.sys.Fs.rename(f, "${f}-away")?
+            sh("mklink /J \"${f}\" \"${f}-away\"")?
+        }
+        _ => { assert false }
+    }
+}
+
+/// What one confirmed clean did.
+pub struct Ran {
+    pub rows: Vec<str> = []
+    pub skipped: Vec<platform.Skip> = []
+    pub outcomes: Vec<platform.Outcome> = []
+    pub stopped: Option<platform.Stop> = .None
+}
+
+/// The outcome of the row that ends in `tail`.
+pub fn Ran.of(r: Ran, tail: str) -> platform.Outcome fails { std.NotFound } {
+    for i in 0..r.rows.len() { if r.rows[i].ends_with(tail) { return r.outcomes[i] } }
+    fail std.NotFound {}
+}
+
+pub fn sh(line: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = std.sys.Process.run(std.sys.Command.win_shell("cmd.exe", line))?
+}
+
+/// Writes one file, and its folders first.
+pub fn put(path: str, text: str = "1") needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(path[0..path.rfind("\\") ?? 0].clone())?
+    std.sys.write_text(path, text)?
+}
+
+pub fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// A profile inside a new yard of `t`.
+pub fn yard(t: str) -> platform.Yard needs { std.sys.Fs, platform.Kernel32, platform.JournalApi }
+    fails { platform.Fault, std.sys.IoError } {
+    let y = platform.yard(t)?
+    for d in ["Local\\Temp", "Local\\D3DSCache", "Roaming"] { std.sys.Fs.make_dir_all("${y.path}\\AppData\\${d}")? }
+    y
+}
+
+/// Scans, confirms and cleans, with the plot in between.
+pub fn clean(y: platform.Yard, w: std.sync.Shared<std.sync.Mutex<World>>,
+    d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>, categories: [core.Category]) -> Ran
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Plot, platform.Kernel32, platform.Userenv, platform.Advapi32,
+        platform.JournalApi, platform.DeleteApi } {
+    provide { platform.Store.Memory(d.share()), platform.Fence.Around(y) } { run(y.path, w, categories) }
+}
+
+/// The same with the lock the app has.
+pub fn locked(home: str, w: std.sync.Shared<std.sync.Mutex<World>>,
+    d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>, categories: [core.Category]) -> Ran
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Plot, platform.Kernel32, platform.Userenv, platform.Advapi32,
+        platform.JournalApi, platform.DeleteApi } {
+    provide { platform.Store.Memory(d.share()), platform.Fence.Shut } { run(home, w, categories) }
+}
+
+/// `home` is not in the yard that the fence knows.
+pub fn elsewhere(home: str, y: platform.Yard, w: std.sync.Shared<std.sync.Mutex<World>>,
+    d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>, categories: [core.Category]) -> Ran
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Plot, platform.Kernel32, platform.Userenv, platform.Advapi32,
+        platform.JournalApi, platform.DeleteApi } {
+    provide { platform.Store.Memory(d.share()), platform.Fence.Around(y) } { run(home, w, categories) }
+}
+
+/// The real session and run over whatever journal and fence there are.
+pub fn run(home: str, w: std.sync.Shared<std.sync.Mutex<World>>, categories: [core.Category]) -> Ran
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Plot, platform.Kernel32, platform.Userenv, platform.Advapi32,
+        platform.JournalApi, platform.DeleteApi, platform.Store, platform.Fence } {
+    provide { platform.Volumes.Win, platform.Disk.Win, platform.Machine.Win, platform.Machine.Told(w.share()),
+        std.sys.Clock.Ahead(w.share()), platform.Folders.Home(home, w.share()), platform.Fence.Count(w.share()),
+        platform.Engine.Win, platform.Cleaner.Live } { session(w, categories) }
+}
+
+priv fn session(w: std.sync.Shared<std.sync.Mutex<World>>, categories: [core.Category]) -> Ran
+    needs { platform.Cleaner, Plot } {
+    try {
+        let p = platform.Cleaner.scan(categories, { _p => true })?
+        let rows: Vec<str> = [r.path.clone() for r in p.rows]
+        let skipped: Vec<platform.Skip> = std.mem.take(mut p.skipped)
+        Plot.preview()
+        match p.ticket {
+            .Some(t) => {
+                let done = platform.Cleaner.clean(t, { =>
+                    Plot.go(std.sync.Shared.with_mutex(w, { mut s => s.asked += 1; s.asked - 1 }))
+                })?
+                Ran { rows, skipped, outcomes: done.outcomes.clone(), stopped: done.stopped }
+            }
+            .None => Ran { rows, skipped },
+        }
+    } catch { why => Ran { stopped: .Some(why) } }
+}
+
+/// Opens a file for reading and shares `share` with others.
+pub fn hold(path: str, share: u32) -> i64 needs { platform.Kernel32 } fails { std.NotFound } {
+    let wide = std.sys.utf8_to_utf16_nul(path)
+    // GENERIC_READ, OPEN_EXISTING
+    let h = platform.Kernel32.create_file(wide.view_of(), 0x8000_0000, share, 0, 3, 0, 0)
+    if h == -1 { fail std.NotFound {} }
+    h
+}
+
+pub fn let_go(held: Vec<i64>) needs { platform.Kernel32 } { for h in held { let _ = platform.Kernel32.close(h) } }
+
+/// A folder of its own for each case.
+pub fn made(t: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = "${t}\\${name}".replace("/", "\\")
+    std.sys.Fs.make_dir_all(p)?
+    p
+}

@@ -1,0 +1,89 @@
+/// t0048 (contract S12, S23): with real deletions, no row goes before its intent is on disk,
+/// and a journal that fails, is full or belongs to another instance stops the run.
+namespace regressions.t0048
+
+@target(os: "windows")
+test "t0048 whichever write or flush fails, every file that went is known or reported" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // Reserve, flush, start, flush, intents, flush, results, flush. Nothing fails at 8.
+        for step in 0..9u64 {
+            let y = regressions.run.yard(regressions.run.made(t.path(), "s${step}")?)?
+            let dir = "${y.path}\\AppData\\Local\\D3DSCache"
+            for f in ["a", "b", "c"] { regressions.run.put("${dir}\\${f}")? }
+            let w = regressions.run.world(regressions.run.World {})
+            defer regressions.run.release(move w)
+            let d = regressions.journal.disk(regressions.journal.Disk { fail_at: .Some(step) })
+            defer regressions.journal.release(move d)
+            let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Shader]) }
+            let gone = 3 - std.sys.Fs.list(dir)?.len()
+            assert gone == (if step < 6 { 0 } else { 3 })
+            assert r.stopped == (if step == 8 { .None } else { .Some(platform.Stop.Journal) })
+            // The power goes too, with nothing of the last write on disk.
+            let end = regressions.journal.told(regressions.journal.after_cut(d, 0)).get()?
+            assert end.unknown == (if step == 6 || step == 7 { 3 } else { 0 })
+        }
+    }
+}
+
+@target(os: "windows")
+test "t0048 a full disk cannot reserve, and does not matter after that" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for short in [1u64, 0] {
+            let y = regressions.run.yard(regressions.run.made(t.path(), "f${short}")?)?
+            let file = "${y.path}\\AppData\\Local\\D3DSCache\\a"
+            regressions.run.put(file)?
+            let w = regressions.run.world(regressions.run.World {})
+            defer regressions.run.release(move w)
+            let d = regressions.journal.disk(regressions.journal.Disk { limit: platform.JOURNAL_BYTES - short })
+            defer regressions.journal.release(move d)
+            let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Shader]) }
+            assert r.stopped == (if short == 1 { .Some(platform.Stop.Journal) } else { .None })
+            assert regressions.run.there(file) == (short == 1)
+        }
+    }
+}
+
+/// Tries to be a second instance before the second row.
+priv layer regressions.run.Plot.Second(local: str, move w: std.sync.Shared<std.sync.Mutex<regressions.run.World>>): regressions.run.Plot
+    needs { platform.Kernel32, platform.Userenv, platform.JournalApi } {
+    defer regressions.run.release(move w)
+
+    fn preview() { () }
+    fn go(n: u64) -> bool {
+        if n == 2 {
+            let told = try {
+                provide { platform.Store.Win(local) } { false }
+            } catch { why => why == platform.Stop.Running }
+            std.sync.Shared.with_mutex(w, { mut s => s.saved = told })
+        }
+        true
+    }
+}
+
+@target(os: "windows")
+test "t0048 a second instance during a batch is told so, and the real journal ends clean" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(t.path())?
+        let local = "${y.path}\\AppData\\Local"
+        for f in ["a", "b", "c"] { regressions.run.put("${local}\\D3DSCache\\${f}")? }
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let r = regressions.run.Ran {}
+        provide { platform.Store.Win(local) } {
+            provide { platform.Fence.Around(y), regressions.run.Plot.Second(local, w.share()) } {
+                r = regressions.run.run(y.path, w, [.Shader])
+            }
+            let end = platform.journal()?
+            assert end.unknown == 0 && !end.gap
+        }
+        assert r.stopped is .None && std.sys.Fs.list("${local}\\D3DSCache")?.is_empty()
+        assert std.sync.Shared.with_mutex(w, { mut s => s.saved })
+        assert std.sys.Fs.stat("${local}\\ezcleaner\\journal")?.len == platform.JOURNAL_BYTES
+    }
+}

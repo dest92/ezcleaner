@@ -185,6 +185,27 @@ test "gate: one call deletes, in one function of one file, behind the lock" {
     }
 }
 
+test "gate: only a yard opens the lock for a test" {
+    provide { std.sys.Host } {
+        let layers: u64 = 0
+        for pkg in ["core", "platform", "app", "regressions", "crash"] {
+            for e in std.sys.Fs.list(pkg)? {
+                if !e.name.ends_with(".blood") || e.name == "gate_tests.blood" { continue }
+                let text = std.sys.Fs.read_text("${pkg}/${e.name}")?
+                if text.contains("Yard {") { assert e.name == "delete.blood" }
+                for bad in ["): Fence", "): platform.Fence", "Fence.Shut: Fence"] {
+                    if !text.contains(bad) { continue }
+                    layers += text.split(bad).len() - 1
+                    assert e.name == "delete.blood" || e.name == "run_fakes_tests.blood"
+                }
+            }
+        }
+        // `Shut`, `Around`, and the one that counts and passes the question on.
+        assert layers == 3
+        assert std.sys.Fs.read_text("regressions/run_fakes_tests.blood")?.contains("        platform.Fence.holds(way)\n    }\n}\n")
+    }
+}
+
 test "gate: opening for deletion creates nothing and deletes nothing" {
     provide { std.sys.Host } {
         let c = std.sys.Fs.read_text("platform/native/clean.c")?.replace("\r\n", "\n")
