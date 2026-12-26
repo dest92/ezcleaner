@@ -6,6 +6,7 @@ priv extern service Native {
     fn font(ix: u64, mut out: [u8]) -> u64 = "ez_font"
     fn render_in_software() -> u64 = "ez_render_in_software"
     fn wait_for_input(ns: u64) = "ez_wait_for_input"
+    fn wait_for_frame(ns: u64) = "ez_wait_for_frame"
     fn wait_plain(ns: u64) = "ez_wait_plain"
     fn release() = "ez_release"
     fn repeat_pointer() = "ez_repeat_pointer"
@@ -115,7 +116,7 @@ priv fn touch_of(scene: ui.Scene<app.Msg>, s: app.State) -> app.Touch {
 }
 
 /// Takes in the pointer and the keyboard, then draws a frame if one is due. At rest it does
-/// nothing, and while moving it waits for the next frame or for input, whichever is first.
+/// nothing, and while something or the pointer moves it takes one turn per frame.
 priv fn animate(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.App) needs { ui.WindowHost, app.Native } {
     a.motion.enabled = app.Native.animations_enabled() == 1
     let wakes = a.state.guard.wait_ns(ui.WindowHost.now_ns()) == .Some(0)
@@ -125,6 +126,7 @@ priv fn animate(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.App) need
         app.Native.repeat_pointer()
     }
     let was_moving = a.motion.is_moving()
+    let pointer = a.pointer
     let touched = app.follow_pointer(mut r, mut a)
     let is_due = a.motion.wait_ns(ui.WindowHost.now_ns()) == 0
     let draws = wakes || (was_moving && is_due) || (touched && !was_moving)
@@ -132,10 +134,12 @@ priv fn animate(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.App) need
         a.motion.tick(ui.WindowHost.now_ns())
         r.invalidate(ui.app.MAIN)
     }
-    let wait_ns = a.motion.wait_ns(ui.WindowHost.now_ns())
-    if wait_ns > 0 { return app.Native.wait_for_input(wait_ns) }
-    // With nothing left to draw, sleep until the delete button becomes active.
-    if !draws && a.state.guard.wait_ns(ui.WindowHost.now_ns()) is .Some(left_ns) { app.Native.wait_for_input(left_ns) }
+    let now_ns = ui.WindowHost.now_ns()
+    match pause(draws, a.pointer != pointer, a.motion.wait_ns(now_ns), a.state.guard.wait_ns(now_ns)) {
+        .None => {}
+        .Frame(ns) => app.Native.wait_for_frame(ns)
+        .Input(ns) => app.Native.wait_for_input(ns)
+    }
 }
 
 /// Lights what is touched and shows the hand over it. Returns whether something changed.
@@ -147,6 +151,7 @@ priv fn follow_pointer(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.Ap
         defer r.restore_slot(slot, move w)
         let touch = touch_of(w.session.scene, a.state)
         touched = a.motion.touch(touch)
+        a.pointer = [w.session.scene.eph.pointer_x, w.session.scene.eph.pointer_y]
         let _ = w.sh.set_cursor(if touch.hover == ui.NO_KEY { .Default } else { .Pointer })
     }
     touched

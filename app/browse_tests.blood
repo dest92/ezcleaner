@@ -144,3 +144,16 @@ test "the focus ring of every line fits inside the list that cuts it" {
     }
     assert seen == 6
 }
+
+test "moving inside one line, or where nothing reacts, asks for no frame" {
+    for (screen, x, y) in [(app.Screen.Files, 200.0f32, LIST_Y + 50.0), (app.Screen.Clean, 200.0f32, 560.0f32)] {
+        let d = showing(screen)
+        let w = opened(d)
+        send(mut w, mut d, .Move { x, y })
+        for dx in 1..20u64 {
+            w.input_with(mut d, .Move { x: x + dx.to_f32(), y: y + 1.0 }, paint, handle)
+            let shell = ui.FakeShell {}
+            assert w.step_with(d, mut shell, ui.OutlineText {}, paint) is .Idle
+        }
+    }
+}

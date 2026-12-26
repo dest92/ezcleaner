@@ -235,6 +235,26 @@ pub fn Motion.wait_ns(m: app.Motion, now_ns: u64) -> u64 {
     if m.is_moving() && due_ns > now_ns { due_ns - now_ns } else { 0 }
 }
 
+/// What the loop may sleep through before its next turn.
+@derive(Copy, Eq, Show)
+pub enum Pause {
+    None
+    /// For so long, or until a press or a key. Moves of the pointer wait for the end.
+    Frame(u64)
+    /// For so long, or until any input.
+    Input(u64)
+}
+
+/// One turn per frame is enough to follow the pointer, however often the mouse reports.
+/// `frame_ns` is the wait for the next frame and `guard_ns` the one of the delete button.
+priv fn pause(draws: bool, followed: bool, frame_ns: u64, guard_ns: Option<u64>) -> app.Pause {
+    if draws { return .None }
+    if frame_ns > 0 { return .Frame(frame_ns) }
+    let left_ns = guard_ns ?? FRAME_NS
+    if followed { return .Frame(if left_ns < FRAME_NS { left_ns } else { FRAME_NS }) }
+    if guard_ns is .Some(ns) { .Input(ns) } else { .None }
+}
+
 /// Whether another frame is needed. False at rest, so an idle window draws nothing.
 pub fn Motion.is_moving(m: app.Motion) -> bool {
     for t in m.tweens {

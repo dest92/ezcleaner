@@ -64,6 +64,8 @@ pub struct App {
     pub motion: app.Motion
     pub report: app.Report
     pub browse: app.Browse = app.Browse {}
+    /// Where the pointer was in the last turn.
+    pub pointer: [f32; 2] = [0.0; 2]
     /// The screen changed and the pointer may be over something else without having moved.
     pub is_new_screen: bool = false
     pub tex: app.Textures = app.Textures {}

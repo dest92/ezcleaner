@@ -76,21 +76,29 @@ uint64_t ez_render_in_software(void) {
 static HANDLE timer;
 static HICON icons[2];
 
-// Sleeps for `ns`, rounded up to whole ms, or until there is input.
-void ez_wait_plain(uint64_t ns) {
+// Sleeps for `ns`, rounded up to whole ms, or until there is input of the kinds in `wake`.
+static void wait_plain(uint64_t ns, DWORD wake) {
     uint64_t ms = ns / 1000000 + (ns % 1000000 != 0);
-    (void)MsgWaitForMultipleObjectsEx(0, NULL, ms < WAIT_MAX_MS ? (DWORD)ms : WAIT_MAX_MS, QS_INPUT, MWMO_INPUTAVAILABLE);
+    (void)MsgWaitForMultipleObjectsEx(0, NULL, ms < WAIT_MAX_MS ? (DWORD)ms : WAIT_MAX_MS, wake, MWMO_INPUTAVAILABLE);
 }
 
-// Sleeps for `ns` or until there is input, so pacing frames never delays a click. The plain
-// timeouts of Windows are only good to 16 ms, a whole frame, hence the precise timer. Without it
-// (before Windows 10 1803, or out of handles) the plain wait paces frames less evenly.
-void ez_wait_for_input(uint64_t ns) {
+void ez_wait_plain(uint64_t ns) { wait_plain(ns, QS_INPUT); }
+
+// Sleeps for `ns` or until there is input of the kinds in `wake`. The plain timeouts of Windows are
+// only good to 16 ms, a whole frame, hence the precise timer. Without it (before Windows 10 1803,
+// or out of handles) the plain wait paces frames less evenly.
+static void wait_precise(uint64_t ns, DWORD wake) {
     if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     LARGE_INTEGER due = { .QuadPart = -(LONGLONG)(ns / 100) };
-    if (!timer || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) { ez_wait_plain(ns); return; }
-    (void)MsgWaitForMultipleObjectsEx(1, &timer, WAIT_MAX_MS, QS_INPUT, MWMO_INPUTAVAILABLE);
+    if (!timer || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) { wait_plain(ns, wake); return; }
+    (void)MsgWaitForMultipleObjectsEx(1, &timer, WAIT_MAX_MS, wake, MWMO_INPUTAVAILABLE);
 }
+
+void ez_wait_for_input(uint64_t ns) { wait_precise(ns, QS_INPUT); }
+
+// Moves of the pointer do not end this wait: a mouse sends up to 8000 a second and Windows keeps
+// only the last until it is asked. Buttons and keys do, so a press is still handled at its time.
+void ez_wait_for_frame(uint64_t ns) { wait_precise(ns, QS_INPUT & ~QS_MOUSEMOVE); }
 
 // Frees the timer and the icons. Call it once the window is closed: Windows does not copy icons.
 void ez_release(void) {

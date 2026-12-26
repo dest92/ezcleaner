@@ -170,3 +170,17 @@ test "frames come 60 times a second while moving and none are due at rest" {
     assert r.motion.wait_ns(START + 6 * MS) == FRAME_NS - 6 * MS
     assert r.motion.wait_ns(START + 20 * MS) == 0
 }
+
+test "the loop takes one turn per frame for the pointer and never sleeps through a frame" {
+    // A frame that is ready is drawn at once.
+    assert pause(true, true, FRAME_NS, .Some(5)) is .None
+    // Between two frames, and after a move that changed nothing, moves wait.
+    assert pause(false, false, 7, .None) == app.Pause.Frame(7)
+    assert pause(false, true, 0, .None) == app.Pause.Frame(FRAME_NS)
+    // The delete button never wakes late because of a move.
+    assert pause(false, true, 0, .Some(5)) == app.Pause.Frame(5)
+    assert pause(false, true, 0, .Some(FRAME_NS + 1)) == app.Pause.Frame(FRAME_NS)
+    // At rest any input counts, and with nothing to wait for pkg/ui sleeps by itself.
+    assert pause(false, false, 0, .Some(5)) == app.Pause.Input(5)
+    assert pause(false, false, 0, .None) is .None
+}
