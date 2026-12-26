@@ -1,0 +1,44 @@
+/// The screens about the work: under way, stopped, and the question about a damaged journal.
+namespace app
+
+/// The first screen while its numbers grow. Nobody knows how much is left, so nothing says it.
+pub fn scanning(mut v: ui.View<app.Msg>, a: app.App, asks: bool) {
+    let sum = app.Sum {}
+    for s in a.pace.sums { sum = sum.plus(s) }
+    let place = if a.pace.place is .Some(ix) { "mirando ${app.category_name(CATEGORIES[ix])}." } else { "empezando." }
+    let note = if a.state.is_ending { "cancelando." } else if asks { "se vuelve a mirar lo tildado antes de confirmar." } else { "solo se mira: no se borra nada." }
+    app.overview(mut v, a, app.size_text(sum.bytes), SOFT, "analizando.", place, note)
+    app.actions(mut v, a, a.tex.stamp_ink, "analizando", false, .Cancel, "cancelar", .Cancel)
+}
+
+pub fn cleaning(mut v: ui.View<app.Msg>, a: app.App) {
+    let room = a.fit.line_chars()
+    v.col("body", app.body(mut v, a)) { mut v =>
+        v.col("top", app.side(a, 36.0)) { mut v => app.headline(mut v, a, "title", "LIMPIANDO", app.color(INK), 44.0, 52.0) }
+        app.rest(mut v, a, 14.0, 0.0) { mut v =>
+            if a.report.is_locked { app.paragraph(mut v, "locked", LOCKED_BEFORE, app.color(INK), room) }
+            app.paragraph(mut v, "what", "cada archivo se vuelve a comprobar. si algo cambió o está en uso, queda como está.", app.color(SOFT), room)
+            v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
+            app.paragraph(mut v, "steps", if a.state.is_ending { "cancelando: lo que falta queda como está." } else { "comprobaciones hechas: ${a.pace.steps}." }, app.color(INK), room)
+        }
+    }
+    app.actions(mut v, a, a.tex.stamp_ink, "limpiando", false, .Cancel, "cancelar", .Cancel)
+}
+
+pub fn halted(mut v: ui.View<app.Msg>, a: app.App, why: app.Halt) {
+    let (title, text) = app.halt_text(why)
+    app.message(mut v, a, title, text)
+    let is_free = !a.state.is_busy
+    match why {
+        // Trying again cannot help: the program itself has to be opened in another way.
+        .Elevated => app.actions(mut v, a, a.tex.stamp_ink, "cerrar", true, .Quit, "", .Quit)
+        .Journal => app.actions(mut v, a, a.tex.stamp_ink, "vaciar registro", is_free, .Mend, "reintentar", .Rescan)
+        .Running | .Store => app.actions(mut v, a, a.tex.stamp_ink, "probar de nuevo", is_free, .Rescan, "", .Quit)
+        .Cancelled | .Clock | .Ticket => app.actions(mut v, a, a.tex.stamp_ink, "analizar de nuevo", is_free, .Rescan, "", .Quit)
+    }
+}
+
+pub fn reset(mut v: ui.View<app.Msg>, a: app.App) {
+    app.message(mut v, a, "¿VACIAR EL REGISTRO?", "lo que hizo la última limpieza va a quedar como desconocido, y no se puede deshacer. tus archivos no se tocan, y no empieza ninguna limpieza: después solo se analiza de nuevo.")
+    app.actions(mut v, a, a.tex.stamp_red, "vaciar registro", true, .Empty, "cancelar", .Back)
+}

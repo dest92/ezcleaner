@@ -59,12 +59,12 @@ test "an empty list answers every step" {
 
 /// `count` rows, generated here only.
 priv fn long(count: u64) -> Desk {
-    let rows: Vec<app.Row> = []
+    let rows: Vec<platform.Row> = []
     for ix in 0..count {
-        rows.push(app.Row { category: .Browser, path: "C:\\Users\\ana\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data\\f_${1_000_000 + ix}", bytes: 1_000_000 })
+        rows.push(platform.Row { category: .Browser, path: "C:\\Users\\ana\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data\\f_${1_000_000 + ix}", bytes: 1_000_000 })
     }
     let d = showing(.Files)
-    d.app.report = app.Report.new(app.Preview { ticket: .None, rows, skipped: [], unknown: 0 })
+    d.app.report = app.Report.new(preview(move rows, []))
     d.app.report.arrange(d.app.state.picked)
     d.app.report.fit_paths(46)
     d

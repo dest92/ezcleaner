@@ -44,7 +44,7 @@ test "enter and then enter, or holding it, stops at the confirmation" {
     }
     assert d.app.state.screen is .Confirm
     at(mut w, mut d, 4_000)
-    tab_to(mut w, mut d, 1)
+    tab_to(mut w, mut d, 2)
     let held = d.app.state
     app.update(mut held, .Strike { at_ns: d.now_ns, repeat: true }, d.now_ns)
     assert held.screen is .Confirm
@@ -80,7 +80,7 @@ test "during the wait the delete button is inactive and cancel works" {
     send(mut w, mut d, .Move { x: MAIN_X, y: MAIN_Y })
     assert w.eph.hover == app.delete_id(.Confirm)
     assert touch_of(w, d.app.state).hover == ui.NO_KEY
-    tab_to(mut w, mut d, 1)
+    tab_to(mut w, mut d, 2)
     press(mut w, mut d, .Enter)
     assert d.app.state.screen is .Confirm
     tab_to(mut w, mut d, 1)

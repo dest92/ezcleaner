@@ -10,9 +10,9 @@ priv fn with(ch: u32) -> str {
 }
 
 priv fn rows(paths: [str]) -> app.Report {
-    let list: Vec<app.Row> = []
-    for path in paths { list.push(app.Row { category: .Browser, path: path.clone(), bytes: 1_000 }) }
-    let r = app.Report.new(app.Preview { ticket: .None, rows: list, skipped: [], unknown: 0 })
+    let list: Vec<platform.Row> = []
+    for path in paths { list.push(platform.Row { category: .Browser, path: path.clone(), bytes: 1_000 }) }
+    let r = app.Report.new(preview(move list, []))
     r.arrange([true; 6])
     r.fit_paths(46)
     r

@@ -1,0 +1,92 @@
+/// The worn textures: unpacked from native.c, colored and handed to the window.
+namespace app
+
+/// Order of the masks in native.c; sizes in pixels as packed by assets/pack.py.
+priv const BAR_MASK: app.Mask = app.Mask { ix: 0, w: 400, h: 36 }
+// 1 is a chip that no screen uses now.
+priv const GRIME_MASK: app.Mask = app.Mask { ix: 2, w: PAGE_W, h: PAGE_H }
+priv const SPLAT_MASK: app.Mask = app.Mask { ix: 3, w: 620, h: 460 }
+priv const STAMP_MASK: app.Mask = app.Mask { ix: 4, w: 480, h: 52 }
+priv const WEAR_MASK: app.Mask = app.Mask { ix: 5, w: 560, h: 110 }
+priv const HATCH_MASK: app.Mask = app.Mask { ix: 6, w: 392, h: 28 }
+priv const MARK_MASK: app.Mask = app.Mask { ix: 7, w: 150, h: 6 }
+priv const PACKED_MAX_BYTES: u64 = 128 * 1024
+
+@derive(Copy)
+priv struct Mask {
+    ix: u64
+    w: u64
+    h: u64
+}
+
+/// How a mask becomes an image: ink where it is opaque, ink where it is clear, or ink already
+/// blended over the page color.
+@derive(Copy, Eq)
+priv enum Keep {
+    Ink
+    Holes
+    Page
+}
+
+/// The opacity of each pixel. Empty if the mask does not unpack: its texture is left out and the
+/// screens work without it.
+priv fn unpack(mask: app.Mask) -> Vec<u8> needs { Native } {
+    let packed: Vec<u8> = std.Vec.filled(PACKED_MAX_BYTES, 0u8)
+    let len = Native.mask(mask.ix, mut packed)
+    let alpha = std.compress.deflate.inflate_zlib(packed[0..len], .{}) catch {
+        std.compress.deflate.Error.Malformed | std.compress.deflate.Error.Truncated | std.compress.deflate.Error.OutputTooLarge
+        | std.compress.deflate.Error.ChecksumMismatch | std.compress.deflate.Error.BlockLimit | std.compress.deflate.Error.UnsupportedDictionary => return []
+    }
+    if alpha.len() == mask.w * mask.h { alpha } else { [] }
+}
+
+priv fn upload(mut w: ui.Window, mask: app.Mask, rgb: u32, keep: app.Keep) -> ui.ImageId needs { ui.WindowHost, Native } {
+    app.ink_image(mut w, app.unpack(mask), mask.w, rgb, keep)
+}
+
+priv fn ink_image(mut w: ui.Window, alpha: [u8], width: u64, rgb: u32, keep: app.Keep) -> ui.ImageId needs { ui.WindowHost } {
+    if alpha.is_empty() { return ui.ImageId.none() }
+    let rgba: Vec<u8> = Vec.with_capacity(alpha.len() * 4)
+    for a in alpha {
+        for shift in [16u32, 8u32, 0u32] { rgba.push(if keep is .Page { channel(BG, rgb, a, shift) } else { (rgb >> shift).to_u8() }) }
+        rgba.push(match keep {
+            .Ink => a
+            .Holes => 255 - a
+            .Page => 255
+        })
+    }
+    w.upload_image(rgba, width, alpha.len() / width)
+}
+
+/// One channel of `ink` laid over `paper` with opacity `alpha`, as a browser blends them.
+priv fn channel(paper: u32, ink: u32, alpha: u8, shift: u32) -> u8 {
+    let under = (paper >> shift) & 0xFF
+    let over = (ink >> shift) & 0xFF
+    ((under * (255 - alpha.to_u32()) + over * alpha.to_u32() + 127) / 255).to_u8()
+}
+
+pub fn load_textures(mut w: ui.Window) -> app.Textures needs { ui.WindowHost, Native } {
+    let worn = app.unpack(WEAR_MASK)
+    let wear: [ui.ImageId; 2] = [ui.ImageId.none(); 2]
+    for ix in 0..wear.len() {
+        wear[ix] = app.ink_image(mut w, app.cut_mask(worn, WEAR_MASK.w, ix * WEAR_SLICE, WEAR_SLICE, WEAR_MASK.h), WEAR_SLICE, BG, .Holes)
+    }
+    app.Textures {
+        bar: upload(mut w, BAR_MASK, RED, .Ink)
+        page: upload(mut w, GRIME_MASK, INK, .Page)
+        splat: app.ink_image(mut w, app.cut_mask(app.unpack(SPLAT_MASK), SPLAT_MASK.w, SPLAT_X, SPLAT_W, SPLAT_H), SPLAT_W, RED, .Ink)
+        stamp_red: upload(mut w, STAMP_MASK, RED, .Ink)
+        stamp_ink: upload(mut w, STAMP_MASK, INK, .Ink)
+        wear
+        hatch: upload(mut w, HATCH_MASK, HATCH_LIT, .Ink)
+        mark: upload(mut w, MARK_MASK, RED, .Ink)
+    }
+}
+
+/// The images that join the copies of the page. The window of the design does not show them.
+pub fn load_joints(mut w: ui.Window, mut tex: app.Textures) needs { ui.WindowHost, Native } {
+    let page = app.unpack(GRIME_MASK)
+    if page.is_empty() { return }
+    tex.page_right = app.ink_image(mut w, app.joint_right(page), JOINT, INK, .Page)
+    tex.page_below = app.ink_image(mut w, app.joint_below(page), PAGE_W + JOINT, INK, .Page)
+}

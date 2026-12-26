@@ -1,6 +1,42 @@
 /// What the window shows and how each message changes it. Pure: it never touches the machine.
 namespace app
 
+pub const CATEGORY_COUNT: u64 = 6
+
+/// In the order of the first screen and of every list.
+pub const CATEGORIES: [core.Category; 6] = [.Browser, .Temp, .Shader, .Nuget, .App, .Thumbnails]
+
+pub fn place_of(c: core.Category) -> u64 {
+    match c {
+        .Browser => 0
+        .Temp => 1
+        .Shader => 2
+        .Nuget => 3
+        .App => 4
+        .Thumbnails => 5
+    }
+}
+
+pub struct Extra {
+    pub name: str
+    pub loss: str
+}
+
+/// What the hidden Advanced tab offers.
+pub const EXTRAS: [app.Extra; 5] = [
+    app.Extra { name: "windows anterior", loss: "no vas a poder volver a esa versión." },
+    app.Extra { name: "restos de actualizaciones", loss: "quizás no puedas desinstalar las ya instaladas." },
+    app.Extra { name: "papelera", loss: "esos archivos no se recuperan." },
+    app.Extra { name: "volcados de memoria", loss: "se pierden datos para diagnosticar errores." },
+    app.Extra { name: "prefetch", loss: "las apps pueden abrir más lento unos días." },
+]
+
+@derive(Copy, Eq, Show)
+pub struct Sum {
+    pub files: u64 = 0
+    pub bytes: u64 = 0
+}
+
 @derive(Copy, Eq, Show)
 pub enum Tab {
     Clean
@@ -8,13 +44,36 @@ pub enum Tab {
     Advanced
 }
 
+/// Why there is nothing to show or to go on with.
+@derive(Copy, Eq, Show)
+pub enum Halt {
+    Cancelled
+    Elevated
+    Running
+    /// The journal is damaged. It can be emptied.
+    Journal
+    /// The journal cannot be opened or emptied.
+    Store
+    Clock
+    Ticket
+}
+
 @derive(Copy, Eq, Show)
 pub enum Screen {
+    /// A scan is under way. With `asks` it is of what is ticked, and the confirmation follows.
+    Scan { asks: bool }
     Clean
     Confirm
+    /// A confirmed clean is under way.
+    Work
     Done
+    Halt(app.Halt)
+    /// Asks before emptying a damaged journal.
+    Reset
     /// The list of what would be cleaned, from Clean.
     Files
+    /// The list of what the confirmation is about, from Confirm.
+    Review
     /// The same list with its results, from Done.
     Detail
     Tune
@@ -33,9 +92,15 @@ pub enum Msg {
     Clean
     /// Leaves a confirmation, result or warning without doing anything.
     Back
-    /// Changes a tweak.
-    Flip(u64)
-    UndoAll
+    /// Scans everything, after a result or after what stopped the last scan.
+    Rescan
+    /// Ends the work under way.
+    Cancel
+    /// Asks about the damaged journal.
+    Mend
+    /// Empties the damaged journal, if its guard lets this press through.
+    Empty
+    Quit
     AskExtra(u64)
     Agree
     DeleteExtra
@@ -47,6 +112,7 @@ pub enum Msg {
     /// The wait of the guard may be over.
     Wake
     ShowFiles
+    ShowReview
     ShowDetail
     /// Moves through the list. `App.send` handles these; they never change the screen.
     Step(app.Step)
@@ -59,53 +125,55 @@ pub enum Msg {
 
 @derive(Copy)
 pub struct State {
-    pub screen: app.Screen = .Clean
+    pub screen: app.Screen = .Scan { asks: false }
     pub picked: [bool; 6] = [false; 6]
-    pub flipped: [bool; 4] = [false; 4]
+    /// What the last scan found, by place in `CATEGORIES`.
+    pub found: [app.Sum; 6] = [app.Sum {}; 6]
+    /// The worker owes an answer. Until it comes, no other work starts.
+    pub is_busy: bool = false
+    /// The user asked to end the work under way.
+    pub is_ending: bool = false
     /// Protects the delete button of the current screen.
     pub guard: core.Guard = core.Guard.shut()
 }
 
-/// The state the app opens with.
-pub fn State.sample() -> app.State {
-    let s = app.State {}
-    for i in 0..CATEGORY_COUNT { s.picked[i] = CATEGORIES[i].selected }
-    for i in 0..TWEAK_COUNT { s.flipped[i] = TWEAKS[i].flipped }
+/// The state the app opens with: about to scan.
+pub fn State.new() -> app.State {
+    let s = app.State { is_busy: true }
+    for i in 0..CATEGORY_COUNT { s.picked[i] = CATEGORIES[i].on_by_default() }
     s
 }
 
-pub fn State.total_mb(s: app.State) -> u64 {
-    let sum: u64 = 0
-    for i in 0..CATEGORY_COUNT {
-        if s.picked[i] { sum += CATEGORIES[i].mb }
-    }
-    sum
+/// What the ticked categories add up to.
+pub fn State.total(s: app.State) -> app.Sum {
+    let all = app.Sum {}
+    for i in 0..CATEGORY_COUNT { if s.picked[i] { all = all.plus(s.found[i]) } }
+    all
 }
 
-pub fn State.change_count(s: app.State) -> u64 {
-    let count: u64 = 0
-    for i in 0..TWEAK_COUNT {
-        if s.flipped[i] { count += 1 }
-    }
-    count
+pub fn Sum.plus(a: app.Sum, b: app.Sum) -> app.Sum {
+    app.Sum { files: a.files.saturating_add(b.files), bytes: a.bytes.saturating_add(b.bytes) }
 }
-
-pub fn State.tweak_on(s: app.State, ix: u64) -> bool { TWEAKS[ix].enabled != s.flipped[ix] }
 
 /// Whether the main button of the current screen deletes, so it has to wait for its guard.
-pub fn State.is_guarded(s: app.State) -> bool { s.screen is .Confirm || s.screen is .Warn { .. } }
+pub fn State.is_guarded(s: app.State) -> bool { s.screen is .Confirm || s.screen is .Reset || s.screen is .Warn { .. } }
 
 /// Whether the delete button of the current screen is active.
 pub fn State.can_delete(s: app.State) -> bool {
-    s.guard.is_ready() && (s.screen is .Confirm || s.screen is .Warn { agreed: true, .. })
+    s.guard.is_ready() && (s.screen is .Confirm || s.screen is .Reset || s.screen is .Warn { agreed: true, .. })
 }
 
-/// Applies one message at `now_ns`. A message that its screen does not offer changes nothing, so the result
-/// is reachable only from the confirmation, and an extra only from an accepted warning.
+/// Applies one message at `now_ns`. A message that its screen does not offer changes nothing, so a clean
+/// starts only from the confirmation, and an extra only from an accepted warning.
 pub fn update(mut s: app.State, msg: app.Msg, now_ns: u64) {
-    let before = app.screen_key(s.screen)
+    let before = s.screen
     apply(mut s, msg, now_ns)
-    if app.screen_key(s.screen) == before { return }
+    s.mind(before, now_ns)
+}
+
+/// Starts the wait of the delete button of a screen that just opened.
+pub fn State.mind(mut s: app.State, before: app.Screen, now_ns: u64) {
+    if app.screen_key(s.screen) == app.screen_key(before) { return }
     s.guard = if s.is_guarded() { core.Guard.open(now_ns) } else { core.Guard.shut() }
 }
 
@@ -113,28 +181,39 @@ priv fn apply(mut s: app.State, msg: app.Msg, now_ns: u64) {
     match msg {
         .Open(tab) => open(mut s, tab)
         .Pick(ix) => if s.screen is .Clean && ix < CATEGORY_COUNT { s.picked[ix] = !s.picked[ix] }
-        .AskClean => if s.screen is .Clean && s.total_mb() > 0 { s.screen = .Confirm }
+        .AskClean => if s.screen is .Clean && s.total().files > 0 { s.begin(.Scan { asks: true }) }
         .Clean => if s.screen is .Confirm && s.guard.strike(now_ns, false) { delete(mut s) }
+        .DeleteExtra => if s.screen is .Warn { .. } && s.guard.strike(now_ns, false) { delete(mut s) }
+        .Empty => if s.screen is .Reset && s.guard.strike(now_ns, false) { delete(mut s) }
         .Back => back(mut s)
-        .Flip(ix) => if s.screen is .Tune && ix < TWEAK_COUNT { s.flipped[ix] = !s.flipped[ix] }
-        .UndoAll => if s.screen is .Tune { s.flipped = [false; 4] }
+        .Rescan => if s.screen is .Done || s.screen is .Halt(_) { s.begin(.Scan { asks: false }) }
+        .Cancel => if s.is_busy && (s.screen is .Scan { .. } || s.screen is .Work) { s.is_ending = true }
+        .Mend => if s.screen is .Halt(.Journal) { s.begin(.Halt(.Journal)) }
         .AskExtra(ix) => if s.screen is .Advanced && ix < EXTRAS.len() { s.screen = .Warn { extra: ix, agreed: false } }
         .Agree => if s.screen is .Warn { extra, agreed } { s.screen = .Warn { extra, agreed: !agreed } }
-        .DeleteExtra => if s.screen is .Warn { .. } && s.guard.strike(now_ns, false) { delete(mut s) }
         .Press { at_ns } => s.guard.press(at_ns)
         .Release { inside } => if s.guard.release(inside) { delete(mut s) }
         .Strike { at_ns, repeat } => if s.guard.strike(at_ns, repeat) { delete(mut s) }
         .Wake => s.guard.wake(now_ns)
         .ShowFiles => if s.screen is .Clean { s.screen = .Files }
+        .ShowReview => if s.screen is .Confirm { s.screen = .Review }
         .ShowDetail => if s.screen is .Done { s.screen = .Detail }
-        .Step(_) | .Scroll { .. } | .Point(_) | .Choose(_) | .Read(_) => {}
+        .Quit | .Step(_) | .Scroll { .. } | .Point(_) | .Choose(_) | .Read(_) => {}
     }
 }
 
-/// Leads where the deletion of the current screen ends, if it is allowed.
+/// Goes to `screen`, where the worker has something to do, unless it still has.
+priv fn State.begin(mut s: app.State, screen: app.Screen) {
+    if s.is_busy { return }
+    s.is_busy = true
+    s.is_ending = false
+    s.screen = screen
+}
+
+/// Leads where the button of the current screen does, if it is allowed.
 priv fn delete(mut s: app.State) {
     if !s.can_delete() { return }
-    s.screen = if s.screen is .Confirm { .Done } else { .Advanced }
+    if s.screen is .Confirm { s.begin(.Work) } else if s.screen is .Reset { s.begin(.Scan { asks: false }) } else { s.screen = .Advanced }
 }
 
 priv fn open(mut s: app.State, tab: app.Tab) {
@@ -148,12 +227,12 @@ priv fn open(mut s: app.State, tab: app.Tab) {
 
 priv fn back(mut s: app.State) {
     s.screen = match s.screen {
-        .Confirm | .Done | .Files => .Clean
+        .Confirm | .Files => .Clean
+        .Review => .Confirm
         .Detail => .Done
+        .Reset => .Halt(.Journal)
         .Warn { .. } => .Advanced
-        .Clean => .Clean
-        .Tune => .Tune
-        .Advanced => .Advanced
+        .Clean | .Done | .Tune | .Advanced | .Scan { .. } | .Work | .Halt(_) => s.screen
     }
 }
 
@@ -163,16 +242,6 @@ pub fn tab_of(screen: app.Screen) -> Option<app.Tab> {
         .Clean => .Some(.Clean)
         .Tune => .Some(.Tune)
         .Advanced => .Some(.Advanced)
-        .Confirm | .Done | .Files | .Detail | .Warn { .. } => .None
-    }
-}
-
-pub fn size_text(mb: u64) -> str { app.bytes_text(mb * 1_000_000) }
-
-pub fn changes_text(count: u64) -> str {
-    match count {
-        0 => "sin cambios."
-        1 => "1 cambio."
-        _ => "${count} cambios."
+        .Scan { .. } | .Confirm | .Work | .Done | .Halt(_) | .Reset | .Files | .Review | .Detail | .Warn { .. } => .None
     }
 }

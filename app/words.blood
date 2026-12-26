@@ -38,6 +38,9 @@ priv fn owner_name(o: core.Owner) -> str {
     }
 }
 
+/// The same, in at most 7 characters.
+pub fn owner_short(o: core.Owner) -> str { if o is .VisualStudio { "vs" } else { owner_name(o) } }
+
 /// Why something is left alone. `close` is the program to close, if it is known. Each text is true
 /// for everything `platform` gives that reason for, also when it could not find out.
 pub fn reason_text(reason: core.Reason, close: Option<core.Owner>) -> str {
@@ -75,12 +78,59 @@ pub fn kept_text(count: u64, reason: core.Reason) -> str {
     }
 }
 
-pub fn blocked_text(b: app.Blocked) -> str {
-    match b {
+/// Two sentences, or the one there is.
+pub fn joined(a: str, b: str) -> str {
+    if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "${a} ${b}" }
+}
+
+/// What ended a clean before all its rows.
+pub fn stopped_text(why: platform.Stop) -> str {
+    match why {
         .Elevated => "se detuvo: ezcleaner no limpia como administrador."
         .Running => "se detuvo: ya hay otro ezcleaner abierto."
-        .Journal => "se detuvo: no se pudo guardar el registro."
+        .Journal => "se detuvo: no se pudo escribir el registro."
         .Clock => "se detuvo: cambió la hora de windows."
         .Ticket => "se detuvo: el análisis venció."
     }
 }
+
+/// What an earlier clean left in doubt.
+pub fn past_text(past: platform.Past) -> str {
+    let files = if past.unknown == 0 { "" } else if past.unknown == 1 {
+        "en la limpieza anterior quedó 1 archivo sin confirmar: no se sabe si se borró."
+    } else {
+        "en la limpieza anterior quedaron ${past.unknown} archivos sin confirmar: no se sabe si se borraron."
+    }
+    app.joined(files, if past.gap { "se perdió parte del registro de limpiezas: no se sabe todo lo que borró." } else { "" })
+}
+
+pub const TEMP_IS_NEW: str = "temporales en 0 es normal: lo de menos de 7 días no se toca."
+
+/// For a build that cannot delete.
+pub const LOCKED_BEFORE: str = "esta versión de prueba no borra nada."
+pub const LOCKED_AFTER: str = "esta versión de prueba no borra nada: todo sigue en su lugar."
+pub const LOCKED_ROW: str = "esta versión no borra."
+
+/// The title and the explanation of what stopped everything.
+pub fn halt_text(why: app.Halt) -> (str, str) {
+    match why {
+        .Cancelled => ("CANCELADO", "el análisis no terminó. no se borró nada.")
+        .Elevated => ("ABRILO SIN ADMINISTRADOR", "ezcleaner parece abierto como administrador, y así no limpia. cerralo y abrilo con doble clic. si igual pide permiso: clic derecho, propiedades, compatibilidad, y destildá \"ejecutar como administrador\".")
+        .Running => ("YA HAY OTRO ABIERTO", "otro ezcleaner está usando el registro de limpiezas. cerralo y probá de nuevo.")
+        .Journal => ("REGISTRO DAÑADO", "ezcleaner anota cada archivo antes de borrarlo. ese registro no se puede leer bien, y sin él no limpia. se puede vaciar: tus archivos no se tocan.")
+        .Store => ("SIN REGISTRO", "no se pudo abrir o escribir el registro donde ezcleaner anota lo que borra. sin él no limpia. no se borró nada.")
+        .Clock => ("LA HORA CAMBIÓ", "la hora de windows cambió o no se pudo leer bien. sin una hora confiable no se sabe qué archivos son viejos. no se borró nada.")
+        .Ticket => ("ANALIZÁ DE NUEVO", "ese análisis ya no sirve para borrar: vale 15 minutos y una sola vez. no se borró nada.")
+    }
+}
+
+/// A size in at most 7 characters, for the first screen. Cut, never rounded up.
+pub fn size_text(bytes: u64) -> str {
+    if bytes == 0 { "0 bytes" }
+    else if bytes < 1_000 { "<1 KB" }
+    else if bytes >= 100_000_000_000 { "${bytes / 1_000_000_000} GB" }
+    else { app.bytes_text(bytes) }
+}
+
+/// What a button says it would delete.
+pub fn amount_text(s: app.Sum) -> str { if s.bytes == 0 && s.files > 0 { app.files_text(s.files) } else { app.size_text(s.bytes) } }

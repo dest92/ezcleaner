@@ -1,0 +1,157 @@
+/// The thread that does the file work, and the line between it and the window. The window sends
+/// one order at a time and gets one answer to each; they share nothing else but progress.
+namespace app
+
+@derive(Copy)
+pub enum Order {
+    /// Reads the marked places of `CATEGORIES`.
+    Scan([bool; 6])
+    Clean(platform.Ticket)
+    /// Voids the ticket: the user did not confirm. The only order without an answer.
+    Void
+    /// The question to ask about a damaged journal.
+    Mend
+    Empty(platform.Reset)
+}
+
+pub enum News {
+    Scanned(platform.Preview)
+    Cleaned(platform.Done)
+    /// The journal is damaged, and this empties it.
+    Damaged(platform.Reset)
+    /// The journal is sound.
+    Mended
+    Halted(app.Halt)
+}
+
+/// What the work has seen so far.
+@derive(Copy, Eq)
+pub struct Pace {
+    /// By place in `CATEGORIES`.
+    pub sums: [app.Sum; 6] = [app.Sum {}; 6]
+    pub place: Option<u64> = .None
+    /// Checks that a clean has made.
+    pub steps: u64 = 0
+}
+
+pub linear struct Wire {
+    priv orders: std.sync.Channel<app.Order>
+    priv news: std.sync.Channel<app.News>
+    priv pace: std.sync.Mutex<app.Pace>
+    priv stops: std.sync.Atomic<bool>
+}
+
+/// The window has one order under way, plus a `Void` before it: neither end ever fills up.
+priv const WIRE_ROOM: u64 = 8
+
+pub fn Wire.new() -> app.Wire {
+    app.Wire {
+        orders: std.sync.Channel.new<app.Order>(WIRE_ROOM)
+        news: std.sync.Channel.new<app.News>(WIRE_ROOM)
+        pace: std.sync.Mutex.new<app.Pace>(app.Pace {})
+        stops: std.sync.Atomic.new<bool>(false)
+    }
+}
+
+pub fn Wire.release(move l: app.Wire) {
+    let app.Wire { orders, news, pace, stops: _ } = move l
+    std.sync.Channel.release(move orders)
+    std.sync.Channel.release(move news)
+    let _ = std.sync.Mutex.into_inner(move pace)
+}
+
+/// Asks the work under way to end after its current step, or stops asking.
+pub fn Wire.stop(l: app.Wire, on: bool) { l.stops.store(on, .Release) }
+
+/// For the window. Returns false when the worker will never see the order.
+pub fn Wire.give(l: app.Wire, o: app.Order) -> bool {
+    match o { .Scan(_) | .Clean(_) => l.pace.with { mut p => p = app.Pace {} }, .Void | .Mend | .Empty(_) => {} }
+    l.orders.try_send(o) is .Ok(_)
+}
+
+pub fn Wire.hear(l: app.Wire) -> Option<app.News> {
+    match l.news.try_recv() {
+        .Ok(news) => .Some(move news)
+        .Err(_) => .None
+    }
+}
+
+pub fn Wire.now(l: app.Wire) -> app.Pace { l.pace.with { mut p => p } }
+
+/// The window is gone: the work under way ends after its current step and no other starts.
+pub fn Wire.hang_up(l: app.Wire) {
+    l.stop(true)
+    l.orders.close()
+}
+
+/// The next order, or nothing once the window is gone. Waits without using the processor.
+pub fn Wire.next(l: app.Wire) -> Option<app.Order> {
+    let order = try { l.orders.recv()? } catch { std.sync.ChannelClosed { .. } => return .None }
+    if l.orders.is_closed() { .None } else { .Some(order) }
+}
+
+pub fn Wire.tell(l: app.Wire, move news: app.News) { let _ = l.news.try_send(move news) }
+
+/// Notes the progress of a scan. Answers false to cancel it.
+priv fn Wire.watch(l: app.Wire, seen: platform.Progress) -> bool {
+    let place = app.place_of(seen.category)
+    l.pace.with { mut p =>
+        p.sums[place] = app.Sum { files: seen.files, bytes: seen.bytes }
+        p.place = .Some(place)
+    }
+    !l.stops.load(.Acquire)
+}
+
+priv fn Wire.go(l: app.Wire) -> bool {
+    l.pace.with { mut p => p.steps += 1 }
+    !l.stops.load(.Acquire)
+}
+
+/// Carries out `first` and every order after it, until the window is gone.
+pub fn work(l: app.Wire, first: app.Order) needs { platform.Cleaner } {
+    let order = first
+    while true {
+        app.obey(l, order)
+        let .Some(next) = l.next() else { return }
+        order = next
+    }
+}
+
+priv fn obey(l: app.Wire, order: app.Order) needs { platform.Cleaner } {
+    try {
+        match order {
+            .Scan(places) => {
+                let wanted: Vec<core.Category> = []
+                for ix in 0..CATEGORY_COUNT { if places[ix] { wanted.push(CATEGORIES[ix]) } }
+                l.tell(.Scanned(platform.Cleaner.scan(wanted, { p => l.watch(p) })?))
+            }
+            .Clean(t) => l.tell(.Cleaned(platform.Cleaner.clean(t, { => l.go() })?))
+            .Void => platform.Cleaner.cancel()
+            .Mend => l.tell(app.examine()?)
+            .Empty(r) => l.tell(app.empty(r)?)
+        }
+    } catch { why => l.tell(.Halted(app.halt_of(why))) }
+}
+
+/// `damaged` answers `Ticket` when there is nothing to mend.
+priv fn examine() -> app.News needs { platform.Cleaner } fails { platform.Stop } {
+    try { .Damaged(platform.Cleaner.damaged()?) } catch { why => if why == platform.Stop.Ticket { .Mended } else { fail why } }
+}
+
+/// A journal that could not be emptied is not offered to be emptied again.
+priv fn empty(r: platform.Reset) -> app.News needs { platform.Cleaner } fails { platform.Stop } {
+    try {
+        platform.Cleaner.reset(r)?
+        .Mended
+    } catch { why => if why == platform.Stop.Journal { .Halted(.Store) } else { fail why } }
+}
+
+pub fn halt_of(why: platform.Stop) -> app.Halt {
+    match why {
+        .Elevated => .Elevated
+        .Running => .Running
+        .Journal => .Journal
+        .Clock => .Clock
+        .Ticket => .Ticket
+    }
+}

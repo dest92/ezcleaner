@@ -1,0 +1,106 @@
+/// A scripted `Cleaner` for the worker. The real one has its own evals.
+namespace app
+
+@derive(Copy)
+priv struct Proofs { ticket: platform.Ticket, reset: platform.Reset }
+
+/// Proofs that no engine gave, so the real one refuses them. A fake cannot make them otherwise.
+priv fn proofs() -> Proofs {
+    assert std.mem.size_of<platform.Ticket>() == 16 && std.mem.size_of<platform.Reset>() == 16
+    let at = cell_alloc_native(16, 8)
+    std.rt.cell_store_at<u64>(at, move 7u64)
+    std.rt.cell_store_at<u64>(at + 8, move 7u64)
+    let p = Proofs { ticket: std.rt.cell_load_at<platform.Ticket>(at), reset: std.rt.cell_load_at<platform.Reset>(at) }
+    cell_free_native(at)
+    p
+}
+
+/// What the scripted engine does, and what it was asked.
+priv struct World {
+    /// Why each call fails, if it does.
+    fails: Option<platform.Stop> = .None
+    /// Why `damaged` and `reset` fail, if they do.
+    unmendable: Option<platform.Stop> = .None
+    /// Directories of a scan or rows of a clean, and how long each one takes.
+    steps: u64 = 3
+    step_ms: u64 = 0
+    calls: Vec<str> = []
+    /// Directories or rows that were really reached.
+    reached: u64 = 0
+    /// Calls at work now, and the most there ever were.
+    now: u64 = 0
+    most: u64 = 0
+}
+
+priv fn drop_world(move w: std.sync.Shared<std.sync.Mutex<World>>) { std.sync.Shared.release_mutex(move w) }
+
+priv fn enter(w: std.sync.Shared<std.sync.Mutex<World>>, what: str) -> Option<platform.Stop> {
+    std.sync.Shared.with_mutex(w, { mut s =>
+        s.calls.push(what.clone())
+        s.now += 1
+        s.most = std.num.max(s.most, s.now)
+        s.fails
+    })
+}
+
+priv fn leave(w: std.sync.Shared<std.sync.Mutex<World>>) { std.sync.Shared.with_mutex(w, { mut s => s.now -= 1 }) }
+
+/// One directory or row. Answers how many there are.
+priv fn reach(w: std.sync.Shared<std.sync.Mutex<World>>) -> u64 needs { Native } {
+    let (steps, ms) = std.sync.Shared.with_mutex(w, { mut s => (s.steps, s.step_ms) })
+    if ms > 0 { Native.wait_plain(ms * 1_000_000) }
+    steps
+}
+
+priv layer platform.Cleaner.Script(move w: std.sync.Shared<std.sync.Mutex<World>>): platform.Cleaner needs { Native } {
+    defer drop_world(move w)
+
+    fn scan(categories: [core.Category], watch: platform.Progress -> bool) -> platform.Preview fails { platform.Stop } {
+        let stop = enter(w, "scan ${categories.len()}")
+        defer leave(w)
+        if stop is .Some(why) { fail why }
+        for c in categories {
+            for i in 0..reach(w) {
+                if !watch(platform.Progress { category: c, files: i, bytes: i * 1_000_000 }) { return preview([], []) }
+                std.sync.Shared.with_mutex(w, { mut s => s.reached += 1 })
+                let _ = reach(w)
+            }
+        }
+        let places: [bool; 6] = [false; 6]
+        for c in categories { places[app.place_of(c)] = true }
+        sample_scan(places, .Some(proofs().ticket))
+    }
+
+    fn cancel() {
+        let _ = enter(w, "cancel")
+        leave(w)
+    }
+
+    fn clean(t: platform.Ticket, go: () -> bool) -> platform.Done fails { platform.Stop } {
+        let stop = enter(w, if t == proofs().ticket { "clean" } else { "clean with a wrong ticket" })
+        defer leave(w)
+        if stop is .Some(why) { fail why }
+        let outcomes: Vec<platform.Outcome> = []
+        for _ in 0..std.sync.Shared.with_mutex(w, { mut s => s.steps }) {
+            if !go() { outcomes.push(.Unattempted); continue }
+            let _ = reach(w)
+            std.sync.Shared.with_mutex(w, { mut s => s.reached += 1 })
+            outcomes.push(.Requested)
+        }
+        platform.Done { outcomes, stopped: .None }
+    }
+
+    fn damaged() -> platform.Reset fails { platform.Stop } {
+        let _ = enter(w, "damaged")
+        defer leave(w)
+        if std.sync.Shared.with_mutex(w, { mut s => s.unmendable }) is .Some(why) { fail why }
+        proofs().reset
+    }
+
+    fn reset(_r: platform.Reset) fails { platform.Stop } {
+        let _ = enter(w, "reset")
+        defer leave(w)
+        if std.sync.Shared.with_mutex(w, { mut s => s.unmendable }) is .Some(why) { fail why }
+        std.sync.Shared.with_mutex(w, { mut s => s.fails = .None })
+    }
+}

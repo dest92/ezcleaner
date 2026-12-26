@@ -113,7 +113,7 @@ priv fn line_face(mut v: ui.View<app.Msg>, a: app.App, ix: u64, is_current: bool
     match a.report.lines[ix] {
         .Head(place) => {
             let sum = a.report.sums[place]
-            app.heading(mut v, app.category_name(CATEGORIES[place].category), "${app.files_text(sum.files)}, ${app.bytes_text(sum.bytes)}")
+            app.heading(mut v, app.category_name(CATEGORIES[place]), "${app.files_text(sum.files)}, ${app.bytes_text(sum.bytes)}")
         }
         .SkipHead => app.heading(mut v, "se omite", "${a.report.skips}")
         .Row(_) | .Skip(_) => app.item(mut v, a, ix, is_current)
