@@ -41,7 +41,7 @@ Follow `blood guide naming` and `blood guide style`. On top of them:
 
 ## Types
 
-- One enum instead of two booleans whose combinations are not all legal, and instead of a `str` reason or category.
+- One enum instead of two booleans whose combinations are not all legal, and instead of a `str` category. The reason of a skip is a closed enum, never text.
 - Absence and doubt have variants. Never encode them as `0`, `""` or `false`.
 - Evidence (a checked path, a preview ticket, a saved setting) is a struct with `priv` fields and one constructor that performs the check. Blood refuses its literal outside the package and namespace (`privacy_violation`).
 - Something that must be released exactly once is `linear`.
@@ -69,6 +69,10 @@ Follow `blood guide naming` and `blood guide style`. On top of them:
 - One owner per kind of state: the UI thread owns `State`, one worker does the file work, and at most one clean runs. Workers send values; they never share `State`.
 - `Channel.new(0)` is unbounded. Give a capacity, and say in a comment what happens when it is full.
 - Check for cancellation between items, never in the middle of one. Cancelling still reports what was already done.
+
+## Memory budget
+
+At most **60 MB of private bytes at idle**, with software rendering (WARP). A spike measured 49 MB with WARP and 167 to 170 MB on the GPU. CPU use while scrolling and animating under WARP is **not measured yet**.
 
 ## Comments
 

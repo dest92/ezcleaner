@@ -46,6 +46,7 @@ Evidence: the hostile name or the interleaving, step by step. Elevation in any f
 | Time and peak memory of pure code | `blood bench -k NAME --save base`, then `--compare base`; a `bench_*` cannot declare `needs` |
 | Calls per file | A layer that counts, over a tree of N and 2N files |
 | Program start and size | `blood profile app.main`; run time and size only |
+| Idle memory | Private bytes of the built app against the [budget](../../../docs/conventions.md#memory-budget) |
 
 `blood profile` shows allocations, copies and instructions as `n/a` here, so its `--compare` cannot catch a regression in them. Without a measurement, write a question, not a finding.
 
@@ -64,7 +65,7 @@ Evidence: the mutation and the line `failed=0`.
 | **blocker** | Can delete or change something not previewed and allowed; irreversible change; elevation; a gate or eval weakened | FAIL |
 | **major** | Wrong result, hidden failure, frozen window, reachable trap, leak, unmet criterion, surviving mutant of a safety guard, or a safety rule nothing enforces | FAIL |
 | **minor** | A written rule is broken without a wrong result today | FAIL until fixed |
-| **nit** | Preference | Never affects the verdict; list at most five, apart from the findings |
+| **nit** | Preference. Not a finding | Never causes FAIL; list at most five, apart from the findings |
 
 Severity follows the worst **reachable** outcome in this commit. When the bad caller does not exist yet, drop one level and name that caller.
 
@@ -77,7 +78,7 @@ Fix: return .Skipped { why: .Unreadable }.
 Eval: t0012 (fails at the reviewed commit)
 ```
 
-`Eval` is a `regressions/` ID. For a structural rule that a test cannot observe, name the gate that should reject it: `gate: architecture`.
+`Eval` is a `regressions/` ID. A structural finding that a test cannot observe may be closed by a named gate instead: `gate: architecture`. The gate must fail on the original defect; show that run.
 
 ## Before reporting
 
