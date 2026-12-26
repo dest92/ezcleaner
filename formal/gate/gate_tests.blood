@@ -169,16 +169,16 @@ struct Source { name: str, code: str }
 fn package(dir: std.r#test.TempDir, name: str, sources: [Source]) -> str needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
     let at = dir.join(name)?
     std.sys.Fs.make_dir_all(at)?
-    std.sys.write_text("${at}/package.blood", "Package { name: \"core\", caps: [] }\n")?
-    std.sys.write_text("${at}/vectors_tests.blood", text("../vectors_tests.blood")?)?
-    for s in sources { std.sys.write_text("${at}/${s.name}", s.code)? }
+    std.sys.write_text(dir.join("${name}/package.blood")?, "Package { name: \"core\", caps: [] }\n")?
+    std.sys.write_text(dir.join("${name}/vectors_tests.blood")?, text("../vectors_tests.blood")?)?
+    for s in sources { std.sys.write_text(dir.join("${name}/${s.name}")?, s.code)? }
     at
 }
 
 /// Replays the vectors on both engines, then requires every weakened guard to fail them.
 fn replay(dir: std.r#test.TempDir, sources: Vec<Source>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let good = package(dir, "good", sources)?
-    std.sys.write_text("${good}/models_tests.blood", text("../../.claude/skills/safe-testing/examples/models_tests.blood")?)?
+    std.sys.write_text(dir.join("good/models_tests.blood")?, text("../../.claude/skills/safe-testing/examples/models_tests.blood")?)?
     for line in ["pkg add verify --test", "check", "lint", "test --engine vm", "test --engine native"] {
         let o = run_all([command("blood ${line}".split(" "), good)], 1)?
         let bad = line.starts_with("test") && !(o[0].stdout.contains("passed=4") && o[0].stdout.contains("skipped=0"))
