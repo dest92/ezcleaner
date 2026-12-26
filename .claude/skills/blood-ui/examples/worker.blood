@@ -1,7 +1,7 @@
 /// Background variant: a worker thread scans, the UI polls while busy.
 namespace uix.bg
 
-@derive(Copy, Eq) pub enum Msg { Scan, Poll }
+@derive(Copy, Eq) pub enum Msg { Scan, Poll, Cancel }
 @derive(Copy) pub struct State { pub found: u64 = 0, pub busy: bool = false }
 
 pub enum Event { Found { bytes: u64 }, Done }
@@ -10,14 +10,23 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { gap: 8.0 }) { mut v =>
         v.label(if s.busy { "Scanning..." } else { "Found ${s.found} B" })
         v.button("scan", "Scan", Msg.Scan)
+        v.button("cancel", "Cancel", Msg.Cancel)
     }
 }
 
 /// The worker: blocks on `requests`, streams results, ends when `requests` closes.
-pub fn work(requests: std.sync.Channel<u64>, events: std.sync.Channel<Event>) {
+/// It checks `cancel` between items, and always reports `Done`.
+pub fn work(
+    requests: std.sync.Channel<u64>,
+    events: std.sync.Channel<Event>,
+    cancel: std.sync.Atomic<bool>,
+) {
     loop {
         let n: u64 = try { requests.recv()? } catch { std.sync.ChannelClosed { .. } => break }
-        for i in 0..n { let _ = events.try_send(.Found { bytes: i }) }
+        for i in 0..n {
+            if cancel.load(.Relaxed) { break }
+            let _ = events.try_send(.Found { bytes: i })
+        }
         let _ = events.try_send(.Done)
     }
 }
@@ -28,14 +37,17 @@ pub fn on(
     mut cmds: ui.Cmds<Msg>,
     requests: std.sync.Channel<u64>,
     events: std.sync.Channel<Event>,
+    cancel: std.sync.Atomic<bool>,
 ) {
     match move msg {
         .Scan => if !s.busy {
             s.busy = true
             s.found = 0
+            cancel.store(false, .Relaxed)
             let _ = requests.try_send(3)
             cmds.after(std.time.millis(30), Msg.Poll)
         }
+        .Cancel => cancel.store(true, .Relaxed)
         .Poll => {
             while events.try_recv() is .Ok(e) {
                 match move e {
@@ -54,12 +66,14 @@ pub fn main() -> u8 {
         defer std.sync.Channel.release(move requests)
         let events: std.sync.Channel<Event> = std.sync.Channel.new(0)
         defer std.sync.Channel.release(move events)
+        let cancel: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
         let status: u8 = 0
         scope {
-            let t = fork { work(requests, events) }
+            let t = fork { work(requests, events, cancel) }
             status = ui.app.run("Scan", 320.0, 160.0, State {}, draw, { mut s: State, move m: Msg, mut c: ui.Cmds<Msg> =>
-                on(mut s, move m, mut c, requests, events)
+                on(mut s, move m, mut c, requests, events, cancel)
             })
+            cancel.store(true, .Relaxed)
             std.sync.Channel.close(requests)
             std.tasks.Task.join_ok(move t)
         }

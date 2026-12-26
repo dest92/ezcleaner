@@ -65,6 +65,8 @@ Others: `std.sys.Clock.Fixed`, `std.sys.Stdio.Null`. Needs `.Clock`.
 Built in, no dependency:
 
 ```blood
+priv fn half(n: u64) -> u64 { n / 2 }
+
 test "property by seed: half never exceeds input" (seed: u64) {
     assert half(seed) <= seed
 }
@@ -78,9 +80,11 @@ test "property by tape: any value" (seed: u64, mut t: std.Tape) {
 The seed form runs seeds 0 to 7. The tape form prints a `--replay` token on failure and shrinks. For more trials use `pkg/verify` (`test_deps: [Dep { name: "verify", source: .Blood }]`, then `blood pkg lock`):
 
 ```blood
-verify.property(seed: 494, trials: 200) { mut t =>
-    let n = t.pick(1_000_000)
-    half(n) <= n
+test "verify: property over drawn values" {
+    verify.property(seed: 494, trials: 200) { mut t =>
+        let n = t.pick(1_000_000)
+        half(n) <= n
+    }
 }
 ```
 

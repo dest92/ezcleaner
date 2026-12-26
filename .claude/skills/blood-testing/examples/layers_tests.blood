@@ -1,5 +1,7 @@
 namespace tst
 
+priv fn half(n: u64) -> u64 { n / 2 }
+
 test "memfs: nothing touches the disk" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/root/sub")?

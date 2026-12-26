@@ -5,13 +5,13 @@ description: Use before writing or editing any .blood file or package.blood in t
 
 # Blood 0.0.23: what saves a failed compile
 
-Verified: every snippet here and [examples/basics.blood](examples/basics.blood) compiled and tested with Blood 0.0.23 on Windows in a scratch workspace outside the repo (2026-12-26).
+Verified: [examples/basics.blood](examples/basics.blood), which holds the snippets here and three inline tests, was copied unchanged into a scratch package outside the repo and passed `blood check` and `blood test` with Blood 0.0.23 on Windows (2026-12-26). The diagnostics table comes from deliberately broken scratch files.
 
 Full docs: `%LOCALAPPDATA%\Programs\Blood\share\blood\skill\` (`SKILL.md`, `references/{language,errors,traps}.md`), `blood guide <topic>`. Signatures: `blood map --sig 'std.sys.Fs.*'`, `blood show --sig NAME`. Don't guess a name.
 
 ## Loop
 
-`blood test` checks only the tests it picks and what they reach: a broken unreached function still passes. Finish with `blood check` and `blood lint` (or `just check-all`). `--all-errors` lists more than the first refusals; a parse error still stops at the first.
+`blood test` checks only the tests it picks and what they reach: a broken unreached function still passes. Finish with `blood check` and `blood lint` (or `just check-all`). A parse or load error stops at the first one, so rerun after fixing it.
 
 ## Syntax
 

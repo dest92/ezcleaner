@@ -20,7 +20,7 @@ ffi: Ffi {
 
 - Every imported C symbol must be in `symbols`.
 - Missing symbol: `blood check` can still say ok, while `test`/`build` report `ffi.symbols does not admit C symbol ..`.
-- Missing lib: `check` says ok; `build` fails with `lld-link: error: undefined symbol`. So build or test FFI code, never just check it.
+- Missing lib: `check` says ok; `build` fails with `lld-link: error: undefined symbol`. `check` alone proves nothing for FFI: run both `blood test` and `blood build`.
 
 ## Declaring
 

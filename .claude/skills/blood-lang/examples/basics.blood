@@ -82,3 +82,15 @@ pub fn report(n: u64) -> str {
 pub fn ages(m: Map<str, u64>, k: str) -> u64 {
     m.get_cloned(k) ?? 0
 }
+
+test "ownership and loop" {
+    assert demo() == 6
+    assert count_to(4) == 6
+}
+
+test "failures" {
+    assert clamp100(500) == 100
+    assert or_zero(500) == 0
+}
+
+test "text" { assert report(2) == "found 2 items, $$0 freed" }
