@@ -64,7 +64,11 @@ pub fn Total.add(mut t: Total, other: Total) {
 
 /// A disqualified group: nothing stays eligible, and its files are counted under `why`.
 pub fn Total.disqualify(mut t: Total, why: Reason) {
-    t.skip(why, plus(t.files, t.dirs))
+    let items = plus(t.files, t.dirs)
+    // A group with nothing counted or recorded, such as a new empty folder, is one item.
+    let seen = false
+    for i in 0..REASONS { if t.skips[i] > 0 { seen = true } }
+    t.skip(why, if items == 0 && !seen && t.links == 0 { 1u64 } else { items })
     t.files = 0
     t.dirs = 0
     t.bytes = 0

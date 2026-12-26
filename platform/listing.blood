@@ -10,6 +10,8 @@ pub struct Entry {
     pub created_s: u64 = 0
     pub modified_s: u64 = 0
     pub changed_s: u64 = 0
+    pub id_low: u64 = 0
+    pub id_high: u64 = 0
 }
 
 priv const NAME_AT: u64 = 88
@@ -21,36 +23,43 @@ priv fn shape_of(attrs: u32, tag: u32) -> core.Shape {
         let link = tag == 0xA000_000C || tag == 0xA000_0003
         return if link { .Link } else { .Odd }
     }
-    // Device, offline, recall on open, recall on data access.
-    if attrs & (0x40 | 0x1000 | 0x4_0000 | 0x40_0000) != 0 { return .Odd }
-    if attrs & 0x10 != 0 { return .Dir }
-    if attrs & 0x1 != 0 { .ReadOnly } else { .File }
+    if attrs & ODD_BITS != 0 { return .Odd }
+    // Read-only wins over directory: both stay, whatever they hold.
+    if attrs & 0x1 != 0 { return .ReadOnly }
+    if attrs & 0x10 != 0 { .Dir } else { .File }
 }
 
-/// Seconds since 1970 from a FILETIME, or `0` when there is no usable time.
+/// Seconds since 1970 from a FILETIME, rounded up so an item never looks older, or `0`
+/// when there is no usable time.
 priv fn unix_s(filetime: u64) -> u64 {
-    let s = filetime / 10_000_000
-    if s <= EPOCH_S || filetime >= 0x8000_0000_0000_0000 { 0 } else { s - EPOCH_S }
+    if filetime >= 0x8000_0000_0000_0000 { return 0 }
+    let s = filetime / 10_000_000 + (if filetime % 10_000_000 != 0 { 1u64 } else { 0 })
+    if s <= EPOCH_S { 0 } else { s - EPOCH_S }
 }
 
-priv fn le(data: [u8], at: u64, width: u64) -> u64 {
+/// Little-endian number at byte `at` of a buffer of 8-byte words, which Windows fills.
+priv fn le(data: [u64], at: u64, width: u64) -> u64 {
     let v: u64 = 0
-    for i in 0..width { v |= data[at + i].to_u64() << (8 * i) }
+    for i in 0..width {
+        let byte = (data[(at + i) / 8] >> (8 * ((at + i) % 8))) & 0xFF
+        v |= byte << (8 * i)
+    }
     v
 }
 
-priv fn name_at(data: [u8], from: u64, len: u64) -> str {
+priv fn name_at(data: [u64], from: u64, len: u64) -> str {
     let units: Vec<u16> = [le(data, from + 2 * i, 2).to_u16() for i in 0..len / 2]
     std.utf16.utf16_to_utf8_strict(units.view_of()) ?? ""
 }
 
 /// Appends the records of one buffer. False when the buffer is not well formed.
-priv fn parse_entries(data: [u8], mut out: Vec<Entry>) -> bool {
+priv fn parse_entries(data: [u64], mut out: Vec<Entry>) -> bool {
+    let size = data.len() * 8
     loop (at: u64 = 0) {
-        if at + NAME_AT > data.len() { break false }
+        if at + NAME_AT > size { break false }
         let next = le(data, at, 4)
         let len = le(data, at + 60, 4)
-        if len % 2 != 0 || len > data.len() - at - NAME_AT { break false }
+        if len % 2 != 0 || len > size - at - NAME_AT { break false }
         let name = name_at(data, at + NAME_AT, len)
         if name != "." && name != ".." {
             out.push(Entry {
@@ -60,10 +69,12 @@ priv fn parse_entries(data: [u8], mut out: Vec<Entry>) -> bool {
                 created_s: unix_s(le(data, at + 8, 8))
                 modified_s: unix_s(le(data, at + 24, 8))
                 changed_s: unix_s(le(data, at + 32, 8))
+                id_low: le(data, at + 72, 8)
+                id_high: le(data, at + 80, 8)
             })
         }
         if next == 0 { break true }
-        if next < NAME_AT || next > data.len() - at { break false }
+        if next < NAME_AT || next > size - at { break false }
         continue(at + next)
     }
 }

@@ -13,17 +13,22 @@ pub fn odd(name: str, shape: core.Shape) -> Node { Node { name: name.clone(), sh
 
 /// A fault on a file path is what `plain` reports for it.
 pub layer Disk.Fake(tree: view Map<str, Vec<Node>>, faults: view Map<str, core.Reason>): Disk {
-    fn resolve(root: str) -> str fails { Fault } {
+    fn open_root(root: str) -> Dir fails { Fault } {
         if faults.get_view(root) is .Some(why) { fail Fault.Refused(why.to_owned()) }
         if !tree.contains(root) { fail Fault.Missing }
-        root.clone()
+        Dir { handle: 0, path: root.clone() }
     }
 
-    fn list(dir: str) -> Vec<Entry> fails { Fault } {
-        if faults.get_view(dir) is .Some(why) { fail Fault.Refused(why.to_owned()) }
-        if !tree.contains(dir) { fail Fault.Missing }
+    fn open_dir(parent: Dir, name: str) -> Dir fails { Fault } {
+        let path = "${parent.path}\\${name}"
+        if faults.get_view(path) is .Some(why) { fail Fault.Refused(why.to_owned()) }
+        if !tree.contains(path) { fail Fault.Missing }
+        Dir { handle: 0, path }
+    }
+
+    fn list(dir: Dir) -> Vec<Entry> fails { Fault } {
         let out: Vec<Entry> = []
-        if tree.get_view(dir) is .Some(nodes) {
+        if tree.get_view(dir.path) is .Some(nodes) {
             for n in nodes.view_of() {
                 out.push(Entry {
                     name: n.name.clone(), shape: n.shape, bytes: n.bytes, created_s: n.at, modified_s: n.at,
@@ -34,9 +39,12 @@ pub layer Disk.Fake(tree: view Map<str, Vec<Node>>, faults: view Map<str, core.R
         out
     }
 
-    fn plain(file: str) fails { Fault } {
-        if faults.get_view(file) is .Some(why) { fail Fault.Refused(why.to_owned()) }
+    fn plain(dir: Dir, name: str) fails { Fault } {
+        let path = "${dir.path}\\${name}"
+        if faults.get_view(path) is .Some(why) { fail Fault.Refused(why.to_owned()) }
     }
+
+    fn close(_dir: Dir) { () }
 }
 
 /// `redirect` moves the current LocalAppData; `documents` and `onedrive` place personal trees.
@@ -66,12 +74,17 @@ pub layer Machine.Quiet: Machine {
     fn pending() -> Vec<Target> fails { Unreadable } { [] }
     fn sync_roots() -> Vec<str> fails { Unreadable } { [] }
     fn lineage(_dir: str) -> Vec<FileId> fails { Fault } { fail Fault.Missing }
+    fn ticks_ms() -> u64 { 0 }
+    fn elevated() -> bool fails { Unreadable } { false }
 }
 
 /// `procs` running, `listed` pending and `synced` registered; `broken` makes all unreadable. `ids` maps a path
 /// to the numbers of its identity and of the directories above it.
 pub layer Machine.Fake(procs: view Vec<str>, listed: view Vec<str>, synced: view Vec<str>,
     ids: view Map<str, Vec<u64>>, broken: bool): Machine {
+    fn ticks_ms() -> u64 { 0 }
+    fn elevated() -> bool fails { Unreadable } { false }
+
     fn sync_roots() -> Vec<str> fails { Unreadable } {
         if broken { fail Unreadable {} }
         [p.clone() for p in synced.view_of()]

@@ -21,6 +21,13 @@ priv fn folder_id(f: Folder) -> Vec<u8> {
     }
 }
 
+/// The copy cuts a longer path short without saying so: a full buffer is not trusted.
+priv fn whole(units: [u16]) -> str fails { NoFolder } {
+    let out = text(units)?
+    if units.len() >= 2 && units[units.len() - 2] != 0 { fail NoFolder { missing: false } }
+    out
+}
+
 /// `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}` from the bytes in memory order.
 priv fn guid_text(id: [u8]) -> str {
     let digits: str = "0123456789ABCDEF"
@@ -75,9 +82,10 @@ pub layer Folders.Win: Folders needs { Shell32, Kernel32, Userenv, Advapi32 } {
             let absent = hr == -2147024894 || hr == -2147024893
             fail NoFolder { missing: absent && registered(id.view_of()) }
         }
+        if out.value == 0 { fail NoFolder { missing: false } }
         let buf: Vec<u16> = Vec.filled<u16>(PATH_UNITS, 0)
         let _ = Kernel32.copy_wide(mut buf, out.value, 32_768)
-        text(buf.view_of())?
+        whole(buf.view_of())?
     }
 
     fn profile() -> str fails { NoFolder } {
@@ -88,7 +96,7 @@ pub layer Folders.Win: Folders needs { Shell32, Kernel32, Userenv, Advapi32 } {
         }
         defer close_token(token.value)
         let buf: Vec<u16> = Vec.filled<u16>(PATH_UNITS, 0)
-        let units = Cell { value: PATH_UNITS }
+        let units = Dword { value: PATH_UNITS.to_u32() }
         if Userenv.profile_dir(token.value, mut buf, mut units) == 0 { fail NoFolder { missing: false } }
         text(buf.view_of())?
     }

@@ -31,3 +31,10 @@ test "every folder ID is registered with Windows, and a wrong one is not" {
         assert !registered(wrong.view_of())
     }
 }
+
+test "a path cut short by the copy is refused" {
+    let exact: Vec<u16> = ['a', 0, 0]
+    let full: Vec<u16> = ['a', 'b', 0]
+    assert whole(exact.view_of())? == "a"
+    assert (try whole(full.view_of())).is_err()
+}

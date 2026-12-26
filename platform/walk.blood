@@ -2,17 +2,24 @@
 /// report each entry left alone.
 namespace platform
 
+/// A directory still to be entered, with its own age.
+priv struct Sub { name: str, age: core.Age }
+
+/// An open directory and the directories in it still to be entered. One per level, so the
+/// walk holds as many handles as it is deep.
+priv struct Frame { dir: Dir, subs: Vec<Sub> }
+
 /// The first level of a root: each entry here is a group in a grouped category.
-priv fn scan_entries(mut walk: Walk, guards: Guards, dir: str, entries: [Entry],
+priv fn scan_entries(mut walk: Walk, guards: Guards, root: Dir, entries: [Entry],
     mut total: core.Total, mut skips: Vec<Skip>, watch: Progress -> bool) needs { Disk } {
     let names = lower_names(entries)
     let grouped = walk.seen.category.grouped()
     for e in entries {
         if walk.stopped { return }
-        let child = "${dir}\\${e.name}"
+        let child = "${root.path}\\${e.name}"
         let veto: Option<core.Reason> = if twin(names, e.name) {
             .Some(.Unsafe)
-        } else if grouped && touched(guards.pending.view_of(), child) {
+        } else if restart_hits_entry(walk.seen.category, guards.pending.view_of(), child) {
             .Some(.Pending)
         } else {
             .None
@@ -20,14 +27,20 @@ priv fn scan_entries(mut walk: Walk, guards: Guards, dir: str, entries: [Entry],
         // The first-level folder's own times count for its group.
         walk.tainted = .None
         let group = core.Total.new()
-        if visit(mut walk, e, child, veto, mut group, mut skips) is .Descend {
-            walk_tree(mut walk, child, age_of(walk, e), mut group, mut skips, watch)
+        if visit(mut walk, root, e, veto, mut group, mut skips) is .Descend {
+            let first = Sub { name: e.name.clone(), age: age_of(walk, e) }
+            walk_tree(mut walk, root, first, mut group, mut skips, watch)
         }
         // A group cut short may hide something recent, so it counts for nothing.
         if grouped && walk.stopped { return }
-        if grouped && walk.tainted is .Some(why) {
-            group.disqualify(why)
-            skips.push(Skip { category: walk.seen.category, path: .Some(child.clone()), reason: why })
+        if grouped {
+            if walk.tainted is .Some(why) {
+                group.disqualify(why)
+                skips.push(Skip { category: walk.seen.category, path: .Some(child.clone()), reason: why })
+            } else {
+                // Only now is the group known to count.
+                found(mut walk, group.files, group.bytes)
+            }
         }
         total.add(group)
     }
@@ -35,39 +48,63 @@ priv fn scan_entries(mut walk: Walk, guards: Guards, dir: str, entries: [Entry],
 
 priv fn age_of(walk: Walk, e: Entry) -> core.Age { core.age(walk.now_s, e.created_s, e.modified_s, e.changed_s) }
 
-priv fn walk_tree(mut walk: Walk, start: str, start_age: core.Age, mut total: core.Total,
+priv fn found(mut walk: Walk, files: u64, bytes: u64) {
+    walk.seen.files = core.plus(walk.seen.files, files)
+    walk.seen.bytes = core.plus(walk.seen.bytes, bytes)
+}
+
+priv fn walk_tree(mut walk: Walk, root: Dir, first: Sub, mut total: core.Total,
     mut skips: Vec<Skip>, watch: Progress -> bool) needs { Disk } {
-    let dirs: Vec<str> = [start.clone()]
-    let ages: Vec<core.Age> = [start_age]
-    while (try dirs.pop()).ok() is .Some(dir) {
-        let age = (try ages.pop()).ok() ?? .Invalid
-        if !watch(walk.seen) {
-            walk.stopped = true
-            return
-        }
-        let entries: Vec<Entry> = []
-        try { entries = Disk.list(dir)? } catch {
-            // It was listed a moment ago, so it changed under us.
-            Fault.Missing => {
-                refuse(mut walk, mut total, .Changed, dir, mut skips)
-                continue
+    let frames: Vec<Frame> = []
+    enter(mut walk, root, first, mut frames, mut total, mut skips, watch)
+    while (try frames.pop()).ok() is .Some(frame) {
+        let here = frame
+        match (try here.subs.pop()).ok() {
+            .Some(sub) if !walk.stopped => {
+                let below: Vec<Frame> = []
+                enter(mut walk, here.dir, sub, mut below, mut total, mut skips, watch)
+                frames.push(move here)
+                while (try below.pop()).ok() is .Some(next) { frames.push(move next) }
             }
-            Fault.Refused { why } => {
-                refuse(mut walk, mut total, why, dir, mut skips)
-                continue
-            }
-        }
-        if entries.is_empty() { empty_dir(mut walk, dir, age, mut total, mut skips) }
-        let names = lower_names(entries)
-        for e in entries {
-            let child = "${dir}\\${e.name}"
-            let veto: Option<core.Reason> = if twin(names, e.name) { .Some(.Unsafe) } else { .None }
-            if visit(mut walk, e, child, veto, mut total, mut skips) is .Descend {
-                dirs.push(move child)
-                ages.push(age_of(walk, e))
-            }
+            _ => Disk.close(here.dir),
         }
     }
+}
+
+/// Opens one directory, accounts for everything in it and leaves a frame for what is below.
+priv fn enter(mut walk: Walk, parent: Dir, sub: Sub, mut frames: Vec<Frame>,
+    mut total: core.Total, mut skips: Vec<Skip>, watch: Progress -> bool) needs { Disk } {
+    if !watch(walk.seen) {
+        walk.stopped = true
+        return
+    }
+    let path = "${parent.path}\\${sub.name}"
+    // It was listed a moment ago, so a missing one changed under us.
+    let dir: Dir = try { Disk.open_dir(parent, sub.name)? } catch {
+        Fault.Missing => return refuse(mut walk, mut total, .Changed, path, mut skips),
+        Fault.Refused { why } => return refuse(mut walk, mut total, why, path, mut skips),
+    }
+    let entries: Vec<Entry> = []
+    try { entries = Disk.list(dir)? } catch {
+        Fault.Missing => {
+            Disk.close(dir)
+            return refuse(mut walk, mut total, .Changed, path, mut skips)
+        }
+        Fault.Refused { why } => {
+            Disk.close(dir)
+            return refuse(mut walk, mut total, why, path, mut skips)
+        }
+    }
+    if entries.is_empty() { empty_dir(mut walk, path, sub.age, mut total, mut skips) }
+    let names = lower_names(entries)
+    let subs: Vec<Sub> = []
+    for e in entries {
+        let veto: Option<core.Reason> = if twin(names, e.name) { .Some(.Unsafe) } else { .None }
+        if visit(mut walk, dir, e, veto, mut total, mut skips) is .Descend {
+            subs.push(Sub { name: e.name.clone(), age: age_of(walk, e) })
+        }
+    }
+    frames.push(Frame { dir: move dir, subs: move subs })
 }
 
 /// An empty directory below a root is an item of its own, with the same age rule.
@@ -109,8 +146,8 @@ priv fn twin(names: Map<str, bool>, name: str) -> bool {
     !(names.get_cloned(std.text.lower(name)) == .Some(false))
 }
 
-/// Accounts for one entry and returns what was decided. A veto keeps the entry out.
-priv fn visit(mut walk: Walk, e: Entry, path: str, veto: Option<core.Reason>,
+/// Accounts for one entry of `dir` and returns what was decided. A veto keeps it out.
+priv fn visit(mut walk: Walk, dir: Dir, e: Entry, veto: Option<core.Reason>,
     mut total: core.Total, mut skips: Vec<Skip>) -> core.Verdict needs { Disk } {
     let age = age_of(walk, e)
     let judged = core.judge(walk.seen.category, e.name, e.shape, age)
@@ -118,8 +155,9 @@ priv fn visit(mut walk: Walk, e: Entry, path: str, veto: Option<core.Reason>,
         .Some(why) if judged is .Count || judged is .Descend => .Skip(why),
         _ => judged,
     }
+    let path = "${dir.path}\\${e.name}"
     match verdict {
-        .Count => count(mut walk, e.bytes, path, mut total, mut skips),
+        .Count => count(mut walk, dir, e, mut total, mut skips),
         .Link => {
             total.links = core.plus(total.links, 1)
             note(mut walk, .Unsafe, path, mut skips)
@@ -137,13 +175,16 @@ priv fn visit(mut walk: Walk, e: Entry, path: str, veto: Option<core.Reason>,
 }
 
 /// Counts an eligible file, after checking it has no other name and no extra stream.
-priv fn count(mut walk: Walk, bytes: u64, path: str, mut total: core.Total, mut skips: Vec<Skip>)
+priv fn count(mut walk: Walk, dir: Dir, e: Entry, mut total: core.Total, mut skips: Vec<Skip>)
     needs { Disk } {
-    try { Disk.plain(path)? } catch {
+    let grouped = walk.seen.category.grouped()
+    // The group is already out: nothing more about it needs opening.
+    if grouped && walk.tainted is .Some(_) { return total.count(e.bytes) }
+    let path = "${dir.path}\\${e.name}"
+    try { Disk.plain(dir, e.name)? } catch {
         Fault.Missing => return refuse(mut walk, mut total, .Changed, path, mut skips),
         Fault.Refused { why } => return refuse(mut walk, mut total, why, path, mut skips),
     }
-    total.count(bytes)
-    walk.seen.files = core.plus(walk.seen.files, 1)
-    walk.seen.bytes = core.plus(walk.seen.bytes, bytes)
+    total.count(e.bytes)
+    if !grouped { found(mut walk, 1, e.bytes) }
 }

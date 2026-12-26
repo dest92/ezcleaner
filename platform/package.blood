@@ -1,11 +1,14 @@
 Package {
     name: "platform"
-    caps: [.Fs, .Env, .Clock]
-    test_caps: [.Process, .Scheduler]
+    caps: [.Fs, .Clock]
+    test_caps: [.Env, .Process, .Scheduler]
     deps: [Dep { name: "core" }]
     ffi: Ffi {
         symbols: [
             "CreateFileW",
+            "ez_open_at",
+            "GetTickCount64",
+            "GetTokenInformation",
             "CloseHandle",
             "GetFileInformationByHandleEx",
             "GetFinalPathNameByHandleW",
@@ -27,6 +30,9 @@ Package {
             "RegEnumValueW",
             "RegCloseKey",
         ]
-        windows: Link { libs: ["kernel32", "advapi32", "userenv", "shell32", "ole32"] }
+        windows: Link {
+            c_sources: ["native/open.c"]
+            libs: ["kernel32", "advapi32", "userenv", "shell32", "ole32", "ntdll"]
+        }
     }
 }

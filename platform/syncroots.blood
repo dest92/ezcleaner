@@ -18,12 +18,12 @@ priv fn registered_roots() -> Vec<str> needs { Advapi32 } fails { Unreadable } {
     let name: Vec<u16> = Vec.filled<u16>(NAME_UNITS, 0)
     let index: u32 = 0
     loop {
-        let units = Cell { value: NAME_UNITS }
+        let units = Dword { value: NAME_UNITS.to_u32() }
         let code = Advapi32.subkey(manager, index, mut name, mut units, 0, 0, 0, 0)
         // ERROR_NO_MORE_ITEMS
         if code == 259 { break }
-        if code != 0 || units.value >= NAME_UNITS { fail Unreadable {} }
-        let provider = try { std.utf16.utf16_to_utf8_strict(name.view_of()[0..units.value])? } catch {
+        if code != 0 || units.value.to_u64() >= NAME_UNITS { fail Unreadable {} }
+        let provider = try { std.utf16.utf16_to_utf8_strict(name.view_of()[0..units.value.to_u64()])? } catch {
             std.Malformed { .. } => { fail Unreadable {} }
         }
         user_paths("${MANAGER}\\${provider}\\UserSyncRoots", mut out)?
@@ -55,13 +55,13 @@ priv fn user_paths(path: str, mut out: Vec<str>) needs { Advapi32 } fails { Unre
     let data: Vec<u8> = Vec.filled<u8>(DATA_BYTES, 0)
     let index: u32 = 0
     loop {
-        let units = Cell { value: NAME_UNITS }
-        let kind = Cell {}
-        let size = Cell { value: DATA_BYTES }
+        let units = Dword { value: NAME_UNITS.to_u32() }
+        let kind = Dword {}
+        let size = Dword { value: DATA_BYTES.to_u32() }
         let code = Advapi32.value(key, index, mut name, mut units, 0, mut kind, mut data, mut size)
         if code == 259 { break }
-        if code != 0 || size.value > DATA_BYTES { fail Unreadable {} }
-        out.push(tree_path(kind.value, data.view_of()[0..size.value])?)
+        if code != 0 || size.value.to_u64() > DATA_BYTES { fail Unreadable {} }
+        out.push(tree_path(kind.value.to_u64(), data.view_of()[0..size.value.to_u64()])?)
         index += 1
     }
 }

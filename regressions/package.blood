@@ -2,6 +2,7 @@ Package {
     name: "regressions"
     caps: []
     ffi: Ffi { symbols: [] }
-    test_caps: [.Fs, .Env, .Clock]
+    // .Process: the NTFS evals make junctions and attributes with cmd.exe, inside a TempDir.
+    test_caps: [.Fs, .Env, .Clock, .Process]
     test_deps: [Dep { name: "core" }, Dep { name: "platform", caps: [.Fs, .Env, .Clock], allow_ffi: true }]
 }

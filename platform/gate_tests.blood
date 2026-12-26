@@ -11,7 +11,7 @@ priv fn allowed() -> Vec<str> {
         "OpenProcessToken", "GetUserProfileDirectoryW", "SHGetKnownFolderPath", "CoTaskMemFree",
         "lstrcpynW", "CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW",
         "RegGetValueW", "RegOpenKeyExW", "RegEnumKeyExW",
-        "RegEnumValueW", "RegCloseKey"]
+        "RegEnumValueW", "RegCloseKey", "ez_open_at", "GetTickCount64", "GetTokenInformation"]
 }
 
 priv const BANNED: [str; 16] = ["Fs.write", "sys.write", "remove", "unlink", "rename",
@@ -67,6 +67,7 @@ test "gate: foreign functions are declared in one file and handles only list" {
     provide { std.sys.Host } {
         let declaring: u64 = 0
         let opening: u64 = 0
+        let relative: u64 = 0
         let files: u64 = 0
         for pkg in ["core", "platform"] {
             for text in sources(pkg)? {
@@ -74,17 +75,16 @@ test "gate: foreign functions are declared in one file and handles only list" {
                 if text.contains("extern service") { declaring += 1 }
                 // Every call, not every file: each one is pinned to its flags below.
                 for _piece in text.split("Kernel32.create_file(") { opening += 1 }
+                for _piece in text.split("Kernel32.open_at(") { relative += 1 }
             }
         }
         // A split gives one piece more than there are calls, for each of the sources.
-        assert declaring == 1 && opening == files + 3
-        let disk = std.sys.Fs.read_text("platform/disk.blood")?
+        assert declaring == 1 && opening == files + 2 && relative == files + 1
+        let handles = std.sys.Fs.read_text("platform/handles.blood")?.replace("\r\n", "\n")
         for line in ["const LIST_ACCESS: u32 = 1\n", "const OPEN_EXISTING: u32 = 3\n",
             "const OPEN_FLAGS: u32 = 0x0230_0000\n",
-            "create_file(wide.view_of(), LIST_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, OPEN_FLAGS, 0)",
-            "const ATTRIBUTES: u32 = 0x80\n",
-            "create_file(wide.view_of(), ATTRIBUTES, SHARE_ALL, 0, OPEN_EXISTING, OPEN_FLAGS, 0)"] {
-            assert disk.replace("\r\n", "\n").contains(line)
+            "create_file(wide.view_of(), LIST_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, OPEN_FLAGS, 0)"] {
+            assert handles.contains(line)
         }
         let sync = std.sys.Fs.read_text("platform/syncroots.blood")?.replace("\r\n", "\n")
         assert sync.contains("const KEY_ACCESS: u32 = 0x2_0119\n")
@@ -93,6 +93,28 @@ test "gate: foreign functions are declared in one file and handles only list" {
         for line in ["const ID_ACCESS: u32 = 0x80\n", "const ID_FLAGS: u32 = 0x0210_0000\n",
             "create_file(wide.view_of(), ID_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, ID_FLAGS, 0)"] {
             assert ids.contains(line)
+        }
+    }
+}
+
+test "gate: the one C file opens and only reads" {
+    provide { std.sys.Host } {
+        assert std.sys.Fs.list("platform/native")?.len() == 1
+        assert std.sys.Fs.read_text("platform/package.blood")?.contains("c_sources: [\"native/open.c\"]")
+        let c = std.sys.Fs.read_text("platform/native/open.c")?.replace("\r\n", "\n")
+        for line in ["ACCESS_MASK access = FILE_READ_ATTRIBUTES | SYNCHRONIZE;\n",
+            "access |= FILE_LIST_DIRECTORY;\n", "FILE_SHARE_DELETE, FILE_OPEN, options, NULL, 0);\n"] {
+            assert c.contains(line)
+        }
+        // One call that opens, and nothing that could create, write or remove.
+        let calls: u64 = 0
+        for _piece in c.split("NtCreateFile(") { calls += 1 }
+        assert calls == 2
+        for bad in ["GENERIC_", "MAXIMUM_ALLOWED", "FILE_WRITE", "FILE_APPEND", "WRITE_", "| DELETE",
+            "= DELETE", "FILE_CREATE", "FILE_OVERWRITE", "FILE_SUPERSEDE", "FILE_OPEN_IF",
+            "FILE_DELETE", "NtSet", "NtDelete", "NtWrite", "DeleteFile", "MoveFile", "SetFile",
+            "RemoveDirectory", "LoadLibrary", "GetProcAddress"] {
+            assert !c.contains(bad)
         }
     }
 }

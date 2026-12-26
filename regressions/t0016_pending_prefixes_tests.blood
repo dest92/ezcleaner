@@ -3,7 +3,7 @@
 /// literally leaves Temp alone only when what precedes the doubt is elsewhere.
 namespace regressions.t0016
 
-priv fn pending(listed: str) -> bool fails { platform.NoFolder } {
+priv fn pending(listed: str) -> bool fails { platform.NoFolder, platform.Blocked } {
     let temp: str = "${regressions.scan.LOCAL}\\Temp"
     let report = regressions.scan.report([
         regressions.scan.Node { dir: temp.clone(), name: "g", shape: .Dir },

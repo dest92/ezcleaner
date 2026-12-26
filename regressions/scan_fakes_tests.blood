@@ -12,13 +12,19 @@ pub struct Node {
     pub at: u64 = OLD_S
 }
 
-priv layer platform.Disk.Script(nodes: view Vec<Node>): platform.Disk {
-    fn resolve(root: str) -> str fails { platform.Fault } { root.clone() }
+pub layer platform.Disk.Script(nodes: view Vec<Node>): platform.Disk {
+    fn open_root(root: str) -> platform.Dir fails { platform.Fault } {
+        platform.Dir { handle: 0, path: root.clone() }
+    }
 
-    fn list(dir: str) -> Vec<platform.Entry> fails { platform.Fault } {
+    fn open_dir(parent: platform.Dir, name: str) -> platform.Dir fails { platform.Fault } {
+        platform.Dir { handle: 0, path: "${parent.path}\\${name}" }
+    }
+
+    fn list(dir: platform.Dir) -> Vec<platform.Entry> fails { platform.Fault } {
         let out: Vec<platform.Entry> = []
         for n in nodes.view_of() {
-            if n.dir == dir {
+            if n.dir == dir.path {
                 out.push(platform.Entry {
                     name: n.name.clone(), shape: n.shape, bytes: 1, created_s: n.at, modified_s: n.at,
                     changed_s: n.at
@@ -28,10 +34,14 @@ priv layer platform.Disk.Script(nodes: view Vec<Node>): platform.Disk {
         out
     }
 
-    fn plain(_file: str) fails { platform.Fault } { () }
+    fn plain(_dir: platform.Dir, name: str) fails { platform.Fault } {
+        if name.starts_with("linked") { fail platform.Fault.Refused(.Unsafe) }
+    }
+
+    fn close(_dir: platform.Dir) { () }
 }
 
-priv layer platform.Folders.Script: platform.Folders {
+pub layer platform.Folders.Script: platform.Folders {
     fn known(f: platform.Folder, _fallback: bool) -> str fails { platform.NoFolder } {
         match f {
             .Local => LOCAL.clone(),
@@ -44,7 +54,7 @@ priv layer platform.Folders.Script: platform.Folders {
 }
 
 /// `busy` runs and `listed` is pending.
-priv layer platform.Machine.Script(busy: str, listed: str): platform.Machine {
+pub layer platform.Machine.Script(busy: str, listed: str): platform.Machine {
     fn running() -> Vec<str> fails { platform.Unreadable } { [busy.clone()] }
 
     fn pending() -> Vec<platform.Target> fails { platform.Unreadable } {
@@ -53,11 +63,13 @@ priv layer platform.Machine.Script(busy: str, listed: str): platform.Machine {
     }
 
     fn sync_roots() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn ticks_ms() -> u64 { 0 }
+    fn elevated() -> bool fails { platform.Unreadable } { false }
 
     fn lineage(_dir: str) -> Vec<platform.FileId> fails { platform.Fault } { fail platform.Fault.Missing }
 }
 
-priv layer std.sys.Clock.Script: std.sys.Clock {
+pub layer std.sys.Clock.Script: std.sys.Clock {
     fn now() -> u64 { 0 }
     fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: (NOW_S * 1_000_000_000).to_i64() } }
     fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
@@ -66,13 +78,22 @@ priv layer std.sys.Clock.Script: std.sys.Clock {
 
 /// Scans one category with `busy` running and `listed` pending.
 pub fn report(nodes: Vec<Node>, c: core.Category, busy: str, listed: str) -> platform.Report
-    fails { platform.NoFolder } {
+    fails { platform.NoFolder, platform.Blocked } {
     provide { platform.Disk.Script(nodes), platform.Folders.Script, std.sys.Clock.Script,
         platform.Machine.Script(busy, listed) } {
-        platform.scan(platform.roots()?, [c], { _p => true })
+        platform.scan(platform.roots()?, [c], { _p => true })?
     }
 }
 
-pub fn temp_total(nodes: Vec<Node>) -> core.Total fails { platform.NoFolder } {
+pub fn temp_total(nodes: Vec<Node>) -> core.Total fails { platform.NoFolder, platform.Blocked } {
     report(nodes, .Temp, "", "")?.found[0].total.clone()
+}
+
+/// Scans Temp with `watch`.
+pub fn watched(nodes: Vec<Node>, watch: platform.Progress -> bool) -> platform.Report
+    fails { platform.NoFolder, platform.Blocked } {
+    provide { platform.Disk.Script(nodes), platform.Folders.Script, std.sys.Clock.Script,
+        platform.Machine.Script("", "") } {
+        platform.scan(platform.roots()?, [.Temp], watch)?
+    }
 }

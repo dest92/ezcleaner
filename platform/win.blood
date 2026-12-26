@@ -1,4 +1,4 @@
-/// Every Win32 import. All of them only read: nothing here can change a file.
+/// Every C import. All of them only read: nothing here can change a file.
 namespace platform
 
 /// A 64-bit out parameter.
@@ -6,12 +6,21 @@ namespace platform
 pub struct Cell { pub value: u64 = 0 }
 
 // Shareable: the scan runs on a worker, these calls are thread-safe and the error code is per thread.
+/// A 32-bit out parameter.
+@repr(C) @derive(Copy)
+pub struct Dword { pub value: u32 = 0 }
+
 /// Listing and path queries on handles opened for reading.
 pub shareable extern service Kernel32 {
     fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64,
         disposition: u32, flags: u32, template: u64) -> i64 = "CreateFileW";
     fn close(handle: i64) -> i32 = "CloseHandle";
-    fn info(handle: i64, class: u32, mut out: [u8]) -> i32 = "GetFileInformationByHandleEx";
+    // Words, not bytes: the records need 8-byte alignment.
+    fn info(handle: i64, class: u32, @ptr mut out: [u64], bytes: u32) -> i32
+        = "GetFileInformationByHandleEx";
+    // In native/open.c.
+    fn open_at(parent: i64, @ptr name: [u16], units: u64, file: i32) -> i64 = "ez_open_at";
+    fn ticks_ms() -> u64 = "GetTickCount64";
     fn final_path(handle: i64, @ptr mut out: [u16], units: u32, flags: u32) -> u32
         = "GetFinalPathNameByHandleW";
     fn volume(handle: i64, label: u64, label_units: u32, serial: u64, component: u64, flags: u64,
@@ -28,13 +37,13 @@ pub shareable extern service Kernel32 {
 /// Reading the registry. There is no binding that writes.
 pub shareable extern service Advapi32 {
     fn registry_value(key: i64, @ptr sub: [u16], @ptr name: [u16], flags: u32, kind: u64,
-        @ptr mut data: [u8], mut size: Cell) -> i32 = "RegGetValueW";
+        @ptr mut data: [u8], mut size: Dword) -> i32 = "RegGetValueW";
     fn open_key(key: i64, @ptr sub: [u16], options: u32, access: u32, mut out: Cell) -> i32
         = "RegOpenKeyExW";
-    fn subkey(key: u64, index: u32, @ptr mut name: [u16], mut units: Cell, reserved: u64,
+    fn subkey(key: u64, index: u32, @ptr mut name: [u16], mut units: Dword, reserved: u64,
         class: u64, class_units: u64, written: u64) -> i32 = "RegEnumKeyExW";
-    fn value(key: u64, index: u32, @ptr mut name: [u16], mut units: Cell, reserved: u64,
-        mut kind: Cell, @ptr mut data: [u8], mut size: Cell) -> i32 = "RegEnumValueW";
+    fn value(key: u64, index: u32, @ptr mut name: [u16], mut units: Dword, reserved: u64,
+        mut kind: Dword, @ptr mut data: [u8], mut size: Dword) -> i32 = "RegEnumValueW";
     fn close_key(key: u64) -> i32 = "RegCloseKey";
 }
 
@@ -47,8 +56,11 @@ pub shareable extern service Shell32 {
 /// The profile directory of the process token.
 pub shareable extern service Userenv {
     fn open_token(process: i64, access: u32, mut token: Cell) -> i32 = "OpenProcessToken";
-    fn profile_dir(token: u64, @ptr mut out: [u16], mut units: Cell) -> i32 = "GetUserProfileDirectoryW";
+    fn profile_dir(token: u64, @ptr mut out: [u16], mut units: Dword) -> i32 = "GetUserProfileDirectoryW";
+    fn token_info(token: u64, class: u32, @ptr mut out: [u8], bytes: u32, mut size: Dword) -> i32
+        = "GetTokenInformation";
 }
 
 /// Real Windows: provide this bundle once in `main`.
-pub bundle Windows = { Kernel32, Advapi32, Shell32, Userenv, Disk.Win, Folders.Win, Machine.Win }
+pub bundle Windows = { Kernel32, Advapi32, Shell32, Userenv, Volumes.Win, Disk.Win, Folders.Win,
+    Machine.Win }
