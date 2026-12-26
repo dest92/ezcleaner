@@ -1,0 +1,58 @@
+/// STAND-IN. The types of `core` and `platform` from docs/architecture.md, field by field, until
+/// those packages have them. Then delete this file and rename them in report.blood and
+/// sample.blood; the screens name none of them.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Category { Temp, Browser, App, Shader, Thumbnails, Nuget }
+
+@derive(Copy, Eq, Show)
+pub enum Owner { Chrome, Edge, Discord, Nuget, Dotnet, MsBuild, VisualStudio }
+
+@derive(Copy, Eq, Show)
+pub enum Reason { Unsafe, Busy, Recent, Pending, Active, Changed, Clock, Personal, Denied, Io }
+
+@derive(Copy, Eq)
+pub struct Ticket {
+    priv hi: u64
+    priv lo: u64
+}
+
+pub struct Row {
+    pub category: app.Category
+    pub path: str
+    pub bytes: u64
+}
+
+pub struct Skip {
+    pub category: app.Category
+    /// None when the whole category was skipped.
+    pub path: Option<str>
+    pub reason: app.Reason
+    /// The program to close, when `reason` is `Active` and it is known.
+    pub close: Option<app.Owner>
+}
+
+pub struct Preview {
+    pub ticket: Option<app.Ticket>
+    pub rows: Vec<app.Row>
+    pub skipped: Vec<app.Skip>
+    /// Rows a crash left unresolved in an earlier run.
+    pub unknown: u64
+}
+
+pub enum Outcome {
+    Requested
+    Skipped { reason: app.Reason }
+    Unknown
+    Unattempted
+}
+
+@derive(Copy, Eq, Show)
+pub enum Blocked { Elevated, Running, Journal, Clock, Ticket }
+
+pub struct Done {
+    /// One per row of the preview, in its order.
+    pub outcomes: Vec<app.Outcome>
+    pub stopped: Option<app.Blocked>
+}

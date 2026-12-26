@@ -70,14 +70,36 @@ uint64_t ez_render_in_software(void) {
     return SetEnvironmentVariableW(L"BLOOD_UI_FORCE_WARP", L"1") ? 1 : 0;
 }
 
+// No wait is longer than this, so a clock that misbehaves cannot freeze the window.
+#define WAIT_MAX_MS 100
+
+static HANDLE timer;
+static HICON icons[2];
+
+// Sleeps for `ns`, rounded up to whole ms, or until there is input.
+void ez_wait_plain(uint64_t ns) {
+    uint64_t ms = ns / 1000000 + (ns % 1000000 != 0);
+    (void)MsgWaitForMultipleObjectsEx(0, NULL, ms < WAIT_MAX_MS ? (DWORD)ms : WAIT_MAX_MS, QS_INPUT, MWMO_INPUTAVAILABLE);
+}
+
 // Sleeps for `ns` or until there is input, so pacing frames never delays a click. The plain
-// timeouts of Windows are only good to 16 ms, a whole frame, hence the precise timer.
+// timeouts of Windows are only good to 16 ms, a whole frame, hence the precise timer. Without it
+// (before Windows 10 1803, or out of handles) the plain wait paces frames less evenly.
 void ez_wait_for_input(uint64_t ns) {
-    static HANDLE timer;
     if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     LARGE_INTEGER due = { .QuadPart = -(LONGLONG)(ns / 100) };
-    if (!timer || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) return;
-    (void)MsgWaitForMultipleObjectsEx(1, &timer, 100, QS_INPUT, MWMO_INPUTAVAILABLE);
+    if (!timer || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) { ez_wait_plain(ns); return; }
+    (void)MsgWaitForMultipleObjectsEx(1, &timer, WAIT_MAX_MS, QS_INPUT, MWMO_INPUTAVAILABLE);
+}
+
+// Frees the timer and the icons. Call it once the window is closed: Windows does not copy icons.
+void ez_release(void) {
+    if (timer) (void)CloseHandle(timer);
+    timer = NULL;
+    for (int i = 0; i < 2; i++) {
+        if (icons[i]) (void)DestroyIcon(icons[i]);
+        icons[i] = NULL;
+    }
 }
 
 // The Windows "animation effects" setting. Read only; on if it cannot be read.
@@ -99,8 +121,10 @@ static BOOL CALLBACK dress(HWND window, LPARAM unused) {
     (void)DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &paper, sizeof paper);
     (void)DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &paper, sizeof paper);
     (void)SetWindowThemeAttribute(window, WTA_NONCLIENT, &bare, sizeof bare);
-    SendMessageW(window, WM_SETICON, ICON_SMALL, (LPARAM)icon(ICON_SMALL_PNG, sizeof ICON_SMALL_PNG, 16));
-    SendMessageW(window, WM_SETICON, ICON_BIG, (LPARAM)icon(ICON_BIG_PNG, sizeof ICON_BIG_PNG, 48));
+    if (!icons[0]) icons[0] = icon(ICON_SMALL_PNG, sizeof ICON_SMALL_PNG, 16);
+    if (!icons[1]) icons[1] = icon(ICON_BIG_PNG, sizeof ICON_BIG_PNG, 48);
+    SendMessageW(window, WM_SETICON, ICON_SMALL, (LPARAM)icons[0]);
+    SendMessageW(window, WM_SETICON, ICON_BIG, (LPARAM)icons[1]);
     return TRUE;
 }
 

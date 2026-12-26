@@ -64,3 +64,13 @@ test "t0022 nothing gets through a guard that was not opened or a release outsid
     g.press(OPENED + 600 * MS)
     assert !g.release(false) && !g.release(true)
 }
+
+test "t0022 a press from before the wait is over is refused even as the first of its sequence" {
+    let g = core.Guard.open(OPENED)
+    // An older press moves the start of the sequence back, so only the wait can refuse the next.
+    g.press(OPENED - 1_000 * MS)
+    let _ = g.release(true)
+    g.wake(OPENED + 600 * MS)
+    g.press(OPENED + 200 * MS)
+    assert !g.release(true)
+}

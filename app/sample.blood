@@ -2,8 +2,8 @@
 /// file was read from the machine. Replace it when `platform` reports real values.
 namespace app
 
-pub struct Category {
-    pub name: str
+pub struct Choice {
+    pub category: app.Category
     pub mb: u64
     pub selected: bool
 }
@@ -24,13 +24,14 @@ pub struct Tweak {
 pub const CATEGORY_COUNT: u64 = 6
 pub const TWEAK_COUNT: u64 = 4
 
-pub const CATEGORIES: [app.Category; 6] = [
-    app.Category { name: "navegadores", mb: 1640, selected: true },
-    app.Category { name: "temporales", mb: 920, selected: true },
-    app.Category { name: "caché de gráficos", mb: 610, selected: true },
-    app.Category { name: "nuget", mb: 480, selected: false },
-    app.Category { name: "discord", mb: 170, selected: true },
-    app.Category { name: "miniaturas", mb: 60, selected: true },
+/// In the order of the first screen and of every list.
+pub const CATEGORIES: [app.Choice; 6] = [
+    app.Choice { category: .Browser, mb: 1640, selected: true },
+    app.Choice { category: .Temp, mb: 920, selected: true },
+    app.Choice { category: .Shader, mb: 610, selected: true },
+    app.Choice { category: .Nuget, mb: 480, selected: false },
+    app.Choice { category: .App, mb: 170, selected: true },
+    app.Choice { category: .Thumbnails, mb: 60, selected: true },
 ]
 
 pub const EXTRAS: [app.Extra; 5] = [
@@ -50,7 +51,3 @@ pub const TWEAKS: [app.Tweak; 4] = [
     app.Tweak { name: "modo oscuro", enabled: false, flipped: true },
     app.Tweak { name: "aceleración del mouse", enabled: true, flipped: false },
 ]
-
-pub const OPEN_APP_NOTE: str = "discord está abierto. se omite hasta que lo cierres."
-pub const KEPT: str = "14 archivos quedaron como estaban."
-pub const KEPT_WHY: str = "11 en uso. 3 cambiaron desde el análisis."
