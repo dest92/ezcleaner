@@ -7,7 +7,7 @@ priv fn put(mut tree: Map<str, Vec<Node>>, path: str, move nodes: Vec<Node>) {
 /// Scans the scripted tree and returns the totals of one category.
 priv fn measure(tree: Map<str, Vec<Node>>, faults: Map<str, core.Reason>, c: core.Category) -> core.Total
     fails { NoFolder } {
-    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "C:\\Users\\u\\Documents", ""), std.sys.Clock.At(NOW_S) } {
+    provide { Disk.Fake(tree, faults), Machine.Quiet, Folders.Fake(L, "", "C:\\Users\\u\\Documents", ""), std.sys.Clock.At(NOW_S) } {
         let at = roots()?
         let report = scan(at, [c], { _p => true })
         assert !report.cancelled && report.found.len() == 1
@@ -109,7 +109,7 @@ test "cancelling stops before the next directory and drops the partial group" {
     put(mut tree, "${L}\\Temp\\g", [file("a"), dir("h")])
     put(mut tree, "${L}\\Temp\\g\\h", [file("b")])
     let faults: Map<str, core.Reason> = []
-    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S) } {
+    provide { Disk.Fake(tree, faults), Machine.Quiet, Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S) } {
         let at = roots()?
         let none = scan(at, [.Temp, .Shader], { _p => false })
         assert none.cancelled && none.found.len() == 1 && none.found[0].total.files == 0
@@ -128,11 +128,74 @@ test "progress counts files per category" {
     put(mut tree, "${L}\\Temp\\g\\h", [])
     let faults: Map<str, core.Reason> = []
     let seen: u64 = 0
-    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S) } {
+    provide { Disk.Fake(tree, faults), Machine.Quiet, Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S) } {
         let _ = scan(roots()?, [.Temp], { p =>
             seen = p.bytes
             p.category is .Temp
         })
     }
     assert seen == 10
+}
+
+/// One scan of the scripted tree with a scripted machine.
+priv fn look(tree: Map<str, Vec<Node>>, c: core.Category, procs: Vec<str>, listed: Vec<str>,
+    ids: Map<str, Vec<u64>>, broken: bool) -> Report fails { NoFolder } {
+    let faults: Map<str, core.Reason> = []
+    provide { Disk.Fake(tree, faults), Folders.Fake(L, "", "D:\\Docs", ""), std.sys.Clock.At(NOW_S),
+        Machine.Fake(procs, listed, ids, broken) } {
+        scan(roots()?, [c], { _p => true })
+    }
+}
+
+priv fn browser_tree() -> Map<str, Vec<Node>> {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data", [file("a")])
+    put(mut tree, "${L}\\Microsoft\\Edge\\User Data\\Default\\Cache\\Cache_Data", [file("b")])
+    tree
+}
+
+test "only the running owner's cache is left, and unknown processes leave every owned one" {
+    let edge = look(browser_tree(), .Browser, ["msedge.exe"], [], [], false)?
+    assert edge.found[0].total.files == 1 && edge.skipped.len() == 1
+    assert edge.skipped[0].app == .Some(.Edge)
+    let blind = look(browser_tree(), .Browser, [], [], [], true)?
+    assert blind.found[0].total.files == 0 && blind.skipped.len() == 2
+    assert blind.skipped[0].why is .Active && blind.skipped[0].app == .None
+    let shader: Map<str, Vec<Node>> = []
+    put(mut shader, "${L}\\D3DSCache", [file("s")])
+    assert look(shader, .Shader, [], [], [], true)?.found[0].total.files == 1
+}
+
+test "an unreadable pending list leaves Temp out and says why" {
+    let tree: Map<str, Vec<Node>> = []
+    put(mut tree, "${L}\\Temp", [file("a")])
+    let r = look(tree, .Temp, [], [], [], true)?
+    assert r.found[0].total.files == 0 && r.skipped.len() == 1 && r.skipped[0].why is .Pending
+}
+
+test "a pending operation on the root or above it covers everything" {
+    let both: Vec<str> = ["\\??\\${L}\\Temp", "\\??\\C:\\Users"]
+    for listed in both.view_of() {
+        let tree: Map<str, Vec<Node>> = []
+        put(mut tree, "${L}\\Temp", [file("a"), dir("g")])
+        put(mut tree, "${L}\\Temp\\g", [file("b")])
+        let r = look(tree, .Temp, [], [listed.clone()], [], false)?
+        assert r.found[0].total.files == 0 && r.found[0].total.skipped(.Pending) == 2
+    }
+}
+
+test "a personal folder that is the root under another spelling excludes it, both ways" {
+    let temp: str = "${L}\\Temp"
+    // The personal fake is `D:\\Docs`; the root is 2, below volume root 1. Personal is in
+    // turn the root itself, a folder inside it and its parent.
+    let cases: Vec<Vec<u64>> = [[2, 1], [3, 2, 1], [1]]
+    for chain in cases.view_of() {
+        let ids: Map<str, Vec<u64>> = []
+        ids.insert("D:\\Docs", [n for n in chain.view_of()])
+        ids.insert(temp.clone(), [2, 1])
+        let tree: Map<str, Vec<Node>> = []
+        put(mut tree, temp, [file("a")])
+        let r = look(tree, .Temp, [], [], ids, false)?
+        assert r.found[0].total.files == 0 && r.skipped[0].why is .Personal
+    }
 }

@@ -1,0 +1,94 @@
+/// Read-only facts about the running machine: processes, pending restart operations and
+/// the identity of directories.
+namespace platform
+
+/// The source could not be read, so whatever depends on it is skipped.
+@derive(Copy)
+pub struct Unreadable {}
+
+/// One end of a pending restart operation. `Rootless` has no known drive, and `Unknown`
+/// could be anything, so it overlaps every target.
+pub enum Target { At { path: str }, Rootless { tail: str }, Unknown }
+
+/// A directory, however it is spelled.
+@derive(Copy, Eq)
+pub struct FileId { pub volume: u64, pub high: u64, pub low: u64 }
+
+/// What the scan needs to know about the machine besides the directories.
+pub service Machine {
+    /// Image names of the running processes.
+    fn running() -> Vec<str> fails { Unreadable };
+    /// Every path Windows will change at the next restart.
+    fn pending() -> Vec<Target> fails { Unreadable };
+    /// Identity of `dir`, links followed, then of each directory above it.
+    fn lineage(dir: str) -> Vec<FileId> fails { Fault };
+}
+
+/// Parses one entry. Accepts `\??\`, `!\??\` and `*1\??\` in front of a drive path.
+pub fn pending_target(raw: str) -> Target {
+    let rest = after_marks(raw)
+    if rest.starts_with("\\??\\") { return nt_target(rest[4..].clone()) }
+    if rest.starts_with("\\Device\\") { return tail_after(rest[8..].clone(), 1) }
+    .Unknown
+}
+
+/// Drops the leading `!` and `*<digit>` flags.
+priv fn after_marks(raw: str) -> str {
+    let at = loop (i: u64 = 0) {
+        if i >= raw.len() { break i }
+        let c = raw.byte(i)
+        if c != '!' && c != '*' && !(c >= '0' && c <= '9') { break i }
+        continue(i + 1)
+    }
+    raw[at..].clone()
+}
+
+priv fn nt_target(p: str) -> Target {
+    if p.len() >= 3 && p.byte(1) == ':' && p.byte(2) == '\\' { return .At(p.clone()) }
+    // `Volume{..}\tail` names no drive; `UNC\server\share\tail` may loop back to this one.
+    if p.starts_with("Volume{") { return tail_after(p, 1) }
+    if p.starts_with("UNC\\") { return tail_after(p, 3) }
+    .Unknown
+}
+
+/// The path without its first `skip` components, still starting with a separator.
+priv fn tail_after(p: str, skip: u64) -> Target {
+    let seen: u64 = 0
+    for i in 0..p.len() {
+        if p.byte(i) == '\\' {
+            seen += 1
+            if seen == skip { return .Rootless(p[i..].clone()) }
+        }
+    }
+    .Unknown
+}
+
+/// Parses a `REG_MULTI_SZ`. Empty strings are the destinations of deletions.
+pub fn pending_targets(data: [u8]) -> Vec<Target> {
+    let out: Vec<Target> = []
+    let units: Vec<u16> = []
+    for i in 0..data.len() / 2 {
+        let unit = data[2 * i].to_u16() | (data[2 * i + 1].to_u16() << 8)
+        if unit != 0 {
+            units.push(unit)
+        } else if !units.is_empty() {
+            out.push(pending_target(std.utf16.utf16_to_utf8_lossy(units.view_of())))
+            units.clear()
+        }
+    }
+    if !units.is_empty() || data.len() % 2 != 0 { out.push(.Unknown) }
+    out
+}
+
+/// True when a restart operation could change `path` or something in it.
+pub fn touched(targets: [Target], path: str) -> bool {
+    for t in targets {
+        let hit = match t {
+            .At { path: p } => overlaps(path, p),
+            .Rootless { tail } => path.len() > 2 && overlaps(path[2..].clone(), tail),
+            .Unknown => true,
+        }
+        if hit { return true }
+    }
+    false
+}

@@ -1,0 +1,135 @@
+/// The machine as Windows reports it.
+namespace platform
+
+// TH32CS_SNAPPROCESS, sizeof PROCESSENTRY32W on x64 and the offset of its image name.
+priv const SNAP_PROCESSES: u32 = 2
+priv const ENTRY_BYTES: u64 = 568
+priv const EXE_AT: u64 = 44
+// HKEY_LOCAL_MACHINE, and RRF_RT_REG_MULTI_SZ | RRF_SUBKEY_WOW6464KEY.
+priv const LOCAL_MACHINE: i64 = -2_147_483_646
+priv const MULTI_SZ: u32 = 0x1_0020
+priv const PENDING_BYTES: u64 = 1_048_576
+// FILE_READ_ATTRIBUTES; FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL.
+priv const ID_ACCESS: u32 = 0x80
+priv const ID_FLAGS: u32 = 0x0210_0000
+
+pub layer Machine.Win: Machine needs { Kernel32, Advapi32 } {
+    fn running() -> Vec<str> fails { Unreadable } {
+        let h = Kernel32.snapshot(SNAP_PROCESSES, 0)
+        if h == -1 { fail Unreadable {} }
+        defer close_dir(h)
+        processes(h)?
+    }
+
+    fn pending() -> Vec<Target> fails { Unreadable } {
+        let all: Vec<Target> = []
+        for name in ["PendingFileRenameOperations", "PendingFileRenameOperations2"] {
+            for t in pending_value(name)? { all.push(long_target(t)) }
+        }
+        all
+    }
+
+    fn lineage(dir: str) -> Vec<FileId> fails { Fault } {
+        // Never probe a network path.
+        if !on_local_drive(dir) { fail Fault.Missing }
+        let h = open_followed(dir)?
+        defer close_dir(h)
+        let real = real_path(h)?
+        let ids: Vec<FileId> = [identity(h)?]
+        // The last byte is skipped, so a volume root is not its own parent.
+        let at = real.len() - 1
+        while at > 2 {
+            at -= 1
+            if real.byte(at) != '\\' { continue }
+            let up = open_followed(if at == 2 { "${real[0..2]}\\" } else { real[0..at].clone() })?
+            defer close_dir(up)
+            ids.push(identity(up)?)
+        }
+        ids
+    }
+}
+
+priv fn processes(h: i64) -> Vec<str> needs { Kernel32 } fails { Unreadable } {
+    let buf: Vec<u8> = Vec.filled<u8>(ENTRY_BYTES, 0)
+    buf[0] = (ENTRY_BYTES & 0xFF).to_u8()
+    buf[1] = (ENTRY_BYTES >> 8).to_u8()
+    let names: Vec<str> = []
+    let more = Kernel32.first_process(h, mut buf)
+    while more != 0 {
+        let units: Vec<u16> = []
+        for i in 0..(ENTRY_BYTES - EXE_AT) / 2 {
+            let at = EXE_AT + 2 * i
+            let unit = buf[at].to_u16() | (buf[at + 1].to_u16() << 8)
+            if unit == 0 { break }
+            units.push(unit)
+        }
+        names.push(std.utf16.utf16_to_utf8_lossy(units.view_of()))
+        more = Kernel32.next_process(h, mut buf)
+    }
+    // ERROR_NO_MORE_FILES: anything else means the list is incomplete.
+    if Kernel32.last_error() != 18 || names.is_empty() { fail Unreadable {} }
+    names
+}
+
+/// One value of the Session Manager key. A missing value is an empty list.
+priv fn pending_value(name: str) -> Vec<Target> needs { Advapi32 } fails { Unreadable } {
+    let key = std.sys.utf8_to_utf16_nul("SYSTEM\\CurrentControlSet\\Control\\Session Manager")
+    let value = std.sys.utf8_to_utf16_nul(name)
+    let data: Vec<u8> = Vec.filled<u8>(PENDING_BYTES, 0)
+    let size = Cell { value: PENDING_BYTES }
+    let code = Advapi32.registry_value(LOCAL_MACHINE, key.view_of(), value.view_of(), MULTI_SZ, 0,
+        mut data, mut size)
+    // ERROR_FILE_NOT_FOUND
+    if code == 2 { return [] }
+    if code != 0 || size.value > PENDING_BYTES { fail Unreadable {} }
+    pending_targets(data.view_of()[0..size.value])
+}
+
+priv fn on_local_drive(p: str) -> bool needs { Kernel32 } {
+    if p.len() < 3 || p.byte(1) != ':' || p.byte(2) != '\\' { return false }
+    let drive = std.sys.utf8_to_utf16_nul("${p[0..2]}\\")
+    let kind = Kernel32.drive_type(drive.view_of())
+    // Removable or fixed.
+    kind == 2 || kind == 3
+}
+
+/// Spells the existing part of a short 8.3 path in full; the rest is compared as written.
+priv fn long_target(t: Target) -> Target needs { Kernel32 } {
+    match t {
+        .At { path } => .At(long_path(path)),
+        .Rootless { tail } => .Rootless(tail.clone()),
+        .Unknown => .Unknown,
+    }
+}
+
+priv fn long_path(path: str) -> str needs { Kernel32 } {
+    if !path.contains("~") || !on_local_drive(path) { return path.clone() }
+    let end = path.len()
+    while end > 3 {
+        let head = std.sys.utf8_to_utf16_nul(path[0..end])
+        let buf: Vec<u16> = Vec.filled<u16>(32_768, 0)
+        let n = Kernel32.long_name(head.view_of(), mut buf, 32_768).to_u64()
+        if n > 0 && n < buf.len() {
+            return "${std.utf16.utf16_to_utf8_lossy(buf.view_of()[0..n])}${path[end..]}"
+        }
+        end = loop (i: u64 = end - 1) {
+            if i <= 2 || path.byte(i) == '\\' { break i }
+            continue(i - 1)
+        }
+    }
+    path.clone()
+}
+
+priv fn open_followed(dir: str) -> i64 needs { Kernel32 } fails { Fault } {
+    let wide = std.sys.utf8_to_utf16_nul("\\\\?\\${dir}")
+    let h = Kernel32.create_file(wide.view_of(), ID_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, ID_FLAGS, 0)
+    if h == -1 { fail fault(Kernel32.last_error()) }
+    h
+}
+
+/// FileIdInfo: the volume serial number and a 128-bit file ID.
+priv fn identity(h: i64) -> FileId needs { Kernel32 } fails { Fault } {
+    let data: Vec<u8> = Vec.filled<u8>(24, 0)
+    if Kernel32.info(h, 18, mut data) == 0 { fail fault(Kernel32.last_error()) }
+    FileId { volume: le(data.view_of(), 0, 8), low: le(data.view_of(), 8, 8), high: le(data.view_of(), 16, 8) }
+}

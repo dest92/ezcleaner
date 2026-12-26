@@ -1,7 +1,7 @@
-/// t0014: names that differ only in case cannot authorize a component (S04).
-namespace regressions.t0014
+/// t0019: names that differ only in case cannot authorize a component (S04).
+namespace regressions.t0019
 
-test "t0014 case twins are skipped, their neighbours are not" {
+test "t0019 case twins are skipped, their neighbours are not" {
     let temp: str = "${regressions.scan.LOCAL}\\Temp"
     let t = regressions.scan.temp_total([
         regressions.scan.Node { dir: temp.clone(), name: "a" },

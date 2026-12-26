@@ -1,6 +1,7 @@
 /// Gate: the scan build can only look. It reads the sources of `core` and `platform` and
-/// fails on anything able to delete, move, write, truncate or change attributes. The
-/// cleanup feature has to change this file on purpose, under review.
+/// fails on anything able to delete, move, write, truncate or change attributes. It is a
+/// tripwire against accidents, not a proof: it matches text and import names, so code can
+/// evade it on purpose. The cleanup feature has to change this file, under review.
 namespace platform
 
 /// Every C function that may be imported. All of them only read.
@@ -8,7 +9,8 @@ priv fn allowed() -> Vec<str> {
     ["CreateFileW", "CloseHandle", "GetFileInformationByHandleEx", "GetFinalPathNameByHandleW",
         "GetVolumeInformationByHandleW", "GetDriveTypeW", "GetLastError", "GetCurrentProcess",
         "OpenProcessToken", "GetUserProfileDirectoryW", "SHGetKnownFolderPath", "CoTaskMemFree",
-        "lstrcpynW"]
+        "lstrcpynW", "CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW",
+        "GetLongPathNameW", "RegGetValueW"]
 }
 
 priv const BANNED: [str; 16] = ["Fs.write", "sys.write", "remove", "unlink", "rename",
@@ -70,12 +72,17 @@ test "gate: foreign functions are declared in one file and handles only list" {
                 if text.contains("Kernel32.create_file(") { opening += 1 }
             }
         }
-        assert declaring == 1 && opening == 1
+        assert declaring == 1 && opening == 2
         let disk = std.sys.Fs.read_text("platform/disk.blood")?
         for line in ["const LIST_ACCESS: u32 = 1\n", "const OPEN_EXISTING: u32 = 3\n",
             "const OPEN_FLAGS: u32 = 0x0230_0000\n",
             "create_file(wide.view_of(), LIST_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, OPEN_FLAGS, 0)"] {
             assert disk.replace("\r\n", "\n").contains(line)
+        }
+        let ids = std.sys.Fs.read_text("platform/machine_win.blood")?.replace("\r\n", "\n")
+        for line in ["const ID_ACCESS: u32 = 0x80\n", "const ID_FLAGS: u32 = 0x0210_0000\n",
+            "create_file(wide.view_of(), ID_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, ID_FLAGS, 0)"] {
+            assert ids.contains(line)
         }
     }
 }

@@ -54,6 +54,37 @@ pub layer Folders.Fake(local: str, redirect: str, documents: str, onedrive: str)
     fn profile() -> str fails { NoFolder } { home_of(local) }
 }
 
+/// Nothing running, nothing pending, no identities.
+pub layer Machine.Quiet: Machine {
+    fn running() -> Vec<str> fails { Unreadable } { [] }
+    fn pending() -> Vec<Target> fails { Unreadable } { [] }
+    fn lineage(_dir: str) -> Vec<FileId> fails { Fault } { fail Fault.Missing }
+}
+
+/// `procs` running and `listed` pending; `broken` makes both unreadable. `ids` maps a path
+/// to the numbers of its identity and of the directories above it.
+pub layer Machine.Fake(procs: view Vec<str>, listed: view Vec<str>, ids: view Map<str, Vec<u64>>,
+    broken: bool): Machine {
+    fn running() -> Vec<str> fails { Unreadable } {
+        if broken { fail Unreadable {} }
+        [p.clone() for p in procs.view_of()]
+    }
+
+    fn pending() -> Vec<Target> fails { Unreadable } {
+        if broken { fail Unreadable {} }
+        [pending_target(raw) for raw in listed.view_of()]
+    }
+
+    fn lineage(dir: str) -> Vec<FileId> fails { Fault } {
+        if !ids.contains(dir) { fail Fault.Missing }
+        let out: Vec<FileId> = []
+        if ids.get_view(dir) is .Some(chain) {
+            for n in chain.view_of() { out.push(FileId { volume: 1, high: 0, low: n }) }
+        }
+        out
+    }
+}
+
 pub layer std.sys.Clock.At(seconds: u64): std.sys.Clock {
     fn now() -> u64 { 0 }
     fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: (seconds * 1_000_000_000).to_i64() } }

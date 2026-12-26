@@ -1,0 +1,26 @@
+/// t0016 (review 0010 B4): real pending restart entries start with `*1\??\` or `!\??\`.
+/// They are accepted, absent paths compare by components, and only an entry that could
+/// overlap a Temp group disqualifies it.
+namespace regressions.t0016
+
+priv fn skipped(listed: str) -> u64 fails { platform.NoFolder } {
+    let temp: str = "${regressions.scan.LOCAL}\\Temp"
+    let report = regressions.scan.report([
+        regressions.scan.Node { dir: temp.clone(), name: "g", shape: .Dir },
+        regressions.scan.Node { dir: "${temp}\\g", name: "old" },
+    ], .Temp, "", listed)?
+    report.found[0].total.skipped(.Pending)
+}
+
+test "t0016 every observed prefix disqualifies the group, stale or not" {
+    for mark in ["\\??\\", "!\\??\\", "*1\\??\\"] {
+        assert skipped("${mark}${regressions.scan.LOCAL}\\Temp\\g\\gone.dll")? == 1
+        assert skipped("${mark}C:\\Windows\\gone.dll")? == 0
+    }
+}
+
+test "t0016 an unparsable entry counts only when it could overlap" {
+    assert skipped("\\??\\Volume{1}\\Windows\\x")? == 0
+    assert skipped("\\??\\Volume{1}\\Users\\u\\AppData\\Local\\Temp\\g")? == 1
+    assert skipped("gibberish")? == 1
+}

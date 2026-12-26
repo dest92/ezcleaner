@@ -1,0 +1,30 @@
+namespace platform
+
+priv fn utf16(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for u in std.utf16.utf8_to_utf16(text).view_of() {
+        out.push((u & 0xFF).to_u8())
+        out.push((u >> 8).to_u8())
+    }
+    out
+}
+
+test "a pending list is split, empty destinations included" {
+    let all = pending_targets(utf16("\\??\\C:\\a\u{0}\u{0}*1\\??\\C:\\b\u{0}!\\??\\C:\\c\u{0}").view_of())
+    assert all.len() == 3
+    assert touched(all.view_of(), "C:\\a") && touched(all.view_of(), "c:\\B")
+    assert touched(all.view_of(), "C:\\c\\inside") && touched(all.view_of(), "C:\\")
+    assert !touched(all.view_of(), "C:\\ab") && !touched(all.view_of(), "D:\\a")
+    assert pending_targets(utf16("").view_of()).is_empty()
+}
+
+test "a cut off list could be anything" {
+    assert touched(pending_targets(utf16("\\??\\C:\\a").view_of()).view_of(), "D:\\z")
+}
+
+test "entries without a drive compare by their tail" {
+    for raw in ["\\??\\Volume{1}\\t\\x", "\\??\\UNC\\host\\c$\\t\\x", "\\Device\\HarddiskVolume2\\t\\x"] {
+        let one: Vec<Target> = [pending_target(raw)]
+        assert touched(one.view_of(), "C:\\t") && !touched(one.view_of(), "C:\\u")
+    }
+}

@@ -2,10 +2,15 @@
 namespace regressions.scan
 
 pub const LOCAL: str = "C:\\Users\\u\\AppData\\Local"
-const OLD_S: u64 = 1_900_000_000
-const NOW_S: u64 = 2_000_000_000
+pub const OLD_S: u64 = 1_900_000_000
+pub const NOW_S: u64 = 2_000_000_000
 
-pub struct Node { pub dir: str, pub name: str, pub shape: core.Shape = .File }
+pub struct Node {
+    pub dir: str
+    pub name: str
+    pub shape: core.Shape = .File
+    pub at: u64 = OLD_S
+}
 
 priv layer platform.Disk.Script(nodes: view Vec<Node>): platform.Disk {
     fn resolve(root: str) -> str fails { platform.Fault } { root.clone() }
@@ -15,7 +20,7 @@ priv layer platform.Disk.Script(nodes: view Vec<Node>): platform.Disk {
         for n in nodes.view_of() {
             if n.dir == dir {
                 out.push(platform.Entry {
-                    name: n.name.clone(), shape: n.shape, bytes: 1, created_s: OLD_S, modified_s: OLD_S
+                    name: n.name.clone(), shape: n.shape, bytes: 1, created_s: n.at, modified_s: n.at
                 })
             }
         }
@@ -35,6 +40,18 @@ priv layer platform.Folders.Script: platform.Folders {
     fn profile() -> str fails { platform.NoFolder } { "C:\\Users\\u" }
 }
 
+/// `busy` runs and `listed` is pending.
+priv layer platform.Machine.Script(busy: str, listed: str): platform.Machine {
+    fn running() -> Vec<str> fails { platform.Unreadable } { [busy.clone()] }
+
+    fn pending() -> Vec<platform.Target> fails { platform.Unreadable } {
+        if listed.is_empty() { return [] }
+        [platform.pending_target(listed)]
+    }
+
+    fn lineage(_dir: str) -> Vec<platform.FileId> fails { platform.Fault } { fail platform.Fault.Missing }
+}
+
 priv layer std.sys.Clock.Script: std.sys.Clock {
     fn now() -> u64 { 0 }
     fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: (NOW_S * 1_000_000_000).to_i64() } }
@@ -42,8 +59,15 @@ priv layer std.sys.Clock.Script: std.sys.Clock {
     fn sleep(_d: std.time.Duration) { () }
 }
 
-pub fn temp_total(nodes: Vec<Node>) -> core.Total fails { platform.NoFolder } {
-    provide { platform.Disk.Script(nodes), platform.Folders.Script, std.sys.Clock.Script } {
-        platform.scan(platform.roots()?, [.Temp], { _p => true }).found[0].total.clone()
+/// Scans one category with `busy` running and `listed` pending.
+pub fn report(nodes: Vec<Node>, c: core.Category, busy: str, listed: str) -> platform.Report
+    fails { platform.NoFolder } {
+    provide { platform.Disk.Script(nodes), platform.Folders.Script, std.sys.Clock.Script,
+        platform.Machine.Script(busy, listed) } {
+        platform.scan(platform.roots()?, [c], { _p => true })
     }
+}
+
+pub fn temp_total(nodes: Vec<Node>) -> core.Total fails { platform.NoFolder } {
+    report(nodes, .Temp, "", "")?.found[0].total.clone()
 }
