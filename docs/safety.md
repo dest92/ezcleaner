@@ -44,8 +44,8 @@ The scan opens files for attributes and directories for listing, and shares ever
 
 - It is literal when it is `\??\`, optionally preceded by `*` and digits, by `!`, or by both in that order, then a drive path whose components pass rule 5 and contain no `~`.
 - A literal entry overlaps a Temp group, another category's folder or a matching thumbnail file when it equals, contains or lies inside it, ignoring case, whether or not the entry exists. If it exists on a fixed drive, its final path is compared too. An overlap skips that group, folder or thumbnail.
-- Any other entry skips Temp if it has a `.` or `..` component. Otherwise it skips Temp unless its drive or a component before the doubtful part differs from the path of `L\Temp`, ignoring case.
-- A value that cannot be read, or is not `REG_MULTI_SZ`, skips Temp.
+- Any other entry skips every category if it has a `.` or `..` component. Otherwise it skips each category folder unless its drive or a component before the doubtful part differs from the path of that folder, ignoring case.
+- A value that cannot be read, or is not `REG_MULTI_SZ`, skips every category.
 
 ## Preview and consent
 
@@ -79,7 +79,9 @@ If a row of a Temp group is skipped, skip the rest of that group. Report each ro
 
 ## Journal
 
-`L\ezcleaner\journal` is a 1 MiB ring of fixed-size records, neither sparse nor compressed. It is filled and flushed when the app first starts, so a full disk can still be cleaned. It is held open without sharing while the app runs. Before use, require a regular single-link file with one stream, reached without links and owned by the user. Each record has a version, sequence, run, row, file ID, action, result and checksum, and no path. A batch never overwrites records of an unfinished one. After a crash, an intent without a result is **unknown** and is never replayed. A torn last record is reported as a gap, and a new journal starts in the same reserved space. Cleaning again always needs a new scan and confirmation.
+`L\ezcleaner\journal` is a 1 MiB ring of fixed-size records, neither sparse nor compressed. It is filled and flushed when the app first starts, so a full disk can still be cleaned. It is held open without sharing while the app runs. Before use, require a regular single-link file with one stream, reached without links and owned by the user. Each record has a version, sequence, run, row, file ID, action, result and checksum, and no path. A batch never overwrites records of an unfinished one. After a crash, an intent without a result is **unknown** and is never replayed. A torn last record is reported as a gap, and a new journal starts in the same reserved space. Unresolved rows and gaps are reported until the user's next confirmed clean, which starts the new run. Cleaning again always needs a new scan and confirmation.
+
+The app may offer to reset a damaged journal, with an explicit confirmation of its own. The reset passes the same file checks and overwrites the same open file, never deletes or replaces it by path, touches nothing else, and reports that the previous result is unknown. It never leads into a clean: a new scan and confirmation follow.
 
 ## Settings and startup entries
 

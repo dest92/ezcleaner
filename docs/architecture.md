@@ -56,21 +56,25 @@ pub struct Row { category: core.Category, path: str, bytes: u64 }
 pub struct Skip {
     category: core.Category, path: Option<str>, reason: core.Reason, close: Option<core.Owner>
 }
-pub struct Preview { ticket: Option<Ticket>, rows: Vec<Row>, skipped: Vec<Skip>, unknown: u64 }
+pub struct Preview { ticket: Option<Ticket>, rows: Vec<Row>, skipped: Vec<Skip>, past: Past }
+pub struct Past { unknown: u64, gap: bool }
 pub enum Outcome { Requested, Skipped { reason: core.Reason }, Unknown, Unattempted }
-@derive(Copy, Eq) pub enum Blocked { Elevated, Running, Journal, Clock, Ticket }
-pub struct Done { outcomes: Vec<Outcome>, stopped: Option<Blocked> }
+@derive(Copy, Eq) pub enum Stop { Elevated, Running, Journal, Clock, Ticket }
+pub struct Done { outcomes: Vec<Outcome>, stopped: Option<Stop> }
 pub service Cleaner {
-    fn scan(categories: [core.Category]) -> Preview fails { Blocked }
+    fn scan(categories: [core.Category], watch: Progress -> bool) -> Preview fails { Stop }
     fn cancel()
-    fn clean(t: Ticket) -> Done fails { Blocked }
+    fn clean(t: Ticket, go: () -> bool) -> Done fails { Stop }
+    fn damaged() -> Reset fails { Stop }
+    fn reset(r: Reset) fails { Stop }
 }
 ```
 
-- `scan` replaces the live preview, even when it fails. It gives no ticket when there are no rows. `unknown` counts rows a crash left unresolved.
+- `scan` replaces the live preview, even when it fails. It gives no ticket when there are no rows. `past` has the rows a crash left unresolved and whether records were lost. `watch` answers false to cancel.
 - `close` is set exactly when `reason` is `Active` and the program is known. With several owners, it names the first one found running.
 - `clean` takes no path. It fails only before the first deletion, with `Ticket` for one that is not live. Later stops go in `stopped`, with one outcome per row in order.
-- `cancel` voids the ticket. During a run it takes effect after the current row; the rest are `Unattempted`.
+- `cancel` voids the ticket. During a run, `go` answers false: that takes effect after the current row, and the rest are `Unattempted`.
+- `damaged` gives the one-use `Reset` for a damaged journal, and nothing for a sound one. A `Reset` cannot clean.
 - `app` turns enums into text, sends the ticket only on confirmation and cancels on dismissal.
 
 | `Reason` | Used for |
@@ -80,6 +84,8 @@ pub service Cleaner {
 | `Recent`, `Clock` | Under seven days; missing or future file time |
 | `Pending`, `Active` | Pending restart; running owner or unreadable process list |
 | `Changed`, `Personal` | Differs from the scan; touches, or may touch, a personal or sync folder |
+
+Deletion has one lock and one call, both in `platform/delete.blood`. While `RELEASED` is false, nothing is even opened for deletion unless a directory held open above it is the `Yard` this process created.
 
 A disqualified Temp group is one `Skip` with the group's path and the first reason found.
 

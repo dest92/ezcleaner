@@ -77,7 +77,7 @@ priv fn plan_barred(p: Plan) -> Option<core.Reason> needs { Folders, Machine } {
 
 /// Settles every row of one unit, whatever happens.
 priv fn run_unit(mut r: Run, at: Sample, p: Plan, unit: Unit, barred: Option<core.Reason>, go: () -> bool)
-    needs { Store, Disk, Folders, Machine, Kernel32, DeleteApi, Fence, std.sys.Clock } {
+    needs { Store, Disk, Machine, Kernel32, DeleteApi, Fence, std.sys.Clock } {
     let (from, to) = unit.items
     let veto = barred
     if veto is .None && r.active() && unit.group is .Some(_) { veto = group_barred(at, p, unit) }
