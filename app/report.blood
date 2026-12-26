@@ -28,7 +28,9 @@ pub enum Fate {
 priv const REASONS: [core.Reason; 10] = [.Busy, .Changed, .Active, .Recent, .Pending, .Denied, .Unsafe, .Personal, .Clock, .Io]
 
 pub struct Report {
+    /// Without its skips, which are in `skipped`.
     pub preview: platform.Preview
+    pub skipped: app.Skips = app.Skips {}
     pub done: Option<platform.Done> = .None
     pub lines: Vec<app.Line> = []
     /// All rows of each category, by place in `CATEGORIES`.
@@ -54,16 +56,22 @@ priv struct Left {
 }
 
 pub fn Report.new(move preview: platform.Preview) -> app.Report {
-    let r = app.Report { preview }
+    let skipped = app.Skips.new(std.mem.take(mut preview.skipped))
+    app.Report.of(move preview, move skipped)
+}
+
+priv fn Report.of(move preview: platform.Preview, move skipped: app.Skips) -> app.Report {
+    let r = app.Report { preview, skipped }
     for row in r.preview.rows {
         let place = app.place_of(row.category)
         r.found[place] = r.found[place].plus(app.Sum { files: 1, bytes: row.bytes })
     }
-    for ix in 0..r.preview.skipped.len() {
-        let place = app.place_of(r.preview.skipped[ix].category)
+    for ix in 0..r.skipped.all.len() {
+        let skip = r.skipped.all[ix]
+        let place = app.place_of(skip.category)
         r.left[place].count += 1
-        if r.preview.skipped[ix].reason is .Recent { r.left[place].recent += 1 }
-        if r.preview.skipped[ix].close is .Some(_) && r.closes[place] is .None { r.closes[place] = .Some(ix) }
+        if skip.reason is .Recent { r.left[place].recent += 1 }
+        if skip.close is .Some(_) && r.closes[place] is .None { r.closes[place] = .Some(ix) }
     }
     r
 }
@@ -71,18 +79,13 @@ pub fn Report.new(move preview: platform.Preview) -> app.Report {
 /// Takes a newer preview of the `scanned` categories and keeps the rest of the old one, which its
 /// ticket does not cover. The new rows go first: the outcomes of a clean are theirs, in order.
 pub fn Report.renew(mut r: app.Report, move preview: platform.Preview, scanned: [bool; 6]) {
-    let old = std.mem.replace(mut r.preview, move preview)
-    let rows = std.mem.take(mut old.rows)
-    let skipped = std.mem.take(mut old.skipped)
+    let next = move preview
+    let skipped = app.Skips.new(std.mem.take(mut next.skipped))
+    skipped.keep(r.skipped, scanned)
+    let rows = std.mem.take(mut r.preview.rows)
     rows.retain({ row => !scanned[app.place_of(row.category)] })
-    skipped.retain({ skip => !scanned[app.place_of(skip.category)] })
-    let next = platform.Preview {
-        ticket: r.preview.ticket, past: r.preview.past
-        rows: std.mem.take(mut r.preview.rows), skipped: std.mem.take(mut r.preview.skipped)
-    }
     next.rows.append_move(move rows)
-    next.skipped.append_move(move skipped)
-    r = app.Report { is_locked: r.is_locked, ..app.Report.new(move next) }
+    r = app.Report { is_locked: r.is_locked, ..app.Report.of(move next, move skipped) }
 }
 
 /// Puts the rows of the picked categories in order, then what is skipped in them.
@@ -104,8 +107,8 @@ pub fn Report.arrange(mut r: app.Report, picked: [bool; 6]) {
     r.lines.push(.SkipHead)
     for place in 0..CATEGORY_COUNT {
         if !picked[place] { continue }
-        for ix in 0..r.preview.skipped.len() {
-            if r.preview.skipped[ix].category != CATEGORIES[place] { continue }
+        for ix in 0..r.skipped.all.len() {
+            if r.skipped.all[ix].category != CATEGORIES[place] { continue }
             r.lines.push(.Skip(ix))
             r.skips += 1
         }
@@ -195,7 +198,7 @@ pub fn Report.note(r: app.Report, picked: [bool; 6]) -> str {
     for place in 0..CATEGORY_COUNT {
         if !picked[place] { continue }
         if r.closes[place] is .Some(ix) {
-            text = app.joined(text, app.reason_text(r.preview.skipped[ix].reason, r.preview.skipped[ix].close))
+            text = app.joined(text, app.reason_text(r.skipped.all[ix].reason, r.skipped.all[ix].close))
             break
         }
     }
@@ -208,7 +211,7 @@ pub fn Report.note(r: app.Report, picked: [bool; 6]) -> str {
 pub fn Report.why_empty(r: app.Report, place: u64) -> str {
     let left = r.left[place]
     if r.closes[place] is .Some(ix) {
-        if r.preview.skipped[ix].close is .Some(owner) { return "${app.owner_short(owner)} abierto" }
+        if r.skipped.all[ix].close is .Some(owner) { return "${app.owner_short(owner)} abierto" }
     }
     if left.count == 0 { "nada que borrar" }
     else if left.recent == left.count { "todo es nuevo" }
@@ -220,9 +223,9 @@ pub fn Report.why_empty(r: app.Report, place: u64) -> str {
 pub fn Report.path(r: app.Report, line: app.Line) -> str {
     match line {
         .Row(ix) => app.visible(r.preview.rows[ix].path)
-        .Skip(ix) => match r.preview.skipped[ix].path {
+        .Skip(ix) => match r.skipped.path(ix) {
             .Some(path) => app.visible(path)
-            .None => "${app.category_name(r.preview.skipped[ix].category)}: todo"
+            .None => "${app.category_name(r.skipped.all[ix].category)}: todo"
         }
         .Head(_) | .SkipHead => ""
     }
@@ -247,7 +250,7 @@ pub struct Item {
 pub fn Report.item(r: app.Report, line: app.Line) -> app.Item {
     let ix = match line {
         .Row(ix) => ix
-        .Skip(ix) => return app.Item { right: "", below: app.reason_text(r.preview.skipped[ix].reason, r.preview.skipped[ix].close), is_soft: true }
+        .Skip(ix) => return app.Item { right: "", below: app.reason_text(r.skipped.all[ix].reason, r.skipped.all[ix].close), is_soft: true }
         .Head(_) | .SkipHead => return app.Item { right: "" }
     }
     app.item_of(r.fate(ix), app.bytes_text(r.preview.rows[ix].bytes), r.is_locked)

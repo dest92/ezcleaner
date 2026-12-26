@@ -1,0 +1,55 @@
+/// What a scan left alone, for the window. A busy Temp has thousands of skips in few folders, so
+/// each folder is stored once and all the names together. A full path is built when it is shown.
+namespace app
+
+@derive(Copy)
+pub struct Skip {
+    pub category: core.Category
+    pub reason: core.Reason
+    pub close: Option<core.Owner>
+    /// Place of its folder. `None` is a skip without a path: its whole category.
+    priv folder: Option<u32>
+    /// Where its name ends. It starts where the one before ends.
+    priv end: u32
+}
+
+pub struct Skips {
+    pub all: Vec<app.Skip> = []
+    priv folders: Vec<str> = []
+    priv names: Vec<u8> = []
+}
+
+pub fn Skips.new(move found: Vec<platform.Skip>) -> app.Skips {
+    let s = app.Skips { all: Vec.with_capacity(found.len()) }
+    for skip in found { s.add(skip.category, skip.reason, skip.close, skip.path) }
+    s
+}
+
+/// Adds the skips of `old` in the categories that are not `scanned`.
+pub fn Skips.keep(mut s: app.Skips, old: app.Skips, scanned: [bool; 6]) {
+    for ix in 0..old.all.len() {
+        let skip = old.all[ix]
+        if !scanned[app.place_of(skip.category)] { s.add(skip.category, skip.reason, skip.close, old.path(ix)) }
+    }
+}
+
+/// The path of skip `ix`, exactly as the scan gave it.
+pub fn Skips.path(s: app.Skips, ix: u64) -> Option<str> {
+    let .Some(folder) = s.all[ix].folder else { return .None }
+    let from = if ix == 0 { 0 } else { s.all[ix - 1].end.to_u64() }
+    .Some("${s.folders[folder.to_u64()]}${std.text.from_utf8_lossy(s.names[from..s.all[ix].end.to_u64()])}")
+}
+
+priv fn Skips.add(mut s: app.Skips, category: core.Category, reason: core.Reason, close: Option<core.Owner>, path: Option<str>) {
+    let folder: Option<u32> = .None
+    if path is .Some(whole) {
+        let cut = whole.len()
+        while cut > 0 && whole.byte(cut - 1) != 0x5C { cut -= 1 }
+        // The skips of a folder come together, so only the last one is looked at.
+        let is_same = !s.folders.is_empty() && s.folders[s.folders.len() - 1] == whole[0..cut]
+        if !is_same { s.folders.push(whole[0..cut].clone()) }
+        for i in cut..whole.len() { s.names.push(whole.byte(i)) }
+        folder = .Some((s.folders.len() - 1).to_u32())
+    }
+    s.all.push(app.Skip { category, reason, close, folder, end: s.names.len().to_u32() })
+}

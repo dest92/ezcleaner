@@ -30,7 +30,7 @@ test "every row and skip of the picked categories is listed once, under its cate
             .Skip(_) => { skips += 1 }
         }
     }
-    assert rows == r.preview.rows.len() && skips == r.preview.skipped.len() && r.skips == skips
+    assert rows == r.preview.rows.len() && skips == r.skipped.all.len() && r.skips == skips
     let none = sample([false; 6])
     assert none.lines.is_empty()
     let only_nuget = sample([false, false, false, true, false, false])
@@ -107,4 +107,44 @@ test "the note names a program only while its category is picked" {
     assert r.note(ALL) == "edge está abierto. se omite hasta que lo cierres."
     // Edge is a skip of the browsers, the first category.
     assert r.note([false, true, true, true, true, true]) == ""
+}
+
+test "skips stored by folder give back every path, reason and program" {
+    let from: Vec<platform.Skip> = [
+        platform.Skip { category: .Temp, path: .Some("C:\\T\\ñandú 日本.tmp"), reason: .Recent }
+        platform.Skip { category: .Temp, path: .Some("C:\\T\\b"), reason: .Io }
+        platform.Skip { category: .Temp, path: .None, reason: .Pending }
+        platform.Skip { category: .Temp, path: .Some("C:\\T\\b\\"), reason: .Busy }
+        platform.Skip { category: .Browser, path: .Some("sin carpeta"), reason: .Active, close: .Some(.Edge) }
+        platform.Skip { category: .Browser, path: .Some(""), reason: .Unsafe }
+        platform.Skip { category: .Temp, path: .Some("C:\\T\\c"), reason: .Recent }
+    ]
+    let s = app.Skips.new(from.clone())
+    let kept = app.Skips {}
+    let is_browser = [false; 6]
+    is_browser[app.place_of(.Browser)] = true
+    kept.keep(s, is_browser)
+    let left: u64 = 0
+    for ix in 0..from.len() {
+        assert s.all[ix].category == from[ix].category && s.all[ix].reason == from[ix].reason
+        assert s.all[ix].close == from[ix].close && s.path(ix) == from[ix].path
+        if from[ix].category is .Browser { continue }
+        assert kept.all[left].reason == from[ix].reason && kept.path(left) == from[ix].path
+        left += 1
+    }
+    assert kept.all.len() == left && left == 5
+}
+
+test "a newer scan of one category keeps the skips of the others" {
+    let old: Vec<platform.Skip> = [
+        platform.Skip { category: .Temp, path: .Some("C:\\T\\viejo"), reason: .Recent }
+        platform.Skip { category: .Browser, path: .Some("C:\\B\\uno"), reason: .Active, close: .Some(.Edge) }
+    ]
+    let r = app.Report.new(preview([], move old))
+    let scanned = [false; 6]
+    scanned[app.place_of(.Temp)] = true
+    r.renew(preview([], [platform.Skip { category: .Temp, path: .Some("C:\\T\\nuevo"), reason: .Recent }]), scanned)
+    assert r.skipped.all.len() == 2 && r.preview.skipped.is_empty()
+    assert r.skipped.path(0) == .Some("C:\\T\\nuevo") && r.skipped.path(1) == .Some("C:\\B\\uno")
+    assert r.why_empty(app.place_of(.Browser)) == "edge abierto"
 }
