@@ -10,11 +10,10 @@ priv fn with(ch: u32) -> str {
 }
 
 priv fn rows(paths: [str]) -> app.Report {
-    let list: Vec<app.Row> = []
-    for path in paths { list.push(app.Row { category: .Browser, path: path.clone(), bytes: 1_000 }) }
-    let r = app.Report.new(app.Preview { ticket: .None, rows: list, skipped: [], unknown: 0 })
+    let list: Vec<platform.Row> = []
+    for path in paths { list.push(platform.Row { category: .Browser, path: path.clone(), bytes: 1_000 }) }
+    let r = app.Report.new(preview(move list, []))
     r.arrange([true; 6])
-    r.fit_paths(46)
     r
 }
 
@@ -46,31 +45,33 @@ test "a look-alike of a separator or a colon, and an accent of its own, are writ
     assert app.visible("\u{7}\u{301}") == "‹U+0007›‹U+0301›"
 }
 
+priv fn all_differ(shown: [str], room: u64) {
+    for ix in 0..shown.len() {
+        assert app.cells(shown[ix]) <= room
+        for other in 0..ix { assert shown[ix] != shown[other] }
+    }
+}
+
 priv fn pages_of(middle: str) -> str { "C:\\${"p".repeat(50)}${middle}${"p".repeat(50)}\\same.txt" }
 
 test "no name can imitate the number or the gap of a shortened path" {
     let paths: Vec<str> = [pages_of("1"), pages_of("2")]
     for gap in ["…(1)…", "…‹1›…", "…‹2›…", "…"] { paths.push(app.shorten(pages_of("1"), 46, gap)) }
     let r = rows(paths)
-    for room in [46u64, 60] {
-        r.fit_paths(room)
-        let seen: Vec<str> = []
-        for ix in 1..r.lines.len() {
-            assert !seen.contains(r.path_in_line(ix))
-            seen.push(r.path_in_line(ix))
-        }
-    }
+    for room in [46u64, 60] { all_differ(r.paths(0, r.lines.len(), room), room) }
     let two = rows([pages_of("1"), app.shorten(pages_of("1"), 46)])
-    assert two.path_in_line(1) != two.path_in_line(2)
+    all_differ(two.paths(0, 3, 46), 46)
 }
 
 test "rows, the full path and the screen reader show no raw control character" {
-    let d = showing(.Files)
-    d.app.report = rows([with(RLO), with(0x7)])
-    assert d.app.report.path_in_line(1) == "C:\\x\\a‹U+202E›b" && d.app.report.path_at(2) == "C:\\x\\a‹U+0007›b"
-    let w = opened(d)
-    let text = std.text.from_utf8_lossy(w.slab.v.decl.bytes)
-    assert text.contains("a‹U+202E›b") && !text.contains(with(RLO)) && !text.contains(with(0x7))
+    provide { Still } {
+        let d = showing(.Files)
+        d.app.report = rows([with(RLO), with(0x7)])
+        assert d.app.report.paths(1, 2, 46)[0] == "C:\\x\\a‹U+202E›b" && d.app.report.path_at(2) == "C:\\x\\a‹U+0007›b"
+        let w = opened(d)
+        let text = std.text.from_utf8_lossy(w.slab.v.decl.bytes)
+        assert text.contains("a‹U+202E›b") && !text.contains(with(RLO)) && !text.contains(with(0x7))
+    }
 }
 
 test "a long path loses its middle and keeps its start and its file" {
@@ -104,38 +105,38 @@ test "no two lines of a list read the same at any width" {
     // Two pairs that differ from each other only where the number goes in a line of 46.
     for pair in ["a", "b"] { for ix in 0..2u64 { paths.push("C:\\Users\\ana\\AppData\\Local\\12345${pair}filler${ix}filler\\other.txt") } }
     let r = rows(paths)
+    // Whatever part of the list is on screen.
     for room in [31u64, 32, 33, 40, 46, 60, 90, 105] {
-        r.fit_paths(room)
-        let seen: Vec<str> = []
-        for ix in 1..r.lines.len() {
-            let text = r.path_in_line(ix)
-            assert app.cells(text) <= room && !seen.contains(text)
-            seen.push(text)
+        for first in 0..r.lines.len() {
+            for count in [2u64, 9, 40] { all_differ(r.paths(first, std.num.min(first + count, r.lines.len()), room), room) }
         }
     }
-    r.fit_paths(46)
-    assert !r.path_in_line(3).contains("‹") && r.path_in_line(1).contains("…‹1›…")
+    assert r.paths(0, 4, 46)[1].contains("…‹1›…") && !r.paths(0, 4, 46)[3].contains("‹")
+    // With only one of the pair on screen there is nothing to confuse it with.
+    assert !r.paths(2, 4, 46)[0].contains("‹")
 }
 
 /// A folder of 300 characters and a name of 950 that differ only in the middle.
 priv fn huge(middle: str) -> str { "C:\\${"f".repeat(300)}\\${"a".repeat(470)}${middle}${"z".repeat(470)}.txt" }
 
 test "a full path too long for the panel scrolls and is never shortened" {
-    let d = showing(.Files)
-    d.app.report = rows([huge("one"), huge("two")])
-    let w = opened(d)
-    let whole = ""
-    for part in app.path_lines(d.app) { whole = "${whole}${part}" }
-    assert whole == huge("one") && !whole.contains("…")
-    let last = app.path_end(d.app)
-    assert last > 0
-    press(mut w, mut d, .Right)
-    assert d.app.browse.path_line == last
-    press(mut w, mut d, .Left)
-    assert d.app.browse.path_line == 0
-    // The wheel moves the path while it is over it, not the list below.
-    send(mut w, mut d, .Wheel { x: 200.0, y: 400.0, dy: 24.0 })
-    assert d.app.browse.path_line > 0 && d.app.browse.top_pt == 0.0 && d.app.browse.current() == 1
-    press(mut w, mut d, .Down)
-    assert d.app.browse.path_line == 0 && d.app.browse.cursor == 2
+    provide { Still } {
+        let d = showing(.Files)
+        d.app.report = rows([huge("one"), huge("two")])
+        let w = opened(d)
+        let whole = ""
+        for part in app.path_lines(d.app) { whole = "${whole}${part}" }
+        assert whole == huge("one") && !whole.contains("…")
+        let last = app.path_end(d.app)
+        assert last > 0
+        press(mut w, mut d, .Right)
+        assert d.app.browse.path_line == last
+        press(mut w, mut d, .Left)
+        assert d.app.browse.path_line == 0
+        // The wheel moves the path while it is over it, not the list below.
+        send(mut w, mut d, .Wheel { x: 200.0, y: 400.0, dy: 24.0 })
+        assert d.app.browse.path_line > 0 && d.app.browse.top_pt == 0.0 && d.app.browse.current() == 1
+        press(mut w, mut d, .Down)
+        assert d.app.browse.path_line == 0 && d.app.browse.cursor == 2
+    }
 }

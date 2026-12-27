@@ -58,20 +58,19 @@ test "an empty list answers every step" {
 }
 
 /// `count` rows, generated here only.
-priv fn long(count: u64) -> Desk {
-    let rows: Vec<app.Row> = []
+priv fn long(count: u64) -> Desk needs { std.sys.Clock, std.sys.Random } {
+    let rows: Vec<platform.Row> = []
     for ix in 0..count {
-        rows.push(app.Row { category: .Browser, path: "C:\\Users\\ana\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data\\f_${1_000_000 + ix}", bytes: 1_000_000 })
+        rows.push(platform.Row { category: .Browser, path: "C:\\Users\\ana\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data\\f_${1_000_000 + ix}", bytes: 1_000_000 })
     }
     let d = showing(.Files)
-    d.app.report = app.Report.new(app.Preview { ticket: .None, rows, skipped: [], unknown: 0 })
+    d.app.report = app.Report.new(preview(move rows, []))
     d.app.report.arrange(d.app.state.picked)
-    d.app.report.fit_paths(46)
     d
 }
 
 /// Nodes and heap allocations of one more frame in the middle of the list.
-priv fn frame_cost(count: u64) -> (u64, u64) {
+priv fn frame_cost(count: u64) -> (u64, u64) needs { std.sys.Clock, std.sys.Random } {
     let d = long(count)
     d.app.send(.Scroll { dy: 2_010.0, y: 100.0 }, d.now_ns)
     let w = opened(d)
@@ -82,95 +81,107 @@ priv fn frame_cost(count: u64) -> (u64, u64) {
 }
 
 test "a frame of 50,000 rows costs the same as one of 100" {
-    let (short_nodes, short_allocs) = frame_cost(100)
-    let (long_nodes, long_allocs) = frame_cost(50_000)
-    assert short_nodes == long_nodes
-    assert short_allocs == long_allocs
+    provide { Still } {
+        let (short_nodes, short_allocs) = frame_cost(100)
+        let (long_nodes, long_allocs) = frame_cost(50_000)
+        assert short_nodes == long_nodes
+        assert short_allocs == long_allocs
+    }
 }
 
 /// Where the list starts under a summary of one line.
 priv const LIST_Y: f32 = 168.0
 
 test "keys, wheel, pointer and escape work through the real screen" {
-    let d = showing(.Clean)
-    let w = opened(d)
-    click(mut w, mut d, 470.0, MAIN_Y)
-    assert d.app.state.screen is .Files && d.app.browse.cursor == 1
-    press(mut w, mut d, .Down)
-    assert d.app.browse.cursor == 2
-    press(mut w, mut d, .End)
-    assert d.app.browse.cursor == d.app.report.lines.len() - 1 && d.app.browse.top_pt > 0.0
-    press(mut w, mut d, .Home)
-    send(mut w, mut d, .Move { x: 200.0, y: LIST_Y + 100.0 })
-    assert d.app.browse.pointed == .Some(2) && touch_of(w, d.app.state).hover == ui.NO_KEY
-    send(mut w, mut d, .Wheel { x: 200.0, y: LIST_Y + 100.0, dy: 24.0 })
-    assert d.app.browse.top_pt == 120.0 && d.app.browse.pointed == .Some(5)
-    click(mut w, mut d, 200.0, LIST_Y + 100.0)
-    assert d.app.browse.cursor == 5 && d.app.state.screen is .Files
-    press(mut w, mut d, .Escape)
-    assert d.app.state.screen is .Clean
+    provide { Still } {
+        let d = showing(.Clean)
+        let w = opened(d)
+        click(mut w, mut d, 470.0, MAIN_Y)
+        assert d.app.state.screen is .Files && d.app.browse.cursor == 1
+        press(mut w, mut d, .Down)
+        assert d.app.browse.cursor == 2
+        press(mut w, mut d, .End)
+        assert d.app.browse.cursor == d.app.report.lines.len() - 1 && d.app.browse.top_pt > 0.0
+        press(mut w, mut d, .Home)
+        send(mut w, mut d, .Move { x: 200.0, y: LIST_Y + 100.0 })
+        assert d.app.browse.pointed == .Some(2) && touch_of(w, d.app.state).hover == ui.NO_KEY
+        send(mut w, mut d, .Wheel { x: 200.0, y: LIST_Y + 100.0, dy: 24.0 })
+        assert d.app.browse.top_pt == 120.0 && d.app.browse.pointed == .Some(5)
+        click(mut w, mut d, 200.0, LIST_Y + 100.0)
+        assert d.app.browse.cursor == 5 && d.app.state.screen is .Files
+        press(mut w, mut d, .Escape)
+        assert d.app.state.screen is .Clean
+    }
 }
 
 test "the detail shows the results and leads back to them" {
-    let d = showing(.Confirm)
-    let w = opened(d)
-    click(mut w, mut d, MAIN_X, MAIN_Y)
-    assert d.app.state.screen is .Done && d.app.report.tally.requested.files == 17
-    click(mut w, mut d, 470.0, MAIN_Y)
-    assert d.app.state.screen is .Detail && d.app.report.item(.Row(0)).right == "pedido"
-    press(mut w, mut d, .Tab)
-    assert w.focused() == app.list_id(.Detail) && w.slab.shown.focus_anchor != ui.NO_NODE
-    press(mut w, mut d, .Escape)
-    assert d.app.state.screen is .Done && d.app.report.tally.requested.files == 17
-    d.app.send(.Back, d.now_ns)
-    d.app.send(.ShowFiles, d.now_ns)
-    assert d.app.report.item(.Row(0)).right == "45 MB"
+    provide { Still } {
+        let d = showing(.Confirm)
+        let w = opened(d)
+        click(mut w, mut d, MAIN_X, MAIN_Y)
+        assert d.app.state.screen is .Done && d.app.report.tally.requested.files == 17
+        click(mut w, mut d, 470.0, MAIN_Y)
+        assert d.app.state.screen is .Detail && d.app.report.item(.Row(0)).right == "pedido"
+        press(mut w, mut d, .Tab)
+        assert w.focused() == app.list_id(.Detail) && w.slab.shown.focus_anchor != ui.NO_NODE
+        press(mut w, mut d, .Escape)
+        assert d.app.state.screen is .Done && d.app.report.tally.requested.files == 17
+        tell(mut d, .Rescan)
+        d.app.send(.ShowFiles, d.now_ns)
+        assert d.app.report.item(.Row(0)).right == "45 MB"
+    }
 }
 
 /// How far outside its node pkg/ui paints the focus ring.
 priv const RING_REACH: f32 = 4.0
 
 test "the focus ring of every line fits inside the list that cuts it" {
-    let d = showing(.Files)
-    let w = opened(d)
-    let list = app.list_id(.Files)
-    let seen: u64 = 0
-    for key in [ui.KeyIn.Home, .PageDown, .PageDown, .End, .PageUp, .Up] {
-        press(mut w, mut d, key)
-        let .Some(outer) = w.rect_of(list) else { continue }
-        let .Some(ring) = w.rect_of(list.child("lines").index(d.app.browse.cursor).child("ring").child("edge")) else { continue }
-        assert ring.x - outer.x >= RING_REACH && ring.y - outer.y >= RING_REACH
-        assert ring.x + ring.w + RING_REACH <= outer.x + outer.w && ring.y + ring.h + RING_REACH <= outer.y + outer.h
-        seen += 1
+    provide { Still } {
+        let d = showing(.Files)
+        let w = opened(d)
+        let list = app.list_id(.Files)
+        let seen: u64 = 0
+        for key in [ui.KeyIn.Home, .PageDown, .PageDown, .End, .PageUp, .Up] {
+            press(mut w, mut d, key)
+            let .Some(outer) = w.rect_of(list) else { continue }
+            let .Some(ring) = w.rect_of(list.child("lines").index(d.app.browse.cursor).child("ring").child("edge")) else { continue }
+            assert ring.x - outer.x >= RING_REACH && ring.y - outer.y >= RING_REACH
+            assert ring.x + ring.w + RING_REACH <= outer.x + outer.w && ring.y + ring.h + RING_REACH <= outer.y + outer.h
+            seen += 1
+        }
+        assert seen == 6
     }
-    assert seen == 6
 }
 
 test "moving inside one line, or where nothing reacts, asks for no frame" {
-    for (screen, x, y) in [(app.Screen.Files, 200.0f32, LIST_Y + 50.0), (app.Screen.Clean, 200.0f32, 560.0f32)] {
-        let d = showing(screen)
-        let w = opened(d)
-        send(mut w, mut d, .Move { x, y })
-        for dx in 1..20u64 {
-            w.input_with(mut d, .Move { x: x + dx.to_f32(), y: y + 1.0 }, paint, handle)
-            let shell = ui.FakeShell {}
-            assert w.step_with(d, mut shell, ui.OutlineText {}, paint) is .Idle
+    provide { Still } {
+        for (screen, x, y) in [(app.Screen.Files, 200.0f32, LIST_Y + 50.0), (app.Screen.Clean, 200.0f32, 560.0f32)] {
+            let d = showing(screen)
+            let w = opened(d)
+            send(mut w, mut d, .Move { x, y })
+            for dx in 1..20u64 {
+                w.input_with(mut d, .Move { x: x + dx.to_f32(), y: y + 1.0 }, paint, handle)
+                let shell = ui.FakeShell {}
+                assert w.step_with(d, mut shell, ui.OutlineText {}, paint) is .Idle
+            }
         }
     }
 }
 
 test "leaving a list by keyboard goes back to the link that opened it" {
-    for (screen, from) in [(app.Screen.Files, app.Screen.Clean), (app.Screen.Detail, app.Screen.Done)] {
-        let d = showing(screen)
-        let w = opened(d)
-        press(mut w, mut d, .Escape)
-        step(mut w, d)
-        assert app.screen_key(d.app.state.screen) == app.screen_key(from)
-        assert w.focused() == app.other_id(from) && w.focus_visible()
-        press(mut w, mut d, .Enter)
-        assert app.screen_key(d.app.state.screen) == app.screen_key(screen)
+    provide { Still } {
+        for (screen, from) in [(app.Screen.Files, app.Screen.Clean), (app.Screen.Detail, app.Screen.Done)] {
+            let d = showing(screen)
+            let w = opened(d)
+            press(mut w, mut d, .Escape)
+            step(mut w, d)
+            assert app.screen_key(d.app.state.screen) == app.screen_key(from)
+            assert w.focused() == app.other_id(from) && w.focus_visible()
+            press(mut w, mut d, .Enter)
+            assert app.screen_key(d.app.state.screen) == app.screen_key(screen)
+        }
+        // Only a list does: a confirmation never hands the keyboard on.
+        let d = showing(.Confirm)
+        assert d.app.focus_after(.Clean) is .None && d.app.focus_after(.Files) is .None
     }
-    // Only a list does: a confirmation never hands the keyboard on.
-    let d = showing(.Confirm)
-    assert d.app.focus_after(.Clean) is .None && d.app.focus_after(.Files) is .None
 }

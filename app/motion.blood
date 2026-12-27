@@ -18,7 +18,7 @@ pub const HOVER_FRAME_NS: u64 = 2 * FRAME_NS
 /// A stamped mark lands from this much larger than its size.
 pub const STAMP_SCALE: f32 = 0.25
 
-/// Slots of `Motion.tweens`. Categories and tweaks use one slot per item from their first.
+/// Slots of `Motion.tweens`. Categories use one slot per item from their first.
 pub const TAB: u64 = 0
 pub const TOTAL: u64 = 1
 /// Ink of a delete button: it fills in when the button becomes active.
@@ -28,10 +28,9 @@ pub const NUMBER: u64 = 4
 pub const BURST: u64 = 5
 pub const BAR: u64 = 6
 pub const TICK: u64 = 12
-pub const CHIP: u64 = 18
 /// How far down a list is.
-pub const SCROLL: u64 = 22
-priv const SLOT_COUNT: u64 = 23
+pub const SCROLL: u64 = 18
+priv const SLOT_COUNT: u64 = 19
 
 /// A value on its way from `from` to `to`. It waits at `from` until the first tick after it was
 /// set, so an animation never loses the time the app spent asleep.
@@ -75,7 +74,7 @@ pub struct Motion {
     pub now_ns: u64 = 0
     /// The Windows "animation effects" setting. Off makes every change instant.
     pub enabled: bool = true
-    priv tweens: [app.Tween; 23] = [app.Tween {}; 23]
+    priv tweens: [app.Tween; 19] = [app.Tween {}; 19]
     priv lit: Vec<app.Glow> = []
     priv pressed: Vec<app.Glow> = []
 }
@@ -95,11 +94,13 @@ pub fn Motion.resting(s: app.State) -> app.Motion {
 /// Points everything that mirrors the state at its value.
 priv fn Motion.settle(mut m: app.Motion, s: app.State) {
     for i in 0..CATEGORY_COUNT { m.go(BAR + i, amount(s.picked[i]), WIPE_MS) }
-    for i in 0..TWEAK_COUNT { m.go(CHIP + i, amount(s.tweak_on(i)), STAMP_MS) }
-    m.go(TOTAL, s.total_mb().to_f32(), COUNT_MS)
+    m.go(TOTAL, app.in_mb(s.total()), COUNT_MS)
     m.go(FILL, amount(s.can_delete()), WIPE_MS)
     if app.tab_of(s.screen) is .Some(tab) { m.go(TAB, app.tab_place(tab), TAB_MS) }
 }
+
+/// The total as it is counted on screen. Past 16 TB it would skip some.
+pub fn in_mb(s: app.Sum) -> f32 { (s.bytes / 1_000_000).to_f32() }
 
 priv fn amount(on: bool) -> f32 { if on { 1.0 } else { 0.0 } }
 
@@ -139,7 +140,7 @@ pub fn Motion.react(mut m: app.Motion, before: app.State, after: app.State, msg:
         return
     }
     m.set(SCREEN, 0.0, 1.0, SCREEN_MS)
-    if before.screen is .Confirm && after.screen is .Done { m.set(NUMBER, 0.0, 1.0, WIPE_MS) }
+    if before.screen is .Work && after.screen is .Done { m.set(NUMBER, 0.0, 1.0, WIPE_MS) }
     m.set(FILL, 0.0, 0.0, 0)
     if app.is_main_action(before.screen, msg) { m.set(BURST, 0.0, 1.0, BURST_MS) }
 }
@@ -156,9 +157,9 @@ pub fn Motion.scroll_to(mut m: app.Motion, top_pt: f32, just_opened: bool) {
 priv fn is_main_action(screen: app.Screen, msg: app.Msg) -> bool {
     match screen {
         .Clean => msg is .AskClean
-        .Confirm | .Warn { .. } => msg is .Clean || msg is .DeleteExtra || msg is .Release { .. } || msg is .Strike { .. }
-        .Done => msg is .Back
-        .Files | .Detail | .Tune | .Advanced => false
+        .Confirm | .Reset | .Warn { .. } => msg is .Clean || msg is .Empty || msg is .DeleteExtra || msg is .Release { .. } || msg is .Strike { .. }
+        .Done | .Halt(_) => msg is .Rescan
+        .Scan { .. } | .Work | .Files | .Review | .Detail | .Tune | .Advanced => false
     }
 }
 

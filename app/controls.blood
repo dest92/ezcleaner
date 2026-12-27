@@ -16,7 +16,7 @@ priv fn action(mut v: ui.View<app.Msg>, label: str, enabled: bool, msg: app.Msg)
     let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), font: app.font(FACE_BODY, 13.0, 20.0) })
     if enabled {
         v.button_box("action", label, .Fill, .Fill, hidden, msg)
-        if msg is .Clean || msg is .DeleteExtra { v.on_input(|move e| guarded(move e)) }
+        if msg is .Clean || msg is .Empty || msg is .DeleteExtra { v.on_input(|move e| guarded(move e)) }
     } else {
         v.text_box("action", label, .Fill, .Fill, hidden)
         v.describe(ui.DISABLED, "")
@@ -102,15 +102,15 @@ priv const TORN_W: f32 = 40.0
 /// Width of `link` for `text`.
 pub fn link_width(text: str) -> f32 { app.text_width(std.text.char_count(text), 14.0) + 8.0 }
 
-/// An underlined text button. `label` is what a screen reader says.
-pub fn link(mut v: ui.View<app.Msg>, a: app.App, key: str, text: str, label: str, enabled: bool, msg: app.Msg) {
+/// An underlined text button, `h` tall. `label` is what a screen reader says.
+pub fn link(mut v: ui.View<app.Msg>, a: app.App, key: str, text: str, label: str, enabled: bool, msg: app.Msg, h: f32 = 46.0) {
     let w = app.link_width(text)
-    v.stack(key, app.fixed(w, 46.0)) { mut v =>
+    v.stack(key, app.fixed(w, h)) { mut v =>
         let lit = a.motion.lit(action_id(v))
         let line = v.style(ui.Style { bg: .Some(app.blend(LINK_LINE, RED, lit)) })
         let dim = v.style(ui.Style { opacity: if enabled { 1.0 } else { DIMMED } })
         app.action(mut v, label, enabled, msg)
-        v.col("face", ui.Box { h: .Fill, pad: ui.Insets { left: 4.0, top: 12.0 }, style: app.ring(mut v) }) { mut v =>
+        v.col("face", ui.Box { h: .Fill, pad: ui.Insets { left: 4.0, top: (h - 22.0) / 2.0 }, style: app.ring(mut v) }) { mut v =>
             v.decorative()
             v.col("ink", ui.Box { style: dim }) { mut v =>
                 app.write(mut v, "text", text, app.color(INK))
@@ -174,19 +174,6 @@ pub fn track(mut v: ui.View<app.Msg>, tex: app.Textures, w: f32, part: f32, lit:
                 let size = ui.Size { w: std.num.max(BAR_W, w + 4.0), h: 18.0 }
                 app.stretched(mut v, size, BAR_W, BAR_TORN, BAR_TORN + app.whole(size.w - 2.0 * BAR_TORN), tex.bar, ui.StyleId.none())
             }
-        }
-    }
-}
-
-/// "sí" on a chip of ink or "no" on paper. The chip stamps in and fades out with `shown`.
-pub fn chip(mut v: ui.View<app.Msg>, tex: app.Textures, on: bool, shown: f32, scale: f32) {
-    let ink = if on { app.color(BG) } else { app.color(SOFT) }
-    let word = v.style(ui.Style { color: .Some(ink), font: app.font(FACE_BOLD, 14.0, 22.0), text_align: .Some(.Center) })
-    let stamp = v.style(ui.Style { opacity: shown, scale })
-    v.stack("chip", app.fixed(48.0, 26.0)) { mut v =>
-        if shown > 0.0 { v.image_styled("ink", ui.Size { w: 48.0, h: 26.0 }, tex.chip, stamp) }
-        v.col("face", ui.Box { h: .Fill, justify: .Center }) { mut v =>
-            v.text_box("word", if on { "sí" } else { "no" }, .Fill, .Fixed { pt: 22.0 }, word)
         }
     }
 }

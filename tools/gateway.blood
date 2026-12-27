@@ -240,6 +240,7 @@ fn check_gateway_with_notes(rel: str, text: str) -> (Vec<str>, Vec<str>) {
     let std_row = if pkg == "crash" { "crash" }
         else if pkg == "regressions" { "regressions" }
         else if is_test { "test" }
+        else if p == "app/main.blood" { "main" }
         else if is_prod { "prod" }
         else { "" }
     if !std_row.is_empty() { check_std_allowlist(std_row, pkg, rel, text, toks.view_of(), mut out) }

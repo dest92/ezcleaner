@@ -1,4 +1,5 @@
-/// The six screens of the approved design. Reads the state and never changes it.
+/// The screens of the approved design; working.blood has the ones about the work. Reads the state
+/// and never changes it.
 namespace app
 
 pub fn draw(a: app.App, mut v: ui.View<app.Msg>) {
@@ -20,10 +21,15 @@ priv fn page(mut v: ui.View<app.Msg>, a: app.App) {
     // must not also press the button that takes its place in the confirmation.
     v.col(app.screen_key(a.state.screen), ui.Box { h: .Fill }) { mut v =>
         match a.state.screen {
+            .Scan { asks } => app.scanning(mut v, a, asks)
+            .Work => app.cleaning(mut v, a)
+            .Halt(why) => app.halted(mut v, a, why)
+            .Reset => app.reset(mut v, a)
             .Clean => app.clean(mut v, a)
             .Confirm => app.confirm(mut v, a)
             .Done => app.done(mut v, a)
             .Files => app.files(mut v, a, "QUÉ SE BORRA")
+            .Review => app.files(mut v, a, "QUÉ SE BORRA")
             .Detail => app.files(mut v, a, "QUÉ PASÓ")
             .Tune => app.tune(mut v, a)
             .Advanced => app.advanced(mut v, a)
@@ -34,10 +40,15 @@ priv fn page(mut v: ui.View<app.Msg>, a: app.App) {
 
 pub fn screen_key(screen: app.Screen) -> str {
     match screen {
+        .Scan { .. } => "scan"
+        .Work => "work"
+        .Halt(_) => "halt"
+        .Reset => "reset"
         .Clean => "clean"
         .Confirm => "confirm"
         .Done => "done"
         .Files => "files"
+        .Review => "review"
         .Detail => "detail"
         .Tune => "tune"
         .Advanced => "advanced"
@@ -73,7 +84,7 @@ pub fn side(a: app.App, top: f32) -> ui.Box {
 /// The part below the title, `top` under it. It scrolls when the window is too low for it. The
 /// focus ring reaches past a control, so the last one keeps some room. `most_h` is its height
 /// when something follows it.
-priv fn rest(mut v: ui.View<app.Msg>, a: app.App, top: f32, most_h: f32, content: |mut ui.View<app.Msg>| -> ()) {
+pub fn rest(mut v: ui.View<app.Msg>, a: app.App, top: f32, most_h: f32, content: |mut ui.View<app.Msg>| -> ()) {
     let pad = ui.Insets { left: a.fit.margin(), top, right: a.fit.margin(), bottom: REST_END }
     v.stack("room", ui.Box { h: .Fill, max_h: most_h }) { mut v =>
         v.scroll("rest", ui.Box { h: .Fill }) { mut v =>
@@ -101,88 +112,129 @@ pub fn footer(a: app.App, gap: f32) -> ui.Box {
     ui.Box { h: .Fixed { pt: FOOTER_H }, gap, align: .Center, pad: ui.Insets { left: a.fit.margin(), top: 16.0, right: a.fit.margin(), bottom: 28.0 } }
 }
 
-/// The two actions at the bottom: the main one fills what the link leaves. Its ink reaches into
-/// the margins, so the paddings are smaller by that much.
-priv fn actions(mut v: ui.View<app.Msg>, a: app.App, stamp: ui.ImageId, main: str, enabled: bool, main_msg: app.Msg, other: str, other_msg: app.Msg) {
+/// The actions at the bottom: the main one fills what the link leaves, or all without `other`. Its
+/// ink reaches into the margins, so the paddings are smaller by that much.
+pub fn actions(mut v: ui.View<app.Msg>, a: app.App, stamp: ui.ImageId, main: str, enabled: bool, main_msg: app.Msg, other: str, other_msg: app.Msg) {
     let pad = ui.Insets { left: a.fit.margin() - REACH_X, top: 16.0 - REACH_Y, right: a.fit.margin(), bottom: 28.0 - REACH_Y }
-    let fill: f32 = if main_msg is .Clean || main_msg is .DeleteExtra { a.motion.value(FILL) } else if enabled { 1.0 } else { 0.0 }
+    let fill: f32 = if a.state.is_guarded() { a.motion.value(FILL) } else if enabled { 1.0 } else { 0.0 }
     v.row("footer", ui.Box { pad, ..app.footer(a, 28.0 - REACH_X) }) { mut v =>
-        app.stamp_button(mut v, a, stamp, main, a.fit.content_w() - 28.0 - app.link_width(other), enabled, fill, main_msg)
-        app.link(mut v, a, "other", other, other, true, other_msg)
+        let room = if other.is_empty() { 0.0 } else { 28.0 + app.link_width(other) }
+        app.stamp_button(mut v, a, stamp, main, a.fit.content_w() - room, enabled, fill, main_msg)
+        if !other.is_empty() { app.link(mut v, a, "other", other, other, !a.state.is_ending, other_msg) }
     }
 }
 
 priv fn clean(mut v: ui.View<app.Msg>, a: app.App) {
-    let total = a.state.total_mb()
+    let total = a.state.total()
     // Only the large number counts. The button always names the amount it would delete.
-    let counted = app.size_text(std.f32.round(a.motion.value(TOTAL)).to_u64())
-    let (lead, promise) = ("para borrar.", "tus archivos personales no se tocan.")
+    let moving = a.motion.value(TOTAL)
+    let counted = if moving == app.in_mb(total) { app.amount_text(total) } else { app.size_text(std.f32.round(moving).to_u64() * 1_000_000) }
+    app.overview(mut v, a, counted, if total.files == 0 { SOFT } else { RED }, "para borrar.", "tus archivos personales no se tocan.", a.report.note(a.state.picked))
+    app.actions(mut v, a, a.tex.stamp_red, "borrar ${app.amount_text(total)}", total.files > 0, .AskClean, "ver archivos", .ShowFiles)
+}
+
+/// The first screen above its footer: a large number, a promise, the categories and a note.
+pub fn overview(mut v: ui.View<app.Msg>, a: app.App, number: str, ink: u32, lead: str, promise: str, note: str) {
     let above = 22.0 * app.lines_of("${lead} ${promise}", a.fit.line_chars()).to_f32()
     // In a low window the rows get closer until all fit, with one line for the note. Whether there
     // is a note depends on what is ticked, and ticking must not move the rows.
     let tight = a.fit.squeeze(32.0 + 100.0 + above + 24.0 + 6.0 * 46.0 + 8.0 + 22.0 + REST_END, 12.0 + 12.0 + 6.0 * 18.0)
     v.col("body", app.body(mut v, a)) { mut v =>
         v.col("top", app.side(a, app.tighten(32.0, 20.0, tight))) { mut v =>
-            app.headline(mut v, a, "total", counted, app.color(if total == 0 { SOFT } else { RED }), 88.0, 92.0)
+            app.headline(mut v, a, "total", number, app.color(ink), 88.0, 92.0)
             v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
             app.passage(mut v, "promise", lead, app.color(INK), promise, app.color(SOFT), a.fit.line_chars())
         }
         app.rest(mut v, a, app.tighten(24.0, 12.0, tight), 0.0) { mut v =>
             for ix in 0..CATEGORY_COUNT { app.category(mut v, a, ix, app.tighten(46.0, 28.0, tight)) }
             v.spacer("gap3", .Fill, .Fixed { pt: 8.0 })
-            app.paragraph(mut v, "note", a.report.note(a.state.picked), app.color(SOFT), a.fit.small_chars(), 22.0, 13.0)
+            app.paragraph(mut v, "note", note, app.color(SOFT), a.fit.small_chars(), 22.0, 13.0)
         }
     }
-    app.actions(mut v, a, a.tex.stamp_red, "borrar ${app.size_text(total)}", total > 0, .AskClean, "ver archivos", .ShowFiles)
 }
 
+/// A category with its tick. During a scan there is nothing to tick, and the size grows.
 priv fn category(mut v: ui.View<app.Msg>, a: app.App, ix: u64, h: f32) {
+    let name = app.category_name(CATEGORIES[ix])
+    if a.state.screen is .Scan { asks } {
+        let is_wanted = !asks || a.state.picked[ix]
+        let ink = app.color(if a.pace.place == .Some(ix) { INK } else { SOFT })
+        v.row("category-${ix}", ui.Box { h: .Fixed { pt: h }, gap: 14.0, align: .Center }) { mut v =>
+            app.tick_box(mut v, a.state.picked[ix], 1.0)
+            v.row("name", app.fixed(a.fit.name_w(), 22.0)) { mut v => app.write(mut v, "text", name, ink) }
+            app.track(mut v, a.tex, a.fit.track_w(), 0.0, 0.0)
+            app.size(mut v, if is_wanted && a.pace.sums[ix].files > 0 { app.size_text(a.pace.sums[ix].bytes) } else { "" }, ink)
+        }
+        return
+    }
     let picked = a.state.picked[ix]
-    let name = app.category_name(CATEGORIES[ix].category)
-    let size = app.size_text(CATEGORIES[ix].mb)
-    // The bar compares sizes: 1640 MB, the largest sample, fills the track.
-    let percent = std.num.max(2, (CATEGORIES[ix].mb * 10 + 82) / 164)
-    let part = percent.to_f32() / 100.0 * a.motion.value(BAR + ix)
-    app.row_switch(mut v, a, "category-${ix}", h, "${name}, ${size}", picked, .Pick(ix)) { mut v, lit =>
+    let found = a.state.found[ix]
+    let size = app.amount_text(found)
+    let why = if found.files == 0 { a.report.why_empty(ix) } else { "" }
+    let label = if why.is_empty() { "${name}, ${size}" } else { "${name}, ${size}, ${why}" }
+    app.row_switch(mut v, a, "category-${ix}", h, label, picked, .Pick(ix)) { mut v, lit =>
         let ink = if picked { app.blend(INK, INK_LIT, lit) } else { app.blend(SOFT, INK, lit) }
         app.tick_box(mut v, picked, if picked { a.motion.stamp_scale(TICK + ix) } else { 1.0 })
         v.row("name", app.fixed(a.fit.name_w(), 22.0)) { mut v => app.write(mut v, "text", name, ink) }
-        app.track(mut v, a.tex, a.fit.track_w(), part, lit)
-        v.row("size", ui.Box { justify: .End, ..app.fixed(64.0, 22.0) }) { mut v => app.write_inline(mut v, "text", size, ink) }
+        if why.is_empty() {
+            app.track(mut v, a.tex, a.fit.track_w(), app.part_of_largest(a.state.found, ix) * a.motion.value(BAR + ix), lit)
+        } else {
+            v.row("why", app.fixed(a.fit.track_w(), 22.0)) { mut v => app.write(mut v, "text", why, app.color(SOFT), 22.0, 12.0) }
+        }
+        app.size(mut v, size, ink)
     }
+}
+
+priv fn size(mut v: ui.View<app.Msg>, text: str, ink: ui.Color) {
+    v.row("size", ui.Box { justify: .End, ..app.fixed(64.0, 22.0) }) { mut v => if !text.is_empty() { app.write_inline(mut v, "text", text, ink) } }
+}
+
+/// The bar compares sizes: the largest category fills the track, and none is too short to see.
+pub fn part_of_largest(found: [app.Sum; 6], ix: u64) -> f32 {
+    let most: u64 = 1
+    for s in found { most = std.num.max(most, s.bytes) }
+    std.num.max(0.02, found[ix].bytes.to_f32() / most.to_f32())
 }
 
 priv fn confirm(mut v: ui.View<app.Msg>, a: app.App) {
     let s = a.state
-    let total = app.size_text(s.total_mb())
+    let total = app.amount_text(s.total())
     let room = a.fit.line_chars()
-    let warning = "no pasa por la papelera. las apps vuelven a crear estos archivos cuando los necesitan."
-    let changed = "si algo cambió desde el análisis o está en uso, queda como está."
-    let texts = 22.0 * (app.lines_of(warning, room) + app.lines_of(changed, room)).to_f32()
+    let warning = "no pasa por la papelera. las apps lo vuelven a crear."
     let count: f32 = 0.0
-    for picked in s.picked { if picked { count += 1.0 } }
-    let tight = a.fit.squeeze(36.0 + 66.0 + texts + 24.0 + count * 34.0 + 24.0 + REST_END, 8.0 + 12.0 + 12.0 + count * 6.0)
-    let (gap, row_h) = (app.tighten(24.0, 12.0, tight), app.tighten(34.0, 28.0, tight))
+    for ix in 0..CATEGORY_COUNT {
+        if !s.picked[ix] || s.found[ix].files == 0 { continue }
+        count += 1.0
+        if CATEGORIES[ix].slower_first_launch() { warning = "${warning} los juegos tardan más en abrir, una sola vez." }
+    }
+    let changed = if a.report.is_locked { LOCKED_BEFORE } else { "lo que cambió o está en uso queda como está." }
+    let texts = 22.0 * (app.lines_of(warning, room) + app.lines_of(changed, room)).to_f32()
+    let tight = a.fit.squeeze(36.0 + 66.0 + texts + 24.0 + count * 34.0 + 46.0 + 24.0 + REST_END, 8.0 + 12.0 + 12.0 + count * 12.0 + 18.0)
+    let (gap, row_h, link_h) = (app.tighten(24.0, 12.0, tight), app.tighten(34.0, 22.0, tight), app.tighten(46.0, 28.0, tight))
     v.col("body", app.body(mut v, a)) { mut v =>
         v.col("top", app.side(a, app.tighten(36.0, 28.0, tight))) { mut v =>
             app.question(mut v, a.tex, total)
             v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
             app.paragraph(mut v, "warning", warning, app.color(SOFT), room)
         }
-        app.rest(mut v, a, gap, gap + count * row_h + REST_END) { mut v =>
+        app.rest(mut v, a, gap, gap + count * row_h + link_h + REST_END) { mut v =>
             for ix in 0..CATEGORY_COUNT {
-                if !s.picked[ix] { continue }
+                if !s.picked[ix] || s.found[ix].files == 0 { continue }
                 v.row_ix(ix, ui.Box { h: .Fixed { pt: row_h }, align: .Center }) { mut v =>
-                    app.write(mut v, "name", app.category_name(CATEGORIES[ix].category), app.color(INK))
-                    app.write_inline(mut v, "size", app.size_text(CATEGORIES[ix].mb), app.color(INK))
+                    app.write(mut v, "name", app.category_name(CATEGORIES[ix]), app.color(INK))
+                    app.write_inline(mut v, "size", app.amount_text(s.found[ix]), app.color(INK))
                 }
             }
+            app.link(mut v, a, "review", "ver archivos", "ver archivos", true, .ShowReview, link_h)
         }
         // Not in the part that scrolls: who confirms has to see it.
-        v.col("caveat", app.side(a, gap - REST_END)) { mut v => app.paragraph(mut v, "changed", changed, app.color(SOFT), room) }
+        v.col("caveat", app.side(a, gap - REST_END)) { mut v => app.paragraph(mut v, "changed", changed, app.color(if a.report.is_locked { INK } else { SOFT }), room) }
     }
     app.actions(mut v, a, a.tex.stamp_red, "borrar ${total}", true, .Clean, "cancelar", .Back)
 }
+
+/// Id of the link to the list on the confirmation.
+pub fn review_id() -> ui.Id { app.rest_id(.Confirm).child("all").child("review").child("action") }
 
 /// "¿BORRAR 3,4 GB?" with the size in red. Mixed colors need one text per color.
 priv fn question(mut v: ui.View<app.Msg>, tex: app.Textures, total: str) {
@@ -197,38 +249,16 @@ priv fn question(mut v: ui.View<app.Msg>, tex: app.Textures, total: str) {
     }
 }
 
-priv fn done(mut v: ui.View<app.Msg>, a: app.App) {
-    let room = a.fit.line_chars()
-    v.col("body", app.body(mut v, a)) { mut v =>
-        v.col("top", app.side(a, 32.0)) { mut v =>
-            app.headline(mut v, a, "total", app.bytes_text(a.report.tally.requested.bytes), app.color(INK), 88.0, 92.0, a.motion.stamp_scale(NUMBER))
-            v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
-            app.write(mut v, "what", "borrados.", app.color(INK))
-        }
-        app.rest(mut v, a, 48.0, 0.0) { mut v =>
-            let t = a.report.tally
-            app.paragraph(mut v, "kept", if t.skipped == 1 { "1 archivo quedó como estaba." } else { "${t.skipped} archivos quedaron como estaban." }, app.color(INK), room)
-            app.paragraph(mut v, "why", t.why, app.color(SOFT), room)
-            if t.unknown + t.unattempted > 0 { app.paragraph(mut v, "doubt", "${t.unknown} sin confirmar. ${t.unattempted} sin intentar.", app.color(SOFT), room) }
-        }
-    }
-    app.actions(mut v, a, a.tex.stamp_ink, "listo", true, .Back, "ver detalle", .ShowDetail)
+/// What is true today: nothing to change yet.
+priv fn tune(mut v: ui.View<app.Msg>, a: app.App) {
+    app.message(mut v, a, "TODAVÍA NADA", "esta versión solo limpia archivos: no lee ni cambia ningún ajuste de windows.")
 }
 
-priv fn tune(mut v: ui.View<app.Msg>, a: app.App) {
-    let count = a.state.change_count()
-    v.col("body", app.body(mut v, a)) { mut v => app.rest(mut v, a, 28.0, 0.0) { mut v =>
-        app.section(mut v, "startup", "se abren con windows")
-        for ix in 0..STARTUP.len() {
-            v.row_ix(ix, ui.Box { h: .Fixed { pt: 40.0 }, align: .Center }) { mut v => app.write(mut v, "name", STARTUP[ix], app.color(INK)) }
-        }
-        v.spacer("gap", .Fill, .Fixed { pt: 24.0 })
-        app.section(mut v, "settings", "ajustes")
-        for ix in 0..TWEAK_COUNT { app.tweak(mut v, a, ix) }
-    } }
-    v.row("footer", app.footer(a, 0.0)) { mut v =>
-        app.write(mut v, "changes", app.changes_text(count), app.color(SOFT))
-        app.link(mut v, a, "undo", "deshacer todo", "deshacer todo", count > 0, .UndoAll)
+/// A title and a paragraph.
+pub fn message(mut v: ui.View<app.Msg>, a: app.App, title: str, text: str) {
+    v.col("body", app.body(mut v, a)) { mut v =>
+        v.col("top", app.side(a, 36.0)) { mut v => app.headline(mut v, a, "title", title, app.color(INK), 44.0, 52.0) }
+        app.rest(mut v, a, 14.0, 0.0) { mut v => app.paragraph(mut v, "text", text, app.color(SOFT), a.fit.line_chars()) }
     }
 }
 
@@ -239,59 +269,4 @@ pub fn section(mut v: ui.View<app.Msg>, key: str, title: str) {
         v.describe_heading()
         app.spaced(mut v, "face", title.upper(), app.color(INK), 14.0, FACE_BOLD)
     }
-}
-
-priv fn tweak(mut v: ui.View<app.Msg>, a: app.App, ix: u64) {
-    let on = a.state.tweak_on(ix)
-    app.row_switch(mut v, a, "tweak-${ix}", 40.0, TWEAKS[ix].name, on, .Flip(ix)) { mut v, lit =>
-        // Two points wider than the page: the ink of the chip reaches that far.
-        v.row("wide", ui.Box { align: .Center, ..app.fixed(a.fit.content_w() + 2.0, 40.0) }) { mut v =>
-            app.write(mut v, "name", TWEAKS[ix].name, app.blend(INK, INK_LIT, lit))
-            app.chip(mut v, a.tex, on, a.motion.value(CHIP + ix), a.motion.stamp_scale(CHIP + ix))
-        }
-    }
-}
-
-priv fn advanced(mut v: ui.View<app.Msg>, a: app.App) {
-    let rule = v.style(ui.Style { bg: .Some(app.color(RULE)) })
-    v.col("body", app.body(mut v, a)) { mut v => app.rest(mut v, a, 28.0, 0.0) { mut v =>
-        app.paragraph(mut v, "intro", "no entra en la limpieza normal. va de a uno, y windows te pide permiso.", app.color(SOFT), a.fit.line_chars())
-        v.spacer("gap", .Fill, .Fixed { pt: 16.0 })
-        for ix in 0..EXTRAS.len() {
-            let name = EXTRAS[ix].name
-            v.col_ix(ix, ui.Box { h: .Fixed { pt: 85.0 } }) { mut v =>
-                v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
-                v.row("item", ui.Box { h: .Fill, gap: 20.0, align: .Center }) { mut v =>
-                    let lit = a.motion.lit(app.link_id(v, "delete"))
-                    v.col("text", ui.Box {}) { mut v =>
-                        v.row("what", ui.Box { gap: 7.4 }) { mut v =>
-                            app.write_inline(mut v, "name", name, app.color(INK))
-                            app.write_inline(mut v, "size", app.size_text(EXTRAS[ix].mb), app.color(SOFT))
-                        }
-                        app.paragraph(mut v, "loss", EXTRAS[ix].loss, app.blend(RED, RED_LIT, lit), app.chars_in(a.fit.content_w() - 20.0 - app.link_width("borrar"), 13.0), 19.0, 13.0)
-                    }
-                    app.link(mut v, a, "delete", "borrar", "borrar ${name}", true, .AskExtra(ix))
-                }
-            }
-        }
-    } }
-}
-
-priv fn warn(mut v: ui.View<app.Msg>, a: app.App, extra: u64, agreed: bool) {
-    let more = "ocupa ${app.size_text(EXTRAS[extra].mb)}. no se puede deshacer."
-    let consent = "lo entiendo, borralo igual"
-    v.col("body", app.body(mut v, a)) { mut v =>
-        v.col("top", app.side(a, 36.0)) { mut v =>
-            app.headline(mut v, a, "question", "¿BORRAR ${EXTRAS[extra].name.upper()}?", app.color(INK), 44.0, 52.0)
-            v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
-            app.passage(mut v, "loss", EXTRAS[extra].loss, app.color(RED), more, app.color(SOFT), a.fit.line_chars())
-        }
-        app.rest(mut v, a, 28.0, 0.0) { mut v =>
-            app.row_switch(mut v, a, "agree", 46.0, consent, agreed, .Agree) { mut v, lit =>
-                app.tick_box(mut v, agreed, if agreed { a.motion.stamp_scale(TICK) } else { 1.0 })
-                app.write(mut v, "text", consent, app.blend(INK, INK_LIT, lit))
-            }
-        }
-    }
-    app.actions(mut v, a, a.tex.stamp_red, "borrar como administrador", agreed, .DeleteExtra, "cancelar", .Back)
 }
