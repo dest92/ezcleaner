@@ -32,7 +32,7 @@ test "store: t0069 neither folder can move while the journal is opened" {
         provide { Kernel32, Userenv, JournalApi } {
             let local = "${real_dir(t.path())?}\\local"
             std.sys.Fs.make_dir_all(local)?
-            let h = hold_with(local, { at =>
+            let h = hold_with(local, JOURNAL_FILE, { at =>
                 assert (try std.sys.Fs.rename(local, "${local}2")).is_err()
                 if at == "file" { assert (try std.sys.Fs.rename("${local}\\ezcleaner", "${local}\\away")).is_err() }
             })?
@@ -58,7 +58,7 @@ test "store: t0069 nothing is created behind a folder turned into a junction in 
                 std.sys.Fs.make_dir_all(local)?
                 std.sys.Fs.make_dir_all(far)?
                 let why = try {
-                    close_handle(hold_with(local, { at =>
+                    close_handle(hold_with(local, JOURNAL_FILE, { at =>
                         if at == when { convert(if at == "file" { "${local}\\ezcleaner" } else { local.clone() }, far, script) }
                     })?)
                     Stop.Ticket

@@ -32,6 +32,12 @@ Package {
             "RegEnumKeyExW",
             "RegEnumValueW",
             "RegCloseKey",
+            "RegQueryValueExW",
+            "RegSetValueExW",
+            "RegDeleteValueW",
+            "RegFlushKey",
+            "SystemParametersInfoW",
+            "SendMessageTimeoutW",
             "CreateDirectoryW",
             "ReadFile",
             "WriteFile",
@@ -42,7 +48,7 @@ Package {
         ]
         windows: Link {
             c_sources: ["native/open.c", "native/clean.c", "native/journal.c"]
-            libs: ["kernel32", "advapi32", "userenv", "shell32", "ole32", "ntdll"]
+            libs: ["kernel32", "advapi32", "userenv", "shell32", "user32", "ole32", "ntdll"]
         }
     }
 }

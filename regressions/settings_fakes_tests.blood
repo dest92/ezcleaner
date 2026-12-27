@@ -1,0 +1,253 @@
+/// A scripted registry with a write cache that can lose power. No test of the settings ever
+/// writes to Windows.
+namespace regressions.settings
+
+pub struct Desk {
+    /// Three places for each setting, as programs see them.
+    pub now: Vec<Option<core.Value>>
+    /// What a power cut leaves, and the writes since, in order.
+    pub safe: Vec<Option<core.Value>>
+    pub cache: Vec<(u64, Option<core.Value>)> = []
+    pub unlocked: bool = true
+    pub elevated: bool = false
+    pub unsure: bool = false
+    pub managed: Option<platform.Why> = .None
+    pub contrast: bool = false
+    pub user: Vec<u8> = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]
+    pub missing: bool = false
+    /// The read, write or flush that fails, counted from 0. With `dead`, all after it too.
+    pub fail_at: Option<u64> = .None
+    pub dead: bool = false
+    /// Another program stores this value right before that operation.
+    pub meddle: Option<(u64, u64, Option<core.Value>)> = .None
+    /// That operation was a write: the one instant nobody can see.
+    pub blind: bool = false
+    pub ops: u64 = 0
+    pub writes: u64 = 0
+    /// The places written, in order.
+    pub log: Vec<u64> = []
+    /// A write that Windows accepts and does not do.
+    pub ignored: bool = false
+    pub announced: Vec<Vec<Option<core.Value>>> = []
+}
+
+/// One machine: the registry and the file of records.
+pub struct Pc { pub desk: std.sync.Shared<std.sync.Mutex<Desk>>, pub disk: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>> }
+
+pub fn place(t: core.Tweak) -> u64 { match t { .Extensions => 0, .Hidden => 3, .Dark => 6, .Mouse => 9 } }
+
+pub fn dword(n: u8) -> Option<core.Value> { .Some(core.Value { kind: 4, data: [n, 0, 0, 0] }) }
+
+/// ASCII digits as a `REG_SZ` with its terminator.
+pub fn text(s: str) -> Option<core.Value> {
+    let data: Vec<u8> = []
+    for i in 0..s.len() { data.push(s.byte(i)); data.push(0) }
+    data.push(0)
+    data.push(0)
+    .Some(core.Value { kind: 1, data })
+}
+
+/// `t` as `values`, everything else absent.
+pub fn desk(t: core.Tweak, values: Vec<Option<core.Value>>) -> Desk {
+    let now: Vec<Option<core.Value>> = [.None for _ in 0..12u64]
+    for i in 0..values.len() { now[place(t) + i] = values[i].clone() }
+    Desk { now: now.clone(), safe: now }
+}
+
+pub fn pc(move d: Desk, move s: regressions.journal.Disk) -> Pc {
+    Pc { desk: std.sync.Shared.new_mutex<Desk>(move d), disk: regressions.journal.disk(move s) }
+}
+
+pub fn away(move p: Pc) {
+    let Pc { desk, disk } = move p
+    clear_desk(move desk)
+    regressions.journal.release(move disk)
+}
+
+/// The places of `t`.
+pub fn values(p: Pc, t: core.Tweak) -> Vec<Option<core.Value>> {
+    std.sync.Shared.with_mutex(p.desk, { mut s => [s.now[place(t) + i].clone() for i in 0..t.spots().len()] })
+}
+
+pub fn on(t: core.Tweak) -> Vec<Option<core.Value>> { [.Some(s.on.clone()) for s in t.spots()] }
+
+/// Counts one operation. False when it fails.
+priv fn step(mut d: Desk, writing: bool) -> bool {
+    let at = d.ops
+    d.ops += 1
+    if d.meddle is .Some(m) {
+        let (when, where_, v) = m
+        if when == at {
+            d.blind = writing
+            d.now[where_] = v.clone()
+            d.cache.push((where_, v.clone()))
+        }
+    }
+    !(d.fail_at is .Some(k) && (at == k || (d.dead && at > k)))
+}
+
+pub layer platform.Registry.Desk(move d: std.sync.Shared<std.sync.Mutex<Desk>>,
+    move f: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>): platform.Registry {
+    defer clear_desk(move d)
+    defer regressions.journal.release(move f)
+
+    fn unlocked() -> bool { std.sync.Shared.with_mutex(d, { mut s => s.unlocked }) }
+    fn user() -> Vec<u8> fails { platform.Why } { std.sync.Shared.with_mutex(d, { mut s => s.user.clone() }) }
+    fn managed(_t: core.Tweak) -> bool fails { platform.Why } {
+        match std.sync.Shared.with_mutex(d, { mut s => s.managed }) {
+            .None => false,
+            .Some(why) => { if why == .Policy { true } else { fail why } }
+        }
+    }
+    fn contrast() -> bool fails { platform.Why } { std.sync.Shared.with_mutex(d, { mut s => s.contrast }) }
+    fn read(t: core.Tweak, spot: u64) -> Option<core.Value> fails { platform.Why } {
+        if std.sync.Shared.with_mutex(d, { mut s => s.missing }) { fail platform.Why.Missing }
+        if !std.sync.Shared.with_mutex(d, { mut s => step(mut s, false) }) { stop(d, f); fail platform.Why.Unreadable }
+        std.sync.Shared.with_mutex(d, { mut s => s.now[place(t) + spot].clone() })
+    }
+    fn write(t: core.Tweak, spot: u64, v: Option<core.Value>) fails { platform.Why } {
+        // The real layer refuses these, so the code must never ask.
+        assert t.spots()[spot].permits(v)
+        if !std.sync.Shared.with_mutex(d, { mut s => step(mut s, true) }) { stop(d, f); fail platform.Why.Unwritable }
+        std.sync.Shared.with_mutex(d, { mut s =>
+            s.writes += 1
+            s.log.push(place(t) + spot)
+            if !s.ignored {
+                s.now[place(t) + spot] = v.clone()
+                s.cache.push((place(t) + spot, v.clone()))
+            }
+        })
+    }
+    fn flush(_t: core.Tweak) fails { platform.Why } {
+        if !std.sync.Shared.with_mutex(d, { mut s => step(mut s, false) }) { stop(d, f); fail platform.Why.Unwritable }
+        std.sync.Shared.with_mutex(d, { mut s =>
+            s.safe = s.now.clone()
+            s.cache = []
+        })
+    }
+    fn announce(t: core.Tweak, now: Vec<Option<core.Value>>) -> core.See {
+        std.sync.Shared.with_mutex(d, { mut s => s.announced.push(now.clone()) })
+        t.see()
+    }
+}
+
+pub fn clear_desk(move d: std.sync.Shared<std.sync.Mutex<Desk>>) { std.sync.Shared.release_mutex(move d) }
+
+/// When the machine is dead, its disk is too.
+priv fn stop(d: std.sync.Shared<std.sync.Mutex<Desk>>, f: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>) {
+    if std.sync.Shared.with_mutex(d, { mut s => s.dead }) { std.sync.Shared.with_mutex(f, { mut s => s.limit = 0 }) }
+}
+
+pub layer platform.Machine.Desk(move d: std.sync.Shared<std.sync.Mutex<Desk>>): platform.Machine {
+    defer clear_desk(move d)
+
+    fn elevated() -> bool fails { platform.Unreadable } {
+        if std.sync.Shared.with_mutex(d, { mut s => s.unsure }) { fail platform.Unreadable {} }
+        std.sync.Shared.with_mutex(d, { mut s => s.elevated })
+    }
+    fn running() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn pending() -> Vec<platform.Target> fails { platform.Unreadable } { [] }
+    fn sync_roots() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn lineage(_dir: str) -> Vec<platform.FileId> fails { platform.Fault } { [] }
+    fn ticks_ms() -> u64 { 0 }
+}
+
+/// `.None` when it was turned on.
+pub fn turn(p: Pc, t: core.Tweak) -> Option<platform.Why> {
+    provide {
+        platform.Store.Memory(p.disk.share())
+        platform.Registry.Desk(p.desk.share(), p.disk.share())
+        platform.Machine.Desk(p.desk.share())
+    } { try { let _ = platform.turn_on(t)?; .None } catch { why => .Some(why) } }
+}
+
+pub fn state(p: Pc, t: core.Tweak) -> platform.Status {
+    provide {
+        platform.Store.Memory(p.disk.share())
+        platform.Registry.Desk(p.desk.share(), p.disk.share())
+        platform.Machine.Desk(p.desk.share())
+    } { platform.tweak_status(t) }
+}
+
+/// A new start of the app.
+pub fn start(p: Pc) -> Vec<(core.Tweak, platform.Status)> {
+    provide {
+        platform.Store.Memory(p.disk.share())
+        platform.Registry.Desk(p.desk.share(), p.disk.share())
+        platform.Machine.Desk(p.desk.share())
+    } { platform.recover() }
+}
+
+pub fn forget(p: Pc, t: core.Tweak) -> Option<platform.Why> {
+    provide {
+        platform.Store.Memory(p.disk.share())
+        platform.Registry.Desk(p.desk.share(), p.disk.share())
+        platform.Machine.Desk(p.desk.share())
+    } { try { platform.forget_setting(t)?; .None } catch { why => .Some(why) } }
+}
+
+pub enum Back { Restored, Kept, Conflict { now: Vec<Option<core.Value>> }, Refused { why: platform.Why } }
+
+pub fn back(p: Pc, t: core.Tweak, answer: Option<platform.Answer>) -> Back {
+    provide {
+        platform.Store.Memory(p.disk.share())
+        platform.Registry.Desk(p.desk.share(), p.disk.share())
+        platform.Machine.Desk(p.desk.share())
+    } {
+        try {
+            match platform.undo(t, answer)? {
+                .Restored { .. } => .Restored,
+                .Kept => .Kept,
+                .Conflict { now } => .Conflict(now.clone()),
+            }
+        } catch { why => .Refused(why) }
+     }
+}
+
+/// The machine after the power went: any set of the values not flushed (`which`), and the first
+/// `kept` bytes of the record being written.
+pub fn after_cut(p: Pc, which: u64, kept: u64) -> Pc {
+    let d = std.sync.Shared.with_mutex(p.desk, { mut s =>
+        let safe = s.safe.clone()
+        for i in 0..s.cache.len() {
+            let (where_, v) = s.cache[i]
+            if which >> i & 1 != 0 { safe[where_] = v.clone() }
+        }
+        Desk { now: safe.clone(), safe }
+    })
+    pc(move d, regressions.journal.after_cut(p.disk, kept))
+}
+
+pub fn ops(p: Pc) -> (u64, u64) {
+    (std.sync.Shared.with_mutex(p.desk, { mut s => s.ops }), std.sync.Shared.with_mutex(p.disk, { mut s => s.ops }))
+}
+
+pub fn writes(p: Pc) -> u64 { std.sync.Shared.with_mutex(p.desk, { mut s => s.writes }) }
+
+/// Another program, or the user in Windows.
+pub fn set(p: Pc, t: core.Tweak, spot: u64, v: Option<core.Value>) {
+    std.sync.Shared.with_mutex(p.desk, { mut s =>
+        s.now[place(t) + spot] = v.clone()
+        s.safe[place(t) + spot] = v.clone()
+    })
+}
+
+/// Fails this operation from now on: `None` for none, counted from the next one.
+pub fn fail_next(p: Pc, k: Option<u64>) {
+    std.sync.Shared.with_mutex(p.desk, { mut s =>
+        s.ops = 0
+        s.fail_at = k
+    })
+}
+
+/// Every kind of earlier state: absent, the usual ones, mixed, and unusual text.
+pub fn earlier(t: core.Tweak) -> Vec<Vec<Option<core.Value>>> {
+    let bare: Option<core.Value> = .Some(core.Value { kind: 1, data: [0x36, 0] })
+    match t {
+        .Extensions => [[.None], [dword(1)]],
+        .Hidden => [[.None], [dword(0)], [dword(2)]],
+        .Dark => [[.None, .None], [dword(1), dword(1)], [dword(0), dword(1)], [dword(1), .None]],
+        .Mouse => [[.None, .None, .None], [text("1"), text("6"), text("10")], [text("0"), text("0"), text("10")],
+            [text("2"), bare, .None]],
+    }
+}

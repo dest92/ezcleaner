@@ -1,0 +1,149 @@
+/// t0073 (contract S13): a value somebody else changed is never overwritten silently.
+namespace regressions.settings
+
+/// A permitted value that is neither ours nor the earlier one.
+priv fn foreign(t: core.Tweak) -> Option<core.Value> {
+    match t { .Extensions | .Dark => dword(1), .Hidden => dword(2), .Mouse => text("9") }
+}
+
+/// On, then changed by the user in Windows at `spot`.
+priv fn changed(t: core.Tweak, spot: u64, v: Option<core.Value>) -> Pc {
+    // Absent before, so that every other value is a conflict.
+    let p = pc(desk(t, earlier(t)[0]), regressions.journal.Disk {})
+    assert turn(p, t) is .None
+    set(p, t, spot, v)
+    move p
+}
+
+test "t0073 undo asks, and the answer decides" {
+    for t in core.every_tweak() {
+        for spot in 0..t.spots().len() {
+            let p = changed(t, spot, foreign(t))
+            defer away(move p)
+            let n = writes(p)
+            let seen = values(p, t)
+            assert back(p, t, .None) is .Conflict { now } && now == seen
+            assert writes(p) == n && values(p, t) == seen && state(p, t) == .On
+            // Keep: ours is over, and what the user chose stays.
+            let kept = changed(t, spot, foreign(t))
+            defer away(move kept)
+            assert back(kept, t, .Some(platform.Answer { keep: true, seen: seen.clone() })) is .Kept
+            assert values(kept, t) == seen && writes(kept) == n && state(kept, t) == .Off
+            // Restore: exactly the earlier state.
+            assert back(p, t, .Some(platform.Answer { keep: false, seen: seen.clone() })) is .Restored
+            assert values(p, t) == earlier(t)[0] && state(p, t) == .Off
+        }
+    }
+}
+
+test "t0073 an answer holds only for the values it was given for" {
+    for t in core.every_tweak() {
+        for keep in [false, true] {
+            let p = changed(t, 0, foreign(t))
+            defer away(move p)
+            let n = writes(p)
+            assert back(p, t, .Some(platform.Answer { keep, seen: on(t) })) is .Conflict { now } && now == values(p, t)
+            assert writes(p) == n && state(p, t) == .On
+        }
+    }
+}
+
+/// Review 0039 F1.
+test "t0073 an answer is judged before the values, also when they are ours or the earlier ones" {
+    for t in core.every_tweak() {
+        for ours in [true, false] {
+            for keep in [false, true] {
+                let p = changed(t, 0, foreign(t))
+                defer away(move p)
+                let old = values(p, t)
+                // Another program puts a value there that would be no conflict by itself.
+                let back_to = if ours { on(t) } else { earlier(t)[0].clone() }
+                set(p, t, 0, back_to[0].clone())
+                let n = writes(p)
+                let now = values(p, t)
+                assert back(p, t, .Some(platform.Answer { keep, seen: old })) is .Conflict { now: told } && told == now
+                assert writes(p) == n && values(p, t) == now && state(p, t) == .On
+                // Asked again with what is there, the user still decides.
+                if keep {
+                    assert back(p, t, .Some(platform.Answer { keep, seen: now.clone() })) is .Kept
+                    assert writes(p) == n && values(p, t) == now && !(state(p, t) is .On)
+                } else {
+                    assert back(p, t, .Some(platform.Answer { keep, seen: now.clone() })) is .Restored
+                    assert values(p, t) == earlier(t)[0]
+                }
+            }
+        }
+    }
+}
+
+test "t0073 a value of an unknown type can be kept but not replaced" {
+    for t in core.every_tweak() {
+        let odd: Option<core.Value> = .Some(core.Value { kind: 3, data: [7] })
+        let p = changed(t, 0, odd)
+        defer away(move p)
+        let seen = values(p, t)
+        let n = writes(p)
+        assert back(p, t, .Some(platform.Answer { keep: false, seen: seen.clone() })) is .Refused { why: .Unexpected }
+        assert writes(p) == n && state(p, t) == .On
+        assert back(p, t, .Some(platform.Answer { keep: true, seen })) is .Kept
+    }
+}
+
+test "t0073 the earlier state put back by hand is no conflict" {
+    for t in core.every_tweak() {
+        let p = changed(t, 0, .None)
+        defer away(move p)
+        assert back(p, t, .None) is .Restored && values(p, t) == earlier(t)[0]
+    }
+}
+
+test "t0073 a change at any moment of ours survives, unless it hits the last instant" {
+    let kept: u64 = 0
+    for t in core.every_tweak() {
+        for spot in 0..t.spots().len() {
+            for k in 0..60u64 {
+                let v = foreign(t)
+                let where_ = place(t) + spot
+                let d = desk(t, earlier(t)[0])
+                d.meddle = .Some((k, where_, v.clone()))
+                let p = pc(move d, regressions.journal.Disk {})
+                defer away(move p)
+                let why = turn(p, t)
+                if (ops(p)).0 <= k { break }
+                let end = values(p, t)[spot].clone()
+                if end == v { kept += 1 }
+                // Lost only in the one instant between our last look and our write.
+                let blind = std.sync.Shared.with_mutex(p.desk, { mut s => s.blind })
+                if why is .None { assert state(p, t) == .On }
+                if end != v && !blind {
+                    // Seen by our first look, so it is the earlier state and comes back.
+                    assert why is .None && back(p, t, .None) is .Restored && values(p, t)[spot] == v
+                    kept += 1
+                    continue
+                }
+                if state(p, t) == .Stuck {
+                    let n = writes(p)
+                    assert start(p).is_empty() && writes(p) == n
+                    assert back(p, t, .None) is .Conflict { .. } || values(p, t) == earlier(t)[0]
+                }
+            }
+        }
+    }
+    assert kept > 10
+}
+
+test "t0073 a change after a crash is reported and not overwritten" {
+    for t in core.every_tweak() {
+        let p = pc(desk(t, earlier(t)[0]), regressions.journal.Disk { fail_at: .Some(4) })
+        defer away(move p)
+        assert turn(p, t) == .Some(.Record)
+        let q = after_cut(p, 7, 0)
+        defer away(move q)
+        set(q, t, 0, foreign(t))
+        let n = writes(q)
+        let told = start(q)
+        assert told.len() == 1 && told[0].1 == .Stuck
+        assert writes(q) == n && values(q, t)[0] == foreign(t)
+        assert back(q, t, .None) is .Conflict { .. }
+    }
+}

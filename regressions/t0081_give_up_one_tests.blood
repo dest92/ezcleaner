@@ -1,0 +1,158 @@
+/// t0081 (review 0048 F1): giving up one setting in a short file never clears another. Its unused
+/// records looked sound as soon as the file had its full size again.
+namespace regressions.settings
+
+/// The first write, whole.
+priv fn unused_file() -> Vec<u8> {
+    let p = pc(desk(.Dark, earlier(.Dark)[1]), regressions.journal.Disk { fail_at: .Some(1) })
+    defer away(move p)
+    assert turn(p, .Dark) == .Some(.Record)
+    let whole = after_cut(p, 0, 4_096)
+    defer away(move whole)
+    file(whole)
+}
+
+/// Every setting but `t` says that its earlier value is unknown, and undo says so as well.
+priv fn others_unknown(q: Pc, t: core.Tweak) {
+    for other in core.every_tweak() {
+        if other == t { continue }
+        assert state(q, other) == .Damaged && back(q, other, .None) is .Refused { why: .Damaged }
+    }
+    assert writes(q) == 0
+}
+
+priv fn given_up(q: Pc, t: core.Tweak) -> bool { state(q, t) == .Off || state(q, t) == .Already }
+
+test "t0081 path 1: a cut first write where a setting was on, whichever is given up" {
+    let whole = unused_file()
+    for was_on in core.every_tweak() {
+        let p = pc(desk(was_on, on(was_on)), regressions.journal.Disk {})
+        defer away(move p)
+        for t in core.every_tweak() {
+            for n in [1u64, 700, 1_024, 1_025, 2_048, 2_500, 3_072, 3_584, 4_095] {
+                let q = with_file(p, [b for b in whole.view_of()[0..n]])
+                defer away(move q)
+                assert state(q, t) == .Damaged
+                others_unknown(q, t)
+                assert forget(q, t) is .None && given_up(q, t)
+                others_unknown(q, t)
+                // The rest one by one, each with its own answer.
+                for other in core.every_tweak() { assert other == t || (forget(q, other) is .None && given_up(q, other)) }
+                assert file(q) == whole && values(q, was_on) == on(was_on)
+            }
+        }
+    }
+}
+
+test "t0081 giving up one, cut at any set of its sectors, leaves the others unknown" {
+    let whole = unused_file()
+    let ends = [0u64, 0]
+    for t in core.every_tweak() {
+        let p = pc(desk(.Extensions, on(.Extensions)), regressions.journal.Disk {})
+        defer away(move p)
+        for n in [1_024u64, 2_048, 3_072, 4_095] {
+            // Three writes, each with its flush.
+            for step in 0..6u64 {
+                let q = with_file(p, [b for b in whole.view_of()[0..n]])
+                defer away(move q)
+                std.sync.Shared.with_mutex(q.disk, { mut s => s.fail_at = .Some(step) })
+                assert forget(q, t) == .Some(.Record)
+                let seen: Vec<Vec<u8>> = []
+                for set in 0..512u64 {
+                    let raw = sectors(q, set)
+                    if seen.contains(raw) { continue }
+                    seen.push(raw.clone())
+                    let cut = with_file(q, move raw)
+                    defer away(move cut)
+                    others_unknown(cut, t)
+                    if given_up(cut, t) { ends[1] += 1; continue }
+                    ends[0] += 1
+                    assert state(cut, t) == .Damaged && forget(cut, t) is .None && given_up(cut, t)
+                    others_unknown(cut, t)
+                }
+            }
+        }
+    }
+    assert ends[0] > 0 && ends[1] > 0
+}
+
+test "t0081 path 2: a reset cut at any set of its sectors, and then one setting given up" {
+    let landed: u64 = 0
+    provide { std.sys.Host } {
+        for was_on in core.every_tweak() {
+            let p = pc(desk(was_on, earlier(was_on)[1]), regressions.journal.Disk {})
+            defer away(move p)
+            assert turn(p, was_on) is .None
+            let whole = file(p)
+            for n in [2_048u64, 3_072, 4_095] {
+                let q = with_file(p, [b for b in whole.view_of()[0..n]])
+                defer away(move q)
+                // What is left holds no record but unused ones: that is path 1.
+                if state(q, was_on) == .Damaged { continue }
+                std.sync.Shared.with_mutex(q.disk, { mut s => s.fail_at = .Some(1) })
+                assert reset(q) == .Some(.Record)
+                let seen: Vec<Vec<u8>> = []
+                for set in 0..512u64 {
+                    let raw = sectors(q, set)
+                    if seen.contains(raw) { continue }
+                    seen.push(raw.clone())
+                    for t in core.every_tweak() {
+                        let cut = with_file(q, raw.clone())
+                        defer away(move cut)
+                        if state(cut, t) == .Skipped(.Record) { assert reset(cut) is .None } else { landed += 1 }
+                        assert state(cut, t) == .Damaged && forget(cut, t) is .None && given_up(cut, t)
+                        others_unknown(cut, t)
+                    }
+                }
+            }
+        }
+    }
+    assert landed > 0
+}
+
+/// Another program makes the file too long right before the load with number `at`.
+priv layer platform.Store.Grown(at: u64, move w: std.sync.Shared<std.sync.Mutex<regressions.cleaner.World>>,
+    move d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>): platform.Store needs { platform.Store } {
+    defer regressions.cleaner.release(move w)
+    defer regressions.journal.release(move d)
+    fn load() -> Vec<u8> fails { platform.Lost } {
+        let n = std.sync.Shared.with_mutex(w, { mut s => s.resets += 1; s.resets })
+        if n == at { std.sync.Shared.with_mutex(d, { mut s => while s.safe.len() < 4_097 { s.safe.push(5) } }) }
+        platform.Store.load()?
+    }
+    ..
+}
+
+test "t0081 review 0049 F1: a file that grows too long between two looks is left as it is" {
+    let p = pc(desk(.Extensions, on(.Extensions)), regressions.journal.Disk {})
+    defer away(move p)
+    // Giving up loads twice. The reset loads for the question, for the answer and to write.
+    for (resetting, at) in [(false, 1u64), (false, 2), (true, 1), (true, 2), (true, 3)] {
+        let q = with_file(p, Vec.filled<u8>(700, if resetting { 7 } else { 0 }))
+        defer away(move q)
+        let w = regressions.cleaner.world(regressions.cleaner.World {})
+        defer regressions.cleaner.release(move w)
+        provide {
+            platform.Store.Memory(q.disk.share())
+            platform.Registry.Desk(q.desk.share(), q.disk.share())
+            platform.Machine.Desk(q.desk.share())
+            std.sys.Random.Count(w.share())
+        } {
+            provide { platform.Store.Grown(at, w.share(), q.disk.share()) } {
+                provide { platform.SettingsReset.Live } {
+                    let why: Option<platform.Why> = try {
+                        if resetting { platform.SettingsReset.reset(platform.SettingsReset.damaged()?)? }
+                        else { platform.forget_setting(.Dark)? }
+                        .None
+                    } catch { x => .Some(x) }
+                    assert why == .Some(.Record)
+                }
+            }
+        }
+        // It grew at the last look, so nothing came after it. No write was even tried.
+        assert std.sync.Shared.with_mutex(w, { mut s => s.resets }) == at
+        let raw = file(q)
+        assert raw.len() == 4_097 && raw[0] == (if resetting { 7 } else { 0 }) && raw[4_096] == 5
+        assert std.sync.Shared.with_mutex(q.disk, { mut s => s.ops }) == 0 && writes(q) == 0
+    }
+}

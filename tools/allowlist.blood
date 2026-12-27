@@ -19,6 +19,10 @@ fn symbol_allowed_files(sym: str) -> Vec<str> {
         "CreateToolhelp32Snapshot" | "Process32FirstW" | "Process32NextW" |
         "RegGetValueW" | "RegOpenKeyExW" | "RegEnumKeyExW" | "RegEnumValueW" |
         "RegCloseKey" => ["platform/win.blood"],
+        "RegQueryValueExW" => ["platform/win.blood"],
+        // Read in win.blood, set in registry.blood behind SETTINGS_UNLOCKED like all below.
+        "SystemParametersInfoW" => ["platform/win.blood", "platform/registry.blood"],
+        "RegSetValueExW" | "RegDeleteValueW" | "RegFlushKey" | "SendMessageTimeoutW" => ["platform/registry.blood"],
         "ez_mask" | "ez_font" | "ez_render_in_software" | "ez_wait_for_input" |
         "ez_wait_for_frame" | "ez_wait_plain" | "ez_release" | "ez_deny_timer" |
         "ez_holds_timer" | "ez_repeat_pointer" | "ez_dress_window" |
@@ -56,6 +60,10 @@ fn wrapper_allowed_files(svc: str, meth: str) -> Vec<str> {
             _ => [],
         }
     }
+    if svc == "SettingsApi" && in_list(meth, ["set_value", "delete_value", "flush_key", "set_pointer", "tell"]) {
+        return ["platform/registry.blood"]
+    }
+    if svc == "User32" && meth == "get_params" { return ["platform/registry.blood"] }
     []
 }
 
@@ -93,7 +101,7 @@ fn pkg_link_allowed(pkg: str, field: str) -> Vec<str> {
     if pkg == "platform" {
         return match field {
             "c_sources" => ["native/open.c", "native/clean.c", "native/journal.c"],
-            "libs" => ["kernel32", "advapi32", "userenv", "shell32", "ole32", "ntdll"],
+            "libs" => ["kernel32", "advapi32", "userenv", "shell32", "user32", "ole32", "ntdll"],
             _ => [],
         }
     }

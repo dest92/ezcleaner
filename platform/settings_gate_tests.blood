@@ -1,0 +1,139 @@
+/// Gate: one file can change a setting of Windows, and it is locked. These read the source on
+/// purpose. A test that called the real layer would change this PC the day the lock is wrong.
+namespace platform
+
+priv const CHANGING: [str; 5] = ["RegSetValueExW", "RegDeleteValueW", "RegFlushKey", "SendMessageTimeoutW", "SETTINGS_UNLOCKED"]
+
+/// The body of the function that starts with `head`.
+priv fn body_of(text: str, head: str) -> str fails { std.NotFound } {
+    let from = text.find(head)?
+    let to = text.find_from("\n}\n", from)?
+    text[from..to].clone()
+}
+
+test "gate: settings are changed in one file, behind the lock" {
+    provide { std.sys.Host } {
+        let homes: u64 = 0
+        for pkg in ["core", "platform", "app"] {
+            for text in sources(pkg)? {
+                let home = text.contains("extern service SettingsApi")
+                if home { homes += 1 }
+                for name in CHANGING { if text.contains(name) { assert home } }
+                if text.contains("SettingsApi.") { assert home }
+            }
+        }
+        assert homes == 1
+        let text = std.sys.Fs.read_text("platform/registry.blood")?.replace("\r\n", "\n")
+        assert text.contains("priv const SETTINGS_UNLOCKED: bool = false\n")
+        // Five declared calls, each used once, in three functions that ask the lock first.
+        let uses = [("priv fn change(", "SettingsApi.set_value("), ("priv fn change(", "SettingsApi.delete_value("),
+            ("priv fn flush_keys(", "SettingsApi.flush_key("), ("priv fn tell_programs(", "SettingsApi.tell("),
+            ("priv fn tell_programs(", "SettingsApi.set_pointer(")]
+        assert text.split("SettingsApi.").len() == uses.len() + 1
+        for (head, call) in uses {
+            let body = body_of(text, head)?
+            assert text.split(call).len() == 2
+            assert body.split("\n")[1].starts_with("    if !SETTINGS_UNLOCKED { ")
+            assert body.find("if !SETTINGS_UNLOCKED { ")? < body.find(call)?
+        }
+        // The table comes after the lock and before the key is opened for a change.
+        let body = body_of(text, "priv fn change(")?
+        let lock = body.find("    if !SETTINGS_UNLOCKED { fail Why.Locked }\n")?
+        let table = body.find("    if !s.permits(v) { fail Why.Unexpected }\n")?
+        let open = body.find("open_user_key(s.key, CHANGE)?")?
+        assert lock < table && table < open && open < body.find("SettingsApi.set_value(key, name.view_of(), 0, x.kind,")?
+        assert body.contains("let s = spot_of(t, spot)?\n") && body.contains("utf8_to_utf16_nul(s.name)\n")
+        assert body_of(text, "    fn unlocked()")?.starts_with("    fn unlocked() -> bool { SETTINGS_UNLOCKED }\n")
+    }
+}
+
+test "gate: a key is opened as it is, for the current user, and never created" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("platform/registry.blood")?.replace("\r\n", "\n")
+        for line in ["const CURRENT_USER: i64 = -2_147_483_647\n", "const LOOK: u32 = 0x101\n", "const CHANGE: u32 = 0x103\n",
+            "open_key(CURRENT_USER, wide.view_of(), 0, access, mut key)", "open_key(hive, wide.view_of(), 0, LOOK, mut key)",
+            "SettingsApi.tell(0xFFFF, 0x1A, 0, area.view_of(), 2, 200, mut result)", "\"ImmersiveColorSet\"",
+            "SettingsApi.set_pointer(4, 0, p.view_of(), 2)", "for i in [1u64, 2, 0] {\n"] { assert text.split(line).len() == 2 }
+        // One place asks for the right to change.
+        assert text.split(", CHANGE)").len() == 2 && text.split("open_key(").len() == 3
+        // The other use of the system parameters only reads the contrast theme.
+        let calls: u64 = 0
+        for pkg in ["core", "platform", "app"] {
+            for one in sources(pkg)? {
+                calls += one.split("User32.").len() - 1
+                for bad in ["RegCreate", "RegDeleteKey", "RegDeleteTree", "RegRestore", "RegReplace", "RegLoad", "RegSetKey",
+                    "explorer.exe", "ExitWindows", "Terminate", "ShowSuperHidden"] { assert !one.contains(bad) }
+            }
+        }
+        assert calls == 1 && text.contains("User32.get_params(0x42, 16, mut data, 0)")
+        let win = std.sys.Fs.read_text("platform/win.blood")?
+        assert win.split("SystemParametersInfoW").len() == 2 && text.split("SystemParametersInfoW").len() == 2
+    }
+}
+
+priv fn digit(d: u8) -> Option<core.Value> { .Some(core.Value { kind: 1, data: [d, 0, 0, 0] }) }
+
+test "settings: the pointer gets both thresholds and then the speed" {
+    assert pointer([digit(0x31), digit(0x36), digit(0x39)]) == .Some([6u32, 9, 1])
+    assert pointer([digit(0x31), .None, digit(0x39)]) is .None
+}
+
+@target(os: "windows")
+test "settings: this PC is read without changing it" {
+    provide { std.sys.Host, Kernel32, Advapi32, Userenv, User32, SettingsApi } {
+        provide { Registry.Win } {
+            let me = Registry.user()?
+            assert me[0] == 1 && me.len() == 8 + 4 * me[1].to_u64()
+            let _ = Registry.contrast()?
+            for t in core.every_tweak() {
+                let _ = Registry.managed(t)?
+                let spots = t.spots()
+                for i in 0..spots.len() {
+                    let v = Registry.read(t, i)?
+                    if v is .Some(x) { assert x.kind == spots[i].on.kind && !x.data.is_empty() }
+                }
+                let past = try { let _ = Registry.read(t, spots.len())?; false } catch { why => why == Why.Unexpected }
+                assert past
+            }
+            // Absence and a missing key are told apart. `ezcleaner` has never been a key or value.
+            let key = open_user_key("Control Panel\\Mouse", LOOK)?
+            defer close_key(key)
+            assert stored(key, "ezcleaner")? is .None
+            assert (try { let _ = open_user_key("ezcleaner\\none", LOOK)?; false } catch { why => why == Why.Missing })
+            assert !policy_set(CURRENT_USER, "ezcleaner\\none", "x")?
+            assert policy_set(CURRENT_USER, "Control Panel\\Mouse", "MouseSpeed")?
+        }
+    }
+}
+
+@target(os: "windows")
+test "settings: their file is its own, with the size it was given" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { Kernel32, Userenv, JournalApi } {
+            let local = real_dir(t.path())?
+            provide { Store.Settings(local) } {
+                reserve()?
+                assert Store.load()?.len() == SETTINGS_BYTES
+                assert (try Store.put(SETTINGS_BYTES - 1, [1, 2])).is_err()
+                assert find(.Mouse)? is .Nothing
+                let r = Rec { seq: 0, tweak: .Mouse, state: .Open, user: [1, 2, 3],
+                    before: [digit(0x31), .None, digit(0x32)], after: target(.Mouse) }
+                save(r)?
+                advance(mut r, .On)?
+                // Held by one alone, while the journal next to it stays free.
+                assert try_hold(local) is .None
+                let twice = try { close_handle(hold(local, SETTINGS_FILE)?); false } catch { why => why == Stop.Running }
+                assert twice
+                // The journal refuses this file.
+                assert (try journal()).is_err()
+            }
+            provide { Store.Settings(local) } {
+                assert find(.Mouse)? is .Clean { r } && r.state == .On && r.seq == 1 && r.before[1] is .None
+                assert find(.Dark)? is .Nothing
+            }
+            assert std.sys.Fs.list("${local}\\ezcleaner")?.len() == 2
+        }
+    }
+}

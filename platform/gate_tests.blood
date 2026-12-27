@@ -5,7 +5,8 @@
 namespace platform
 
 /// Every C function that may be imported. `ez_hold_at` and `SetFileInformationByHandle`
-/// belong to `delete.blood`, with the folder for a yard, those of `journal_only` write, the rest only read.
+/// belong to `delete.blood`, with the folder for a yard, those of `journal_only` write, those of
+/// `SettingsApi` are pinned in settings_gate_tests.blood, the rest only read.
 priv fn allowed() -> Vec<str> {
     ["CreateFileW", "CloseHandle", "GetFileInformationByHandleEx", "GetFinalPathNameByHandleW",
         "GetVolumeInformationByHandleW", "GetDriveTypeW", "GetLastError", "GetCurrentProcess",
@@ -14,7 +15,9 @@ priv fn allowed() -> Vec<str> {
         "RegGetValueW", "RegOpenKeyExW", "RegEnumKeyExW",
         "RegEnumValueW", "RegCloseKey", "ez_open_at", "GetTickCount64", "GetTokenInformation",
         "CreateDirectoryW", "ReadFile", "WriteFile", "FlushFileBuffers", "GetSecurityInfo",
-        "EqualSid", "LocalFree", "ez_journal_at", "ez_hold_at", "SetFileInformationByHandle"]
+        "EqualSid", "LocalFree", "ez_journal_at", "ez_hold_at", "SetFileInformationByHandle",
+        "RegQueryValueExW", "RegSetValueExW", "RegDeleteValueW", "RegFlushKey", "SystemParametersInfoW",
+        "SendMessageTimeoutW"]
 }
 
 /// Imports able to create or write, allowed only in `platform/store.blood`.
@@ -89,8 +92,9 @@ test "gate: foreign functions are declared in one file and handles only list" {
             }
         }
         // A split gives one piece more than there are calls, for each of the sources.
-        // `win.blood` reads, `store.blood` writes the journal, `delete.blood` deletes.
-        assert declaring == 3 && opening == files + 3 && relative == files + 1
+        // `win.blood` reads, `store.blood` writes our two files, `delete.blood` deletes and
+        // `registry.blood` changes settings.
+        assert declaring == 4 && opening == files + 3 && relative == files + 1
         let handles = std.sys.Fs.read_text("platform/handles.blood")?.replace("\r\n", "\n")
         for line in ["const LIST_ACCESS: u32 = 1\n", "const OPEN_EXISTING: u32 = 3\n",
             "const OPEN_FLAGS: u32 = 0x0230_0000\n",
@@ -111,7 +115,7 @@ test "gate: foreign functions are declared in one file and handles only list" {
     }
 }
 
-test "gate: only the journal's file can write, only the journal, and it is never shared" {
+test "gate: only one file can write, only our two files, and they are never shared" {
     provide { std.sys.Host } {
         let using: u64 = 0
         for pkg in ["core", "platform"] {
@@ -125,8 +129,11 @@ test "gate: only the journal's file can write, only the journal, and it is never
         assert using == 1
         let store = std.sys.Fs.read_text("platform/store.blood")?.replace("\r\n", "\n")
         assert store.contains("let dir = \"$${local}\\\\ezcleaner\"\n")
-        // The folder in LocalAppData, the file in that folder, and one write.
-        for call in ["JournalApi.open_in(parent, 1)", "JournalApi.open_in(folder, 0)", "JournalApi.write("] {
+        for line in ["Kept { what: 0, name: \"journal\", bytes: JOURNAL_BYTES }\n",
+            "Kept { what: 2, name: \"settings\", bytes: SETTINGS_BYTES }\n"] { assert store.contains(line) }
+        assert store.split("Kept {").len() == 4
+        // The folder in LocalAppData, one of the files in that folder, and one write.
+        for call in ["JournalApi.open_in(parent, 1)", "JournalApi.open_in(folder, file.what)", "JournalApi.write("] {
             assert store.split(call).len() == 2
         }
         assert store.split("JournalApi.open_in(").len() == 3
@@ -136,7 +143,8 @@ test "gate: only the journal's file can write, only the journal, and it is never
             "access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;\n",
             "share = FILE_SHARE_READ | FILE_SHARE_WRITE;\n", "options |= FILE_NON_DIRECTORY_FILE | FILE_OPEN_NO_RECALL;\n",
             "ULONG options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;\n",
-            "folder ? L\"ezcleaner\" : L\"journal\");\n", "(HANDLE)(intptr_t)parent, NULL);\n",
+            "what < 0 || what > 2)\n", "    if (what == 1) {\n",
+            "what == 1 ? L\"ezcleaner\" : what == 2 ? L\"settings\" : L\"journal\");\n", "(HANDLE)(intptr_t)parent, NULL);\n",
             "FILE_ATTRIBUTE_NORMAL, share, FILE_OPEN_IF,\n"] { assert c.contains(line) }
         for bad in ["| DELETE", "= DELETE", "FILE_DELETE", "FILE_SHARE_DELETE", "FILE_OVERWRITE", "FILE_SUPERSEDE",
             "MAXIMUM_ALLOWED", "WRITE_DAC", "WRITE_OWNER", "NtSet", "NtDelete", "NtWrite", "DeleteFile", "MoveFile",

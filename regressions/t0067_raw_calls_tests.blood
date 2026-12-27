@@ -16,6 +16,6 @@ test "t0067 every import is private to its package" {
                 }
             }
         }
-        assert found == 6
+        assert found == 8
     }
 }

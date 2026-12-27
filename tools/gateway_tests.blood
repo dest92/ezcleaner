@@ -138,6 +138,22 @@ test "B2 Service.method wrapper table restricts callers to exact owning files" {
     assert gw_errs("platform/store_tests.blood", "fn f() { JournalApi.open(p, 0, 0, 0, 3, 0, 0) }").is_empty()
 }
 
+test "only registry.blood may change a setting, by symbol or by service" {
+    for m in ["set_value", "delete_value", "flush_key", "set_pointer", "tell"] {
+        let call = "fn f() { SettingsApi.${m}(k) }"
+        assert gw_errs("platform/registry.blood", call).is_empty()
+        for p in ["platform/settings.blood", "platform/settings_gate_tests.blood", "regressions/t0071_x_tests.blood", "app/main.blood"] {
+            assert has_msg(gw_errs(p, call), "SettingsApi.${m}")
+        }
+    }
+    for s in ["RegSetValueExW", "RegDeleteValueW", "RegFlushKey", "SendMessageTimeoutW", "SystemParametersInfoW"] {
+        let decl = "priv extern service X { fn f(k: u64) -> i32 = \"${s}\" }"
+        assert gw_errs("platform/registry.blood", decl).is_empty()
+        assert has_msg(gw_errs("platform/settings.blood", decl), s)
+        assert has_msg(gw_errs("platform/win.blood", decl), s) == (s != "SystemParametersInfoW")
+    }
+}
+
 test "B3 ez_wait_for_frame is owned by app/main.blood only" {
     assert gw_errs("app/main.blood", "priv extern service Native { fn wait_for_frame(ns: u64) = \"ez_wait_for_frame\" }").is_empty()
     assert has_msg(gw_errs("app/other.blood", "priv extern service Native { fn wait_for_frame(ns: u64) = \"ez_wait_for_frame\" }"), "ez_wait_for_frame")

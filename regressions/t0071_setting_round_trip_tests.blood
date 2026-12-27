@@ -1,0 +1,124 @@
+/// t0071 (contract S13): undo is an exact round trip, also after a restart, and a refusal writes nothing.
+namespace regressions.settings
+
+test "t0071 every earlier state comes back exactly, with its absences" {
+    for t in core.every_tweak() {
+        for before in earlier(t) {
+            let p = pc(desk(t, before), regressions.journal.Disk {})
+            defer away(move p)
+            assert state(p, t) == .Off
+            // Twice: the second time over records that exist.
+            for _ in 0..2u64 {
+                assert turn(p, t) is .None
+                assert values(p, t) == on(t) && state(p, t) == .On
+                // The power goes: nothing is lost and nothing is redone.
+                let q = after_cut(p, 0, 0)
+                defer away(move q)
+                assert start(q).is_empty()
+                assert values(q, t) == on(t) && state(q, t) == .On
+                assert back(q, t, .None) is .Restored
+                assert values(q, t) == before && state(q, t) == .Off
+                assert back(p, t, .None) is .Restored
+                assert values(p, t) == before && state(p, t) == .Off
+                let r = after_cut(p, 0, 0)
+                defer away(move r)
+                assert values(r, t) == before && state(r, t) == .Off
+            }
+        }
+    }
+}
+
+test "t0071 a second run changes nothing" {
+    for t in core.every_tweak() {
+        let p = pc(desk(t, earlier(t)[0]), regressions.journal.Disk {})
+        defer away(move p)
+        assert turn(p, t) is .None
+        let n = writes(p)
+        assert turn(p, t) == .Some(.Already) && writes(p) == n
+        assert back(p, t, .None) is .Restored
+        let m = writes(p)
+        assert back(p, t, .None) is .Refused { why: .Already } && writes(p) == m
+        // One the user had on already is theirs, not ours to turn off.
+        let own = pc(desk(t, on(t)), regressions.journal.Disk {})
+        defer away(move own)
+        assert state(own, t) == .Already && turn(own, t) == .Some(.Already)
+        assert back(own, t, .None) is .Refused { why: .Already } && writes(own) == 0
+    }
+}
+
+/// Turning on, and undoing what was on, are both refused for `why` without a write.
+priv fn refused(t: core.Tweak, why: platform.Why, change: (mut Desk) -> ()) {
+    for undoing in [false, true] {
+        let p = pc(desk(t, earlier(t)[0]), regressions.journal.Disk {})
+        defer away(move p)
+        if undoing { assert turn(p, t) is .None }
+        let n = writes(p)
+        let was = values(p, t)
+        std.sync.Shared.with_mutex(p.desk, { mut s => change(mut s) })
+        if undoing {
+            assert back(p, t, .None) is .Refused { why: w } && w == why
+        } else {
+            assert turn(p, t) == .Some(why)
+            // The user sees the same reason before trying.
+            if why != .Locked { assert state(p, t) == .Skipped(why) }
+        }
+        assert writes(p) == n && values(p, t) == was
+    }
+}
+
+test "t0071 a lock, a policy, a doubt or another user means skip, with its reason" {
+    for t in core.every_tweak() {
+        refused(t, .Locked, { mut s => s.unlocked = false })
+        refused(t, .Elevated, { mut s => s.elevated = true })
+        refused(t, .Unreadable, { mut s => s.unsure = true })
+        refused(t, .Policy, { mut s => s.managed = .Some(platform.Why.Policy) })
+        refused(t, .Unreadable, { mut s => s.managed = .Some(platform.Why.Unreadable) })
+        refused(t, .Missing, { mut s => s.missing = true })
+        refused(t, .Unreadable, { mut s =>
+            s.fail_at = .Some(s.ops)
+            s.dead = true
+        })
+    }
+    refused(.Dark, .Contrast, { mut s => s.contrast = true })
+    let p = pc(desk(.Mouse, earlier(.Mouse)[0]), regressions.journal.Disk {})
+    defer away(move p)
+    std.sync.Shared.with_mutex(p.desk, { mut s => s.contrast = true })
+    assert turn(p, .Mouse) is .None
+}
+
+test "t0071 a value of another type or range is never touched" {
+    for t in core.every_tweak() {
+        for spot in 0..t.spots().len() {
+            for odd in [dword(9), .Some(core.Value { kind: 3, data: [0] })] {
+                let before = earlier(t)[0]
+                before[spot] = odd.clone()
+                let p = pc(desk(t, before), regressions.journal.Disk {})
+                defer away(move p)
+                assert state(p, t) == .Skipped(.Unexpected) && turn(p, t) == .Some(.Unexpected)
+                assert writes(p) == 0 && values(p, t) == before
+            }
+        }
+    }
+}
+
+test "t0071 the records of another user are left alone" {
+    for t in core.every_tweak() {
+        let p = pc(desk(t, earlier(t)[1]), regressions.journal.Disk {})
+        defer away(move p)
+        assert turn(p, t) is .None
+        let n = writes(p)
+        std.sync.Shared.with_mutex(p.desk, { mut s => s.user = [1, 1, 0, 0, 0, 0, 0, 5, 19, 0, 0, 0] })
+        assert state(p, t) == .Skipped(.AnotherUser) && turn(p, t) == .Some(.AnotherUser)
+        assert back(p, t, .None) is .Refused { why: .AnotherUser }
+        assert start(p).is_empty() && writes(p) == n
+    }
+}
+
+test "t0071 the four settings do not disturb each other" {
+    let p = pc(desk(.Mouse, earlier(.Mouse)[1]), regressions.journal.Disk {})
+    defer away(move p)
+    for t in core.every_tweak() { assert turn(p, t) is .None }
+    for t in core.every_tweak() { assert state(p, t) == .On && values(p, t) == on(t) }
+    assert back(p, .Mouse, .None) is .Restored
+    assert values(p, .Mouse) == earlier(.Mouse)[1] && state(p, .Dark) == .On && state(p, .Hidden) == .On
+}

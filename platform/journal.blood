@@ -94,14 +94,6 @@ priv fn virgin() -> Vec<u8> {
     out
 }
 
-/// True for what a first write that was cut may leave. Damage can look the same.
-priv fn unreserved(data: [u8]) -> bool {
-    let whole = virgin()
-    if data.len() > whole.len() || same_bytes(data, whole.view_of()) { return false }
-    for i in 0..data.len() { if data[i] != 0 && data[i] != whole[i] { return false } }
-    true
-}
-
 /// Reserves the space on first use, or reads what the last run left. Starts no run. Only an
 /// empty file is surely a first use. One that may be is set up again, and says so.
 pub fn journal() -> Journal needs { Store } fails { Lost } {
@@ -112,7 +104,7 @@ pub fn journal() -> Journal needs { Store } fails { Lost } {
         data = virgin()
     }
     try { judge(data.view_of())? } catch { Lost { .. } => {
-        if !unreserved(data.view_of()) { fail Lost {} }
+        if !unreserved(data.view_of(), virgin().view_of()) { fail Lost {} }
         start_over(data.view_of())?
         judge(Store.load()?.view_of())?
     } }
@@ -137,7 +129,7 @@ priv fn seq_of(p: Option<Page>) -> Option<u64> { match p { .Some(x) => .Some(x.s
 /// or one that cannot be read is left as it is.
 pub fn reset_journal() needs { Store } fails { Lost } {
     let data = Store.load()?
-    let sound = unreserved(data.view_of()) || (try { let _ = judge(data.view_of())?; true } catch { Lost { .. } => false })
+    let sound = unreserved(data.view_of(), virgin().view_of()) || (try { let _ = judge(data.view_of())?; true } catch { Lost { .. } => false })
     if sound || data.len() > JOURNAL_BYTES { fail Lost {} }
     start_over(data.view_of())?
 }

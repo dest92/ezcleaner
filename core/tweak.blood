@@ -1,0 +1,100 @@
+/// The settings ezcleaner can turn on, and every registry value it may touch for them.
+/// See docs/settings.md.
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum Tweak { Extensions, Hidden, Dark, Mouse }
+
+/// What the user does to see a change.
+@derive(Copy, Eq, Show)
+pub enum See { Now, NewWindow, Reopen, SignOut }
+
+/// A registry value as stored. `kind` is the type number of Windows.
+@derive(Eq, Show)
+pub struct Value { pub kind: u32, pub data: Vec<u8> }
+
+/// One value below `HKEY_CURRENT_USER`, and what it becomes.
+pub struct Spot { pub key: str, pub name: str, pub on: Value }
+
+priv const ADVANCED: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"
+priv const PERSONALIZE: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+priv const MOUSE: str = "Control Panel\\Mouse"
+priv const POLICIES: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Policies"
+priv const REG_SZ: u32 = 1
+priv const REG_DWORD: u32 = 4
+
+priv fn dword(key: str, name: str, on: u8) -> Spot {
+    Spot { key: key.clone(), name: name.clone(), on: Value { kind: REG_DWORD, data: [on, 0, 0, 0] } }
+}
+
+/// The text "0" with its terminator.
+priv fn zero(name: str) -> Spot {
+    Spot { key: MOUSE.clone(), name: name.clone(), on: Value { kind: REG_SZ, data: ['0', 0, 0, 0] } }
+}
+
+pub fn every_tweak() -> Vec<Tweak> { [.Extensions, .Hidden, .Dark, .Mouse] }
+
+/// In the order they are written.
+pub fn Tweak.spots(t: Tweak) -> Vec<Spot> {
+    match t {
+        .Extensions => [dword(ADVANCED, "HideFileExt", 0)],
+        .Hidden => [dword(ADVANCED, "Hidden", 1)],
+        .Dark => [dword(PERSONALIZE, "AppsUseLightTheme", 0), dword(PERSONALIZE, "SystemUsesLightTheme", 0)],
+        .Mouse => [zero("MouseSpeed"), zero("MouseThreshold1"), zero("MouseThreshold2")],
+    }
+}
+
+/// Key and name of the policies that take the setting away from the user, in either hive.
+pub fn Tweak.policies(t: Tweak) -> Vec<(str, str)> {
+    match t {
+        .Extensions | .Hidden => [("${POLICIES}\\Explorer", "NoFolderOptions")],
+        .Dark => [("${POLICIES}\\Explorer", "NoThemesTab"), ("${POLICIES}\\System", "NoDispAppearancePage"),
+            ("${POLICIES}\\System", "NoColorChoice")],
+        .Mouse => [],
+    }
+}
+
+pub fn Tweak.see(t: Tweak) -> See {
+    match t { .Extensions | .Hidden => .NewWindow, .Dark => .Reopen, .Mouse => .Now }
+}
+
+/// True for the only states a spot may be found in, or put into. Absent is one of them.
+pub fn Spot.permits(s: Spot, v: Option<Value>) -> bool {
+    match v {
+        .None => true,
+        .Some(x) => {
+            if x.kind != s.on.kind { return false }
+            if x.kind == REG_SZ { return digits(x.data.view_of()) }
+            let top: u8 = if s.name == "Hidden" { 2 } else { 1 }
+            x.data.len() == 4 && x.data[0] <= top && x.data[1] == 0 && x.data[2] == 0 && x.data[3] == 0
+        }
+    }
+}
+
+/// One to four decimal digits in UTF-16, with or without one terminator.
+priv fn digits(raw: [u8]) -> bool {
+    if raw.len() % 2 != 0 || raw.len() < 2 || raw.len() > 10 { return false }
+    let n = raw.len() / 2
+    for i in 0..n {
+        if raw[2 * i + 1] != 0 { return false }
+        let c = raw[2 * i]
+        if c == 0 { return i > 0 && i == n - 1 }
+        if c < '0' || c > '9' { return false }
+    }
+    n <= 4
+}
+
+/// The number that text stands for, or `.None` when the value is absent.
+pub fn number(v: Option<Value>) -> Option<u32> {
+    match v {
+        .None => .None,
+        .Some(x) => {
+            if x.kind != REG_SZ || !digits(x.data.view_of()) { return .None }
+            let n: u32 = 0
+            for i in 0..x.data.len() / 2 {
+                if x.data[2 * i] != 0 { n = n * 10 + (x.data[2 * i] - '0').to_u32() }
+            }
+            .Some(n)
+        }
+    }
+}

@@ -28,6 +28,13 @@ priv fn placed(seq: Option<u64>, at: u64) -> Option<u64> {
 /// The highest number is odd, so the next one keeps its place.
 priv fn follow(seq: u64) -> u64 { if seq == std.u64.MAX { 0 } else { seq + 1 } }
 
+/// True for what a first write of `whole` that was cut may leave. Damage can look the same.
+priv fn unreserved(data: [u8], whole: [u8]) -> bool {
+    if data.len() > whole.len() || same_bytes(data, whole) { return false }
+    for i in 0..data.len() { if data[i] != 0 && data[i] != whole[i] { return false } }
+    true
+}
+
 /// Fills the page up to `size` and ends it with a checksum over everything before. The filling
 /// depends on the content. With zeros, a cut write could repair the damaged page it replaces.
 priv fn seal_page(mut out: Vec<u8>, size: u64) {

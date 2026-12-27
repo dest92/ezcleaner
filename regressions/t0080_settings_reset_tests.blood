@@ -1,0 +1,244 @@
+/// t0080 (contract S13): a file of records refused as a whole has a confirmed way out. After it no
+/// earlier value is known, and that is what every setting says.
+namespace regressions.settings
+
+/// Asks and confirms on one session. `.None` when it was reset.
+priv fn reset(p: Pc) -> Option<platform.Why> needs { std.sys.Random } {
+    provide {
+        platform.Store.Memory(p.disk.share())
+        platform.Registry.Desk(p.desk.share(), p.disk.share())
+        platform.Machine.Desk(p.desk.share())
+        platform.SettingsReset.Live
+    } { try { platform.SettingsReset.reset(platform.SettingsReset.damaged()?)?; .None } catch { why => .Some(why) } }
+}
+
+/// Every setting on, each from an earlier value, and the file as it is then.
+priv fn all_on() -> Pc {
+    let now: Vec<Option<core.Value>> = [.None for _ in 0..12u64]
+    for t in core.every_tweak() {
+        let was = earlier(t)[1]
+        for i in 0..was.len() { now[place(t) + i] = was[i].clone() }
+    }
+    let p = pc(Desk { now: now.clone(), safe: now }, regressions.journal.Disk {})
+    for t in core.every_tweak() { assert turn(p, t) is .None }
+    p
+}
+
+/// Every way a file can be refused as a whole: cut after a change, or foreign.
+priv fn broken_files(p: Pc) -> Vec<Vec<u8>> {
+    let whole = file(p)
+    let out: Vec<Vec<u8>> = [[b for b in whole.view_of()[0..n]] for n in [1_025u64, 1_537, 2_048, 3_000, 4_095]]
+    for n in [1u64, 700, 4_095] { out.push(Vec.filled<u8>(n, 7)) }
+    out
+}
+
+/// Nothing is replayed, invented or written, and each setting has its own way on.
+priv fn all_unknown(q: Pc) {
+    let was = std.sync.Shared.with_mutex(q.desk, { mut s => s.now.clone() })
+    assert start(q).is_empty()
+    for t in core.every_tweak() {
+        assert state(q, t) == .Damaged && turn(q, t) == .Some(.Damaged)
+        assert back(q, t, .None) is .Refused { why: .Damaged }
+    }
+    for t in core.every_tweak() { assert forget(q, t) is .None && state(q, t) == .Already }
+    assert writes(q) == 0 && std.sync.Shared.with_mutex(q.desk, { mut s => s.now == was })
+}
+
+test "t0080 a refused file is reset, and then every earlier value is unknown" {
+    provide { std.sys.Host } {
+        let p = all_on()
+        defer away(move p)
+        for raw in broken_files(p) {
+            let q = with_file(p, raw.clone())
+            defer away(move q)
+            for t in core.every_tweak() { assert state(q, t) == .Skipped(.Record) && forget(q, t) == .Some(.Record) }
+            assert reset(q) is .None && writes(q) == 0
+            // All of it is on disk already.
+            let cut = after_cut(q, 0, 0)
+            defer away(move cut)
+            assert file(cut) == Vec.filled<u8>(4_096, 0)
+            // It worked, so there is nothing more to reset.
+            assert reset(cut) == .Some(.Already)
+            all_unknown(cut)
+        }
+    }
+}
+
+test "t0080 one setting on, and the file cut at any size" {
+    provide { std.sys.Host } {
+        for t in core.every_tweak() {
+            let p = pc(desk(t, earlier(t)[1]), regressions.journal.Disk {})
+            defer away(move p)
+            assert turn(p, t) is .None
+            for n in [1_100u64, 1_600, 2_048, 2_560, 3_072, 4_000, 4_095] {
+                let whole = file(p)
+                let q = with_file(p, [b for b in whole.view_of()[0..n]])
+                defer away(move q)
+                // What is left may hold nothing but unused records. Then giving up is the way.
+                let one_by_one = state(q, t) == .Damaged
+                assert one_by_one || state(q, t) == .Skipped(.Record)
+                assert reset(q) == (if one_by_one { .Some(platform.Why.Already) } else { .None })
+                assert state(q, t) == .Damaged && back(q, t, .None) is .Refused { why: .Damaged }
+                assert forget(q, t) is .None && state(q, t) == .Already && values(q, t) == on(t) && writes(q) == 0
+            }
+        }
+    }
+}
+
+/// The bytes on disk when only the sectors in `set` of what was not flushed were written.
+priv fn sectors(p: Pc, set: u64) -> Vec<u8> {
+    std.sync.Shared.with_mutex(p.disk, { mut s =>
+        let safe: Vec<u8> = s.safe.clone()
+        for w in s.cache {
+            // The size changes with any sector, or with none of them.
+            if set & 1 != 0 { while safe.len() < w.at + w.bytes.len() { safe.push(0) } }
+            for i in 0..w.bytes.len() {
+                let at = w.at + i
+                if set >> (at / 512 + 1) & 1 != 0 { regressions.journal.apply(mut safe, at, [w.bytes[i]]) }
+            }
+        }
+        safe
+    })
+}
+
+test "t0080 a reset cut at any set of its sectors never says that nothing was changed" {
+    provide { std.sys.Host } {
+        let p = all_on()
+        defer away(move p)
+        // Unused records of settings nobody touched, next to one that is on.
+        let one = pc(desk(.Extensions, earlier(.Extensions)[1]), regressions.journal.Disk {})
+        defer away(move one)
+        assert turn(one, .Extensions) is .None
+        let starts = broken_files(p)
+        for n in [2_048u64, 3_072, 4_095] {
+            let whole = file(one)
+            starts.push([b for b in whole.view_of()[0..n]])
+        }
+        let ends = [0u64, 0]
+        for raw in starts {
+            // Two writes and two flushes, or the first of them failed.
+            for step in 0..4u64 {
+                let now = std.sync.Shared.with_mutex(p.desk, { mut s => s.now.clone() })
+                let q = pc(Desk { now: now.clone(), safe: now }, regressions.journal.Disk { safe: raw.clone(), fail_at: .Some(step) })
+                defer away(move q)
+                assert reset(q) == .Some(.Record)
+                for set in 0..512u64 {
+                    if step % 2 == 0 && set > 0 { break }
+                    let cut = with_file(q, sectors(q, set))
+                    defer away(move cut)
+                    for t in core.every_tweak() {
+                        let s = state(cut, t)
+                        assert s == .Damaged || s == .Skipped(.Record)
+                    }
+                    assert start(cut).is_empty() && writes(cut) == 0
+                    // Either way out is still there.
+                    if state(cut, .Dark) == .Damaged { ends[0] += 1 } else { ends[1] += 1; assert reset(cut) is .None }
+                    assert state(cut, .Dark) == .Damaged
+                }
+            }
+        }
+        assert ends[0] > 0 && ends[1] > 0
+    }
+}
+
+test "t0080 a file that is sound, new, longer or unreadable is never reset" {
+    provide { std.sys.Host } {
+        let p = all_on()
+        defer away(move p)
+        let whole = file(p)
+        let long = whole.clone()
+        long.push(0)
+        let spoiled = whole.clone()
+        spoiled[slot(.Dark, 0) + 9] ^= 1
+        let nothing: Vec<u8> = []
+        let cases: Vec<(Vec<u8>, platform.Why)> = [(whole.clone(), .Already), (move spoiled, .Already), (move nothing, .Already),
+            (Vec.filled<u8>(4_096, 7), .Already), (Vec.filled<u8>(700, 0), .Already), (move long, .Record), (Vec.filled<u8>(9_000, 7), .Record)]
+        for (raw, why) in cases {
+            let q = with_file(p, raw.clone())
+            defer away(move q)
+            assert reset(q) == .Some(why) && file(q) == raw
+            assert std.sync.Shared.with_mutex(q.disk, { mut s => s.ops }) == 0
+        }
+    }
+}
+
+/// The store cannot be read any more once `w` says so.
+priv layer platform.Store.Blind(move w: std.sync.Shared<std.sync.Mutex<regressions.cleaner.World>>): platform.Store
+    needs { platform.Store } {
+    defer regressions.cleaner.release(move w)
+    fn load() -> Vec<u8> fails { platform.Lost } {
+        if std.sync.Shared.with_mutex(w, { mut s => s.held }) { fail platform.Lost {} }
+        platform.Store.load()?
+    }
+    ..
+}
+
+priv fn asked() -> Option<platform.Reset> needs { platform.SettingsReset } { try platform.SettingsReset.damaged() }
+
+priv fn refusal(r: platform.Reset) -> Option<platform.Why> needs { platform.SettingsReset } {
+    try { platform.SettingsReset.reset(r)?; .None } catch { why => .Some(why) }
+}
+
+test "t0080 the question is asked first, holds once, and only for what was asked" {
+    let p = all_on()
+    defer away(move p)
+    let short: Vec<u8> = Vec.filled<u8>(700, 7)
+    let q = with_file(p, short.clone())
+    defer away(move q)
+    let w = regressions.cleaner.world(regressions.cleaner.World {})
+    defer regressions.cleaner.release(move w)
+    provide {
+        platform.Store.Memory(q.disk.share())
+        platform.Registry.Desk(q.desk.share(), q.disk.share())
+        platform.Machine.Desk(q.desk.share())
+        std.sys.Random.Count(w.share())
+    } {
+        provide { platform.Store.Blind(w.share()) } {
+            let old = Vec.new<platform.Reset>()
+            provide { platform.SettingsReset.Live } { old.push(asked().get()?) }
+            provide { platform.SettingsReset.Live } {
+                // From another session, replaced by a newer one, then used up by a wrong answer.
+                assert refusal(old[0]) == .Some(.Ticket)
+                let first = asked().get()?
+                let second = asked().get()?
+                assert first != second && refusal(first) == .Some(.Ticket) && refusal(second) == .Some(.Ticket)
+                // Too few random bytes, the lock, elevation and an unreadable file give no question,
+                // and the one before it is void.
+                for i in 0..4u64 {
+                    let before = asked().get()?
+                    std.sync.Shared.with_mutex(w, { mut s => s.short = i == 0; s.held = i == 3 })
+                    std.sync.Shared.with_mutex(q.desk, { mut s => s.unlocked = i != 1; s.elevated = i == 2 })
+                    assert asked() is .None
+                    std.sync.Shared.with_mutex(w, { mut s => s.short = false; s.held = false })
+                    std.sync.Shared.with_mutex(q.desk, { mut s => s.unlocked = true; s.elevated = false })
+                    assert refusal(before) == .Some(.Ticket)
+                }
+                // What changed after the question is judged again, and that uses it up too.
+                let third = asked().get()?
+                std.sync.Shared.with_mutex(q.desk, { mut s => s.elevated = true })
+                assert refusal(third) == .Some(.Elevated)
+                std.sync.Shared.with_mutex(q.desk, { mut s => s.elevated = false })
+                assert refusal(third) == .Some(.Ticket)
+                let fourth = asked().get()?
+                std.sync.Shared.with_mutex(w, { mut s => s.held = true })
+                assert refusal(fourth) == .Some(.Record)
+                std.sync.Shared.with_mutex(w, { mut s => s.held = false })
+                assert file(q) == short
+                // The lock too.
+                let late = asked().get()?
+                std.sync.Shared.with_mutex(q.desk, { mut s => s.unlocked = false })
+                assert refusal(late) == .Some(.Locked) && file(q) == short
+                std.sync.Shared.with_mutex(q.desk, { mut s => s.unlocked = true })
+                // So is the file: one that is sound by now stays.
+                let fifth = asked().get()?
+                let whole = file(p)
+                std.sync.Shared.with_mutex(q.disk, { mut s => s.safe = whole.clone() })
+                assert refusal(fifth) == .Some(.Already) && file(q) == whole
+                std.sync.Shared.with_mutex(q.disk, { mut s => s.safe = short.clone() })
+                let last = asked().get()?
+                assert refusal(last) is .None && refusal(last) == .Some(.Ticket) && asked() is .None
+            }
+        }
+    }
+    all_unknown(q)
+}

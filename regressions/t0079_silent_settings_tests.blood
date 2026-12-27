@@ -1,0 +1,101 @@
+/// t0079 (review 0042 F1, for the settings): only an empty file means that nothing was changed.
+/// One that looks like an unfinished first write may be all that is left of an earlier value.
+namespace regressions.settings
+
+/// Nothing is written or replayed, undo says why, and one setting at a time is given up.
+priv fn told_and_given_up(q: Pc, t: core.Tweak, was: Vec<Option<core.Value>>) {
+    assert state(q, t) == .Damaged && turn(q, t) == .Some(.Damaged)
+    assert back(q, t, .None) is .Refused { why: .Damaged } && start(q).is_empty()
+    assert forget(q, t) is .None && writes(q) == 0 && values(q, t) == was
+    let left = state(q, t)
+    assert left == .Off || left == .Already
+}
+
+test "t0079 zeros after a setting was turned on are damage, not a first use" {
+    for t in core.every_tweak() {
+        let p = pc(desk(t, earlier(t)[1]), regressions.journal.Disk {})
+        defer away(move p)
+        assert turn(p, t) is .None
+        for size in [4_096u64, 4_095, 2_048, 512, 1] {
+            let q = with_file(p, Vec.filled<u8>(size, 0))
+            defer away(move q)
+            // Every setting is told, also the ones that share the file.
+            for other in core.every_tweak() { assert state(q, other) == .Damaged }
+            told_and_given_up(q, t, on(t))
+            for other in core.every_tweak() { assert other == t || state(q, other) == .Damaged }
+        }
+    }
+}
+
+test "t0079 a first write that was cut is told, and only an empty file is a first use" {
+    let t = core.Tweak.Mouse
+    let first = pc(desk(t, earlier(t)[1]), regressions.journal.Disk { fail_at: .Some(1) })
+    defer away(move first)
+    assert turn(first, t) == .Some(.Record) && writes(first) == 0
+    // Every sector and the bytes around it, in a short file and in one of full size.
+    for sector in 0..9u64 {
+        for near in 0..3u64 {
+            if sector * 512 + near == 0 || sector * 512 + near > 4_097 { continue }
+            let kept = sector * 512 + near - 1
+            for long in [false, true] {
+                let cut = after_cut(first, 0, kept)
+                defer away(move cut)
+                let raw = file(cut)
+                if long { raw.resize_u8(4_096, 0) }
+                let q = with_file(cut, raw.clone())
+                defer away(move q)
+                if raw.len() > 0 && kept < 4_096 { told_and_given_up(q, t, earlier(t)[1]) }
+                assert state(q, t) == .Off && turn(q, t) is .None && state(q, t) == .On
+                assert back(q, t, .None) is .Restored && values(q, t) == earlier(t)[1]
+            }
+        }
+    }
+}
+
+test "t0079 giving up a setting in a short file is damaged or done, wherever it is cut" {
+    let t = core.Tweak.Hidden
+    let p = pc(desk(t, earlier(t)[2]), regressions.journal.Disk {})
+    defer away(move p)
+    assert turn(p, t) is .None
+    let ends = [0u64, 0]
+    // The three writes and their flushes.
+    for step in 0..6u64 {
+        for kept in 0..9u64 {
+            let now = std.sync.Shared.with_mutex(p.desk, { mut s => s.now.clone() })
+            let short: Vec<u8> = Vec.filled<u8>(700, 0)
+            let q = pc(Desk { now: now.clone(), safe: now }, regressions.journal.Disk { safe: move short, fail_at: .Some(step) })
+            defer away(move q)
+            assert forget(q, t) == .Some(.Record)
+            let cut = after_cut(q, 0, kept * 512)
+            defer away(move cut)
+            match state(cut, t) {
+                .Damaged => { ends[0] += 1; assert forget(cut, t) is .None && state(cut, t) == .Already }
+                .Already => ends[1] += 1,
+                _ => { assert false }
+            }
+            assert state(cut, .Dark) == .Damaged && writes(cut) == 0
+        }
+    }
+    assert ends[0] > 0 && ends[1] > 0
+}
+
+test "t0079 giving up one setting leaves another that is on as it was" {
+    for t in core.every_tweak() {
+        for other in core.every_tweak() {
+            if other == t { continue }
+            let p = pc(desk(other, earlier(other)[1]), regressions.journal.Disk {})
+            defer away(move p)
+            assert turn(p, other) is .None && turn(p, t) is .None
+            let raw = file(p)
+            for i in 0..2u64 { raw[slot(t, i) + 100] ^= 1 }
+            let q = with_file(p, raw.clone())
+            defer away(move q)
+            assert state(q, t) == .Damaged && forget(q, t) is .None && state(q, t) == .Already
+            // Only the two slots of `t` were written.
+            let end = file(q)
+            for i in 0..4_096u64 { assert i / 1_024 == slot(t, 0) / 1_024 || end[i] == raw[i] }
+            assert state(q, other) == .On && back(q, other, .None) is .Restored
+            assert values(q, other) == earlier(other)[1] && values(q, t) == on(t)
+        }
+    }
+}
