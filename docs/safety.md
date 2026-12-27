@@ -49,7 +49,7 @@ The scan opens files for attributes and directories for listing, and shares ever
 
 ## Preview and consent
 
-The preview lists every row with its path and size, and totals per category. It also lists everything skipped: category, path when there is one, reason, and the program to close. A personal or sync folder that could not be determined is named, here and in the result of a clean. Skips may be shown grouped by reason. Nothing is omitted silently.
+The preview lists every row with its path and size, and totals per category. It also lists everything skipped: category, path when there is one, reason, and the program to close. When a personal or sync folder that could not be determined leaves every category, its path is given, here and in the result of a clean. Two causes have no path and are told as such: the list of sync roots could not be read, and Windows did not give a known folder. Skips may be shown grouped by reason. Nothing is omitted silently.
 
 A random 128-bit ticket binds the rows, the selection and the user. It lives in memory, expires 15 minutes after the scan ends by `GetTickCount64`, and is void after an edit, cancel, new scan or exit. `clean` consumes it before any work. Cleaning never adds a row. A category asked for twice is scanned once, so an object has one row and at most one attempt per run. A cancel during a scan leaves no ticket.
 

@@ -92,7 +92,7 @@ fn is_allowed_std_ref(row: str, pkg: str, ns: str, item: str) -> bool {
         }
     }
     if ns == "perf" { return row == "test" && item == "heap_allocs" }
-    if ns == "test" { return (row == "test" && (item == "Asserts" || item == "TempDir")) || (row == "regressions" && (item == "TempDir" || item == "skip")) }
+    if ns == "test" { return (row == "test" && (item == "Asserts" || item == "TempDir")) || (row == "regressions" && item == "TempDir") }
     false
 }
 

@@ -18,7 +18,7 @@ pub struct Preview {
     pub rows: Vec<Row>
     pub skipped: Vec<Skip>
     pub past: Past
-    pub unplaced: Vec<str> = []
+    pub unplaced: Vec<Unplaced> = []
 }
 
 /// What happened to one row. `Requested` is not a claim that space was freed.
@@ -31,8 +31,8 @@ pub enum Outcome { Removed, Requested, Skipped { reason: core.Reason }, Unknown,
 pub enum Stop { Elevated, Running, Journal, Clock, Ticket }
 
 /// One outcome per row, in order. `stopped` is the condition that ended the run early, and `unplaced`
-/// has the personal folders that could not be determined when a category was checked again.
-pub struct Done { pub outcomes: Vec<Outcome>, pub stopped: Option<Stop>, pub unplaced: Vec<str> = [] }
+/// has what `Report` has there, found when each category was checked again.
+pub struct Done { pub outcomes: Vec<Outcome>, pub stopped: Option<Stop>, pub unplaced: Vec<Unplaced> = [] }
 
 /// One call at a time. A call made while another works, as from its callback, fails with
 /// `Running` and changes nothing; only `cancel` is heard.
@@ -130,7 +130,7 @@ priv fn survey(categories: [core.Category], watch: Progress -> bool) -> Report
         NoFolder { .. } => {
             let at = try { sample()? } catch { _ => fail Stop.Clock }
             let skipped: Vec<Skip> = [Skip { category: c, reason: .Personal } for c in categories]
-            Report { found: [], skipped, cancelled: false, plans: [], at, ended: at }
+            Report { found: [], skipped, cancelled: false, plans: [], at, ended: at, unplaced: [.KnownFolder] }
         }
         Blocked.Elevated => fail Stop.Elevated,
         Blocked.Clock => fail Stop.Clock,

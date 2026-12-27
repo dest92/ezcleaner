@@ -125,11 +125,20 @@ pub fn past_text(past: platform.Past) -> str {
     app.joined(files, if past.gap { PAST_GAP } else { "" })
 }
 
-/// The folders that keep things from being cleaned, because it is not known where they are.
-pub fn unplaced_text(paths: [str]) -> str {
-    if paths.is_empty() { return "" }
+/// What keeps things from being cleaned, because it is not known where every personal folder is.
+pub fn unplaced_text(all: [platform.Unplaced]) -> str {
+    let paths: Vec<str> = []
+    let other = ""
+    for u in all {
+        match u {
+            .At { path } => paths.push(path.clone())
+            .SyncRoots => other = app.joined(other, "no se pudo leer la lista de carpetas sincronizadas.")
+            .KnownFolder => other = app.joined(other, "no se pudo saber dónde está una carpeta personal o sincronizada.")
+        }
+    }
+    if paths.is_empty() { return other }
     let more = if paths.len() == 1 { "" } else { " y ${paths.len() - 1} más" }
-    "no se pudo comprobar una carpeta personal o sincronizada: ${app.shorten(app.visible(paths[0]), 40)}${more}."
+    app.joined("no se pudo comprobar una carpeta personal o sincronizada: ${app.shorten(app.visible(paths[0]), 40)}${more}.", other)
 }
 
 pub const PAST_GAP: str = "el registro de limpiezas está incompleto: si falta alguna, no se sabe qué borró."

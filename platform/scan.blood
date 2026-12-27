@@ -22,9 +22,15 @@ pub struct Skip {
     pub close: Option<core.Owner> = .None
 }
 
+/// Why it is not known where the personal and sync folders are, which leaves every category: a folder
+/// that could not be determined, the list of sync roots that could not be read, or a known folder that
+/// Windows did not give. Only the first has a path.
+@derive(Eq)
+pub enum Unplaced { At { path: str }, SyncRoots, KnownFolder }
+
 /// `cancelled` means the totals are partial. `plans` has the rows behind the totals, one plan
-/// per category, and `at` and `ended` the clocks around the scan. `unplaced` has the personal and sync
-/// folders that could not be determined, each of which leaves every category.
+/// per category, and `at` and `ended` the clocks around the scan. `unplaced` is not
+/// empty when every category was left for it.
 pub struct Report {
     pub found: Vec<Found>
     pub skipped: Vec<Skip>
@@ -32,7 +38,7 @@ pub struct Report {
     pub plans: Vec<Plan>
     pub at: Sample
     pub ended: Sample
-    pub unplaced: Vec<str> = []
+    pub unplaced: Vec<Unplaced> = []
 }
 
 /// One category's walk. `tainted` disqualifies the first-level group being walked, and
@@ -47,14 +53,13 @@ priv struct Walk {
 }
 
 /// What is read once for the whole scan. `personal` holds the identities of each personal
-/// or sync tree, `later` those above each one that is not there and `unplaced` the paths that could not be
-/// determined. `unsure` means there are some, or that the list of sync roots could not be read.
+/// or sync tree, `later` those above each one that is not there and `unplaced` what could not be
+/// determined.
 priv struct Guards {
     synced: Vec<str>
     personal: Vec<Vec<FileId>>
     later: Vec<Vec<FileId>>
-    unplaced: Vec<str>
-    unsure: bool
+    unplaced: Vec<Unplaced>
     pending: Vec<Target>
     unlisted: bool
 }
@@ -89,10 +94,10 @@ pub fn scan(at: Roots, categories: [core.Category], watch: Progress -> bool) -> 
 priv fn guard(at: Roots) -> Guards needs { Machine } {
     let personal: Vec<Vec<FileId>> = []
     let later: Vec<Vec<FileId>> = []
-    let unplaced: Vec<str> = []
-    let unsure = false
+    let unplaced: Vec<Unplaced> = []
+    let unlisted_roots = false
     let synced: Vec<str> = []
-    try { synced = Machine.sync_roots()? } catch { Unreadable { .. } => unsure = true }
+    try { synced = Machine.sync_roots()? } catch { Unreadable { .. } => unlisted_roots = true }
     let trees: Vec<str> = [p.clone() for p in at.personal.view_of()]
     for s in synced { trees.push(s.clone()) }
     for p in trees {
@@ -105,13 +110,13 @@ priv fn guard(at: Roots) -> Guards needs { Machine } {
             },
             Fault.Refused { .. } => false,
         }
-        if !placed && !unplaced.contains(p) { unplaced.push(p.clone()) }
+        if !placed { note_unplaced(mut unplaced, .At(p.clone())) }
     }
     let pending: Vec<Target> = []
     let unlisted = false
     try { pending = Machine.pending()? } catch { Unreadable { .. } => unlisted = true }
-    if !unplaced.is_empty() { unsure = true }
-    Guards { synced, personal, later, unplaced, unsure, pending, unlisted }
+    if unlisted_roots { unplaced.push(.SyncRoots) }
+    Guards { synced, personal, later, unplaced, pending, unlisted }
 }
 
 /// The lineage of the nearest folder above `path` that is there.
@@ -143,7 +148,7 @@ priv fn scan_category(mut walk: Walk, at: Roots, guards: Guards, mut total: core
     let roots = c.roots()
     // One root touching a personal or sync tree leaves the whole category, and a tree that
     // cannot be determined leaves every category.
-    let private = guards.unsure
+    let private = !guards.unplaced.is_empty()
     for root in roots {
         if at.path(root) is .Some(p) && private_path(at, guards, p) { private = true }
     }

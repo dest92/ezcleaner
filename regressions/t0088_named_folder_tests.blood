@@ -1,5 +1,5 @@
 /// t0088 (contract S02 and S03, engine-12): the folder that keeps everything from being cleaned is
-/// named, at the scan and at the clean, and only this user's sync roots count.
+/// named, or the cause told when there is no path, at the scan and at the clean, and only this user's sync roots count.
 namespace regressions.t0088
 
 /// `synced` is registered, `D:\denied` tells nothing, and the list itself may be unreadable.
@@ -16,7 +16,7 @@ layer platform.Machine.Synced(synced: view Vec<str>, readable: bool): platform.M
 }
 
 /// The folders named, and whether the category was kept for them.
-priv fn named(synced: Vec<str>, readable: bool = true) -> (Vec<str>, bool) fails { platform.NoFolder, platform.Blocked } {
+priv fn named(synced: Vec<str>, readable: bool = true) -> (Vec<platform.Unplaced>, bool) fails { platform.NoFolder, platform.Blocked } {
     let nodes: Vec<regressions.scan.Node> = []
     provide { platform.Disk.Script(nodes), platform.Folders.Script, std.sys.Clock.Script, platform.Machine.Script("", ""),
         platform.Machine.Synced(synced, readable) } {
@@ -26,13 +26,13 @@ priv fn named(synced: Vec<str>, readable: bool = true) -> (Vec<str>, bool) fails
 }
 
 test "t0088 the scan names every folder it could not determine, once and in order" {
-    let none: Vec<str> = []
+    let none: Vec<platform.Unplaced> = []
     // Its drive is there, so a folder that is only missing is no doubt.
-    assert named(["D:\\later\\papers"])? == (none.clone(), false)
+    assert named(["D:\\later\\papers"])? == (none, false)
     assert named(["\\\\nas\\team", "D:\\later", "D:\\denied", "relative", "\\\\nas\\team"])?
-        == (["\\\\nas\\team", "D:\\denied", "relative"], true)
-    // Without the list there is no name to give, and it still keeps everything.
-    assert named([], false)? == (none.clone(), true)
+        == ([.At("\\\\nas\\team"), .At("D:\\denied"), .At("relative")], true)
+    // Without the list there is no name to give, and the cause is told.
+    assert named([], false)? == ([.SyncRoots], true)
 }
 
 /// Documents cannot be followed when the clean starts, and is fine again after the first folder.
@@ -61,7 +61,35 @@ test "t0088 the clean names a folder that kept only a part" {
             regressions.run.clean(y, w, d, [.Temp, .Shader])
         }
         assert r.outcomes == [platform.Outcome.Skipped(.Personal), platform.Outcome.Removed]
-        assert r.unplaced == ["\\\\nas\\papers"]
+        assert r.unplaced == [platform.Unplaced.At("\\\\nas\\papers")]
+    }
+}
+
+@target(os: "windows")
+test "t0088 a cause without a path is told at the scan and at the clean" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for late in [false, true] {
+            let y = regressions.run.yard(regressions.run.made(t.path(), "u ${late}")?)?
+            let files = ["${y.path}\\AppData\\Local\\Temp\\mine\\letter", "${y.path}\\AppData\\Local\\D3DSCache\\x"]
+            for f in files { regressions.run.put(f)? }
+            // Windows does not say where Documents is, or the list of sync roots cannot be read.
+            for (what, told) in [("documents", platform.Unplaced.KnownFolder), ("unsynced", platform.Unplaced.SyncRoots)] {
+                let w = regressions.run.world(regressions.run.World {
+                    documents: if !late && what == "documents" { "?" } else { "" }, unsynced: !late && what == "unsynced" })
+                defer regressions.run.release(move w)
+                let d = regressions.journal.disk(regressions.journal.Disk {})
+                defer regressions.journal.release(move d)
+                let r: regressions.run.Ran = provide { regressions.run.Plot.Act(what, "?", if late { 0 } else { 99 }, w.share()) } {
+                    regressions.run.clean(y, w, d, [.Temp, .Shader])
+                }
+                assert r.unplaced == [told.clone()]
+                if late { assert r.outcomes == [platform.Outcome.Skipped(.Personal), platform.Outcome.Skipped(.Personal)] }
+                else { assert r.rows.is_empty() && r.skipped.len() == 2 && r.skipped[0].reason is .Personal }
+                for f in files { assert regressions.run.there(f) }
+            }
+        }
     }
 }
 

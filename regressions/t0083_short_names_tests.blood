@@ -1,12 +1,13 @@
 /// t0083 (contract S04, W02): an 8.3 name such as `USERNA~1` leads to the same object as the long
-/// one, so no protection may depend on the spelling. What cannot be compared is skipped, and told.
+/// one, so no protection may depend on the spelling. What cannot be compared is skipped, and told. Not every
+/// volume makes such names, so other real spellings stand for them: no case is ever left out (review 0056 F1).
 namespace regressions.t0083
 
-/// The 8.3 name of the last part of `path`, or nothing when its volume makes none.
-priv fn short_of(path: str) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let done = std.sys.Process.run(std.sys.Command.win_shell("cmd.exe", "for %I in (\"${path}\") do @echo %~snxI"))?
-    let name: str = done.stdout.trim().clone()
-    if name.contains("~") { .Some(name) } else { .None }
+/// Another real path to `home`, whatever names its volume makes: a junction called like a short name.
+priv fn alias(t: str, home: str, name: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let p = "${t}\\${name}".replace("/", "\\")
+    regressions.run.sh("mklink /J \"${p}\" \"${home}\"")?
+    p
 }
 
 /// The scan and run of Temp for a user whose folders Windows spells below `home`.
@@ -27,10 +28,8 @@ test "t0083 a root spelled with a short name is skipped and told, never cleaned 
         let t = std.r#test.TempDir.with_prefix("ezc")?
         defer std.r#test.TempDir.close_quiet(move t)
         let home = regressions.run.made(t.path(), "a long user name")?
-        let Some(name) = short_of(home)? else { return std.r#test.skip("the volume of the TempDir makes no 8.3 names") }
         let y = regressions.run.yard(home)?
-        let above: str = y.path[0..home.len() - "a long user name".len()].clone()
-        let short = "${above}${name}${y.path[home.len()..]}"
+        let short = alias(t.path(), y.path, "SHORTN~1")?
         assert regressions.run.there("${short}\\AppData\\Local\\Temp") && short != y.path
         let files = ["${y.path}\\AppData\\Local\\Temp\\mine\\letter", "${y.path}\\AppData\\Local\\D3DSCache\\x"]
         for f in files { regressions.run.put(f)? }
@@ -59,10 +58,8 @@ test "t0083 a personal folder spelled with a short name still keeps the root" {
         defer std.r#test.TempDir.close_quiet(move t)
         for late in [false, true] {
             let home = regressions.run.made(t.path(), "a long user name ${late}")?
-            let Some(name) = short_of(home)? else { return std.r#test.skip("the volume of the TempDir makes no 8.3 names") }
             let y = regressions.run.yard(home)?
-            let above: str = home[0..home.len() - "a long user name ${late}".len()].clone()
-            let short = "${above}${name}${y.path[home.len()..]}\\AppData\\Local"
+            let short = "${alias(t.path(), y.path, if late { "SHORTN~2" } else { "SHORTN~1" })?}\\AppData\\Local"
             let letter = "${y.path}\\AppData\\Local\\Temp\\mine\\letter"
             regressions.run.put(letter)?
             // The root, a folder in it, one above it, and one that is not there (yet).
@@ -86,7 +83,6 @@ test "t0083 a child is known only by its listed name" {
         let y = regressions.run.yard(regressions.run.made(t.path(), "u")?)?
         let temp = "${y.path}\\AppData\\Local\\Temp"
         regressions.run.put("${temp}\\a long group name\\a long file name")?
-        let Some(name) = short_of("${temp}\\a long group name")? else { return std.r#test.skip("the volume of the TempDir makes no 8.3 names") }
         provide { platform.Volumes.Win, platform.Disk.Win } {
             // A root that is not there at all is no finding.
             let absent = try { platform.Disk.close(platform.Disk.open_root("${temp}\\none")?); false } catch { why => why is .Missing }
@@ -95,22 +91,24 @@ test "t0083 a child is known only by its listed name" {
             defer platform.Disk.close(dir)
             let e = platform.Disk.list(dir)?
             assert e.len() == 1 && e[0].name == "a long group name"
-            // The same object by its other name opens, and then shows nothing.
+            // The same object by another name opens, and then shows nothing.
             let id = platform.FileId { volume: 0, high: e[0].id_high, low: e[0].id_low }
-            let by_short = platform.Disk.open_dir(dir, name, id)?
-            defer platform.Disk.close(by_short)
-            let why = try { let _ = platform.Disk.list(by_short)?; core.Reason.Io } catch {
-                platform.Fault.Missing => core.Reason.Io,
-                platform.Fault.Refused { why } => why,
+            for name in ["A LONG GROUP NAME", "a long group name::$$INDEX_ALLOCATION"] {
+                let other = platform.Disk.open_dir(dir, name, id)?
+                defer platform.Disk.close(other)
+                let why = try { let _ = platform.Disk.list(other)?; core.Reason.Io } catch {
+                    platform.Fault.Missing => core.Reason.Io,
+                    platform.Fault.Refused { why } => why,
+                }
+                assert why == .Changed
             }
-            assert why == .Changed
         }
         // A restart entry by the short name of the group, and one below it, keep it.
         let w = regressions.run.world(regressions.run.World {})
         defer regressions.run.release(move w)
         let d = regressions.journal.disk(regressions.journal.Disk {})
         defer regressions.journal.release(move d)
-        for entry in ["\\??\\${temp}\\${name}", "\\??\\${temp}\\${name}\\x"] {
+        for entry in ["\\??\\${temp}\\ALONGG~1", "\\??\\${temp}\\ALONGG~1\\x"] {
             std.sync.Shared.with_mutex(w, { mut s => s.pending = [entry.clone()] })
             let r: regressions.run.Ran = provide { regressions.run.Plot.Quiet } { regressions.run.clean(y, w, d, [.Temp]) }
             assert r.rows.is_empty() && r.skipped[0].reason is .Pending

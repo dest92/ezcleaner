@@ -48,7 +48,7 @@ test "t0087 a personal folder in a form that cannot be followed keeps everything
                     assert r.rows.is_empty() && r.skipped.len() == 2
                     for s in r.skipped { assert s.reason is .Personal }
                 }
-                assert r.unplaced == [papers.clone()]
+                assert r.unplaced == [platform.Unplaced.At(papers.clone())]
                 for f in files { assert regressions.run.there(f) }
             }
         }

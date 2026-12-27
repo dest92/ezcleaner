@@ -80,7 +80,7 @@ pub layer platform.Folders.Home(home: str, move w: std.sync.Shared<std.sync.Mute
             .Roaming => "${home}\\AppData\\Roaming",
             .Documents => {
                 let d = std.sync.Shared.with_mutex(w, { mut s => s.documents.clone() })
-                if d.is_empty() { "${home}\\Mine" } else { d }
+                if d == "?" { fail platform.NoFolder { missing: false } } else if d.is_empty() { "${home}\\Mine" } else { d }
             }
             .Desktop | .Pictures | .Music | .Videos | .Downloads | .OneDrive => "${home}\\Mine",
         }
@@ -190,7 +190,7 @@ pub struct Ran {
     pub skipped: Vec<platform.Skip> = []
     pub outcomes: Vec<platform.Outcome> = []
     pub stopped: Option<platform.Stop> = .None
-    pub unplaced: Vec<str> = []
+    pub unplaced: Vec<platform.Unplaced> = []
 }
 
 /// The outcome of the row that ends in `tail`.
