@@ -93,9 +93,10 @@ priv fn guard(at: Roots) -> Guards needs { Machine } {
     for s in synced { trees.push(s.clone()) }
     for p in trees {
         try { personal.push(Machine.lineage(p)?) } catch {
-            // Its path may be spelled another way, but it can only appear in what is there now.
+            // Its path may be spelled another way, but it can only appear in what is there now. With
+            // nothing there, as on an absent or network drive, it could appear anywhere.
             Fault.Missing => try { later.push(above(p)?) } catch {
-                Fault.Missing => continue,
+                Fault.Missing => unsure = true,
                 Fault.Refused { .. } => unsure = true,
             },
             Fault.Refused { .. } => unsure = true,

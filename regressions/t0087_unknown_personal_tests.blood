@@ -1,0 +1,55 @@
+/// t0087 (contract S02, W01, review 0055 F1): a personal folder that no existing folder leads to, as
+/// on a drive that is not there, could turn up anywhere. Nothing is cleaned while there is one.
+namespace regressions.t0087
+
+@target(os: "windows")
+test "t0087 a personal folder on an absent drive keeps everything, before and after the drive appears" {
+    provide { std.sys.Host, platform.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = regressions.run.yard(regressions.run.made(t.path(), "u")?)?.path
+        let temp = "${home}\\AppData\\Local\\Temp"
+        regressions.run.put("${temp}\\mine\\letter")?
+        std.sys.Fs.make_dir_all("${home}\\Other")?
+        for papers in ["S:\\", "S:\\papers", "S:\\papers\\2026"] {
+            // No drive, then one that leads into Temp.
+            for far in ["", "${temp}\\mine"] {
+                assert regressions.t0085.seen(home, papers, far)? == (0, [core.Reason.Personal])
+            }
+            // The same drive somewhere else, with the folder still missing, is known to be harmless.
+            assert regressions.t0085.seen(home, papers, "${home}\\Other")?.0 == 1
+        }
+    }
+}
+
+@target(os: "windows")
+test "t0087 a personal folder in a form that cannot be followed keeps everything, at the scan and at the clean" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for late in [false, true] {
+            let y = regressions.run.yard(regressions.run.made(t.path(), "u ${late}")?)?
+            let local = "${y.path}\\AppData\\Local"
+            let files = ["${local}\\Temp\\mine\\letter", "${local}\\D3DSCache\\x"]
+            for f in files { regressions.run.put(f)? }
+            // The first two are the folder of the letter itself. No network path is ever opened.
+            for papers in ["\\\\?\\${local}\\Temp\\mine", "\\\\.\\${local}\\Temp\\mine", "\\\\server\\share\\papers",
+                "relative\\papers", "papers", "C:papers", "\\papers", "\\\\?\\Volume{0}\\papers"] {
+                let w = regressions.run.world(regressions.run.World { documents: if late { "" } else { papers.clone() } })
+                defer regressions.run.release(move w)
+                let d = regressions.journal.disk(regressions.journal.Disk {})
+                defer regressions.journal.release(move d)
+                let r: regressions.run.Ran = provide { regressions.run.Plot.Act("documents", papers, if late { 0 } else { 99 }, w.share()) } {
+                    regressions.run.clean(y, w, d, [.Temp, .Shader])
+                }
+                if late {
+                    assert r.outcomes == [platform.Outcome.Skipped(.Personal), platform.Outcome.Skipped(.Personal)]
+                } else {
+                    assert r.rows.is_empty() && r.skipped.len() == 2
+                    for s in r.skipped { assert s.reason is .Personal }
+                }
+                for f in files { assert regressions.run.there(f) }
+            }
+        }
+    }
+}

@@ -14,10 +14,12 @@ layer platform.Disk.Subst(far: str): platform.Disk needs { platform.Disk } {
     ..
 }
 
-/// Real identities, and `S:\locked` tells none. Nothing runs and nothing is pending.
+/// Real identities, and `S:\locked` tells none. Without `far` there is no such drive.
+/// Nothing runs and nothing is pending.
 layer platform.Machine.Subst(far: str): platform.Machine needs { platform.Machine } {
     fn lineage(dir: str) -> Vec<platform.FileId> fails { platform.Fault } {
         if dir == "S:\\locked" { fail platform.Fault.Refused(.Denied) }
+        if far.is_empty() && dir.starts_with("S:\\") { fail platform.Fault.Missing }
         let p = real(dir, far)
         platform.Machine.lineage(if p.ends_with("\\") { p[0..p.len() - 1].clone() } else { p })?
     }
@@ -30,7 +32,7 @@ layer platform.Machine.Subst(far: str): platform.Machine needs { platform.Machin
 }
 
 /// The rows Temp has for the user of `home`, and why it was skipped.
-priv fn seen(home: str, documents: str, far: str) -> (u64, Vec<core.Reason>) needs { platform.Native }
+pub fn seen(home: str, documents: str, far: str) -> (u64, Vec<core.Reason>) needs { platform.Native }
     fails { platform.NoFolder, platform.Blocked } {
     let w = regressions.run.world(regressions.run.World { documents: documents.clone() })
     defer regressions.run.release(move w)

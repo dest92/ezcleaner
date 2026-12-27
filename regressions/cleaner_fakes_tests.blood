@@ -30,7 +30,7 @@ pub fn release(move w: std.sync.Shared<std.sync.Mutex<World>>) { std.sync.Shared
 /// The rows that reached the run.
 pub fn ran(w: std.sync.Shared<std.sync.Mutex<World>>) -> Vec<str> { std.sync.Shared.with_mutex(w, { mut s => s.ran.clone() }) }
 
-/// Nothing special about the machine but what the world says. No identities.
+/// Nothing special about the machine but what the world says. No identities but those of the drives.
 pub layer platform.Machine.Hand(move w: std.sync.Shared<std.sync.Mutex<World>>): platform.Machine {
     defer release(move w)
 
@@ -39,7 +39,9 @@ pub layer platform.Machine.Hand(move w: std.sync.Shared<std.sync.Mutex<World>>):
         [platform.pending_target(raw) for raw in std.sync.Shared.with_mutex(w, { mut s => s.pending.clone() })]
     }
     fn sync_roots() -> Vec<str> fails { platform.Unreadable } { [] }
-    fn lineage(_dir: str) -> Vec<platform.FileId> fails { platform.Fault } { fail platform.Fault.Missing }
+    fn lineage(dir: str) -> Vec<platform.FileId> fails { platform.Fault } {
+        if dir.ends_with(":\\") { [platform.FileId { volume: 9, high: 0, low: 5 }] } else { fail platform.Fault.Missing }
+    }
     fn ticks_ms() -> u64 { std.sync.Shared.with_mutex(w, { mut s => s.ticks_ms }) }
     fn elevated() -> bool fails { platform.Unreadable } { std.sync.Shared.with_mutex(w, { mut s => s.elevated }) }
 }

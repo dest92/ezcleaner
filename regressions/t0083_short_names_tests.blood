@@ -73,7 +73,7 @@ test "t0083 a personal folder spelled with a short name still keeps the root" {
                 assert regressions.run.there(letter)
             }
             // One that cannot be near the root changes nothing.
-            assert clean(y.path, y, "Q:\\ALONGF~1\\papers", late).outcomes == [platform.Outcome.Removed]
+            assert clean(y.path, y, "${y.path}\\ALONGF~1\\papers", late).outcomes == [platform.Outcome.Removed]
         }
     }
 }

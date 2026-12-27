@@ -68,12 +68,17 @@ pub layer Folders.Fake(local: str, redirect: str, documents: str, onedrive: str)
     fn profile() -> str fails { NoFolder } { home_of(local) }
 }
 
-/// Nothing running, nothing pending, no identities.
+/// The root of every drive is there, and is no folder that a test names.
+priv fn drive_root(dir: str) -> Vec<FileId> fails { Fault } {
+    if dir.ends_with(":\\") { [FileId { volume: 9, high: 0, low: 5 }] } else { fail Fault.Missing }
+}
+
+/// Nothing running, nothing pending, no identities but those of the drives.
 pub layer Machine.Quiet: Machine {
     fn running() -> Vec<str> fails { Unreadable } { [] }
     fn pending() -> Vec<Target> fails { Unreadable } { [] }
     fn sync_roots() -> Vec<str> fails { Unreadable } { [] }
-    fn lineage(_dir: str) -> Vec<FileId> fails { Fault } { fail Fault.Missing }
+    fn lineage(dir: str) -> Vec<FileId> fails { Fault } { drive_root(dir)? }
     fn ticks_ms() -> u64 { 0 }
     fn elevated() -> bool fails { Unreadable } { false }
 }
@@ -101,7 +106,7 @@ pub layer Machine.Fake(procs: view Vec<str>, listed: view Vec<str>, synced: view
     }
 
     fn lineage(dir: str) -> Vec<FileId> fails { Fault } {
-        if !ids.contains(dir) { fail Fault.Missing }
+        if !ids.contains(dir) { return drive_root(dir)? }
         let out: Vec<FileId> = []
         if ids.get_view(dir) is .Some(chain) {
             for n in chain.view_of() { out.push(FileId { volume: 1, high: 0, low: n }) }
