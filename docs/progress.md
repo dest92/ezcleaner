@@ -29,21 +29,21 @@ Blood 0.0.23. When a second `blood build` starts in the same compiler store, one
 
 Merged and reviewed (from `docs/qa`):
 
-- Safety contract and architecture: review 0023 (PASS).
+- Safety contract and architecture: review 0023 (PASS); later changes came in with the engine and settings reviews.
 - Lean model and Blood gate: review 0026 (PASS).
 - Read-only scan: review 0027 (PASS).
-- Repository tools, gates and integration: review 0041 (PASS).
+- Repository tools, gates and integration: review 0041 (PASS); later changes came in with the engine and settings reviews.
 - Window and locked-engine wiring: reviews 0035 and 0047 (PASS).
 - Deletion engine, merged locked by `RELEASED = false` in `platform/delete.blood`: reviews 0043, 0045 and 0046 (PASS).
 - Four reversible settings, merged locked by `SETTINGS_UNLOCKED = false` in `platform/registry.blood`: reviews 0044 and 0050 (PASS).
 - Supporting docs and research: reviews 0006, 0012, 0015, 0020 and 0025 (PASS).
 
-No build deletes or changes anything yet.
+No build deletes your files or changes a setting yet. The window writes only its own 8 KiB journal in `LocalAppData`.
 
 Open:
 
 - Settings tab: the Tune screen still shows `TODAVÍA NADA` (`app/draw.blood:254`); wiring the four settings is open on `feat/wire`.
 - Test the settings writes in a virtual machine; no registry write has run and `SETTINGS_UNLOCKED` stays false until it passes.
-- Memory: about 61 MB at rest and 65 MB at peak, against the 60 MB goal in `docs/conventions.md`.
+- Memory on `feat/wire`: 60.9 MB on the first screen and 65.4 MB at peak, about 700 rows at 560x676, against the 60 MB goal in `docs/conventions.md`.
 - The first real clean with the user's permission; `RELEASED` stays false until then.
 - The disk view after v1.

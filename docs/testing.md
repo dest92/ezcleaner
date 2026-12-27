@@ -7,8 +7,8 @@ deletion disabled is insufficient. Include an eligible control.
 Run `blood test` in `formal/gate` and `just check-all` from the root. The former
 checks the model, an example policy and, once it has policy or age code, production `core`.
 See [verification](verification.md) for what is proven and the assumptions
-W01 to W12. The following platform tests and fence are release requirements to
-implement with their features.
+W01 to W12. The fence below remains a release requirement; the named tests
+that exist today are listed by file in [Tests today](verification.md#tests-today).
 
 ## Evidence layers
 
@@ -83,9 +83,12 @@ does not establish persistence after power loss.
 For every rule remove each independent guard in a scratch copy. Require the
 named test to fail at its intended assertion and the original to pass. Build
 errors, missing tests, timeouts and unrelated failures do not kill mutants.
-Names below are required tests. Only the vectors, the Lean gate and the example
-models run today. The example models check their own small state machine: they
-show the method and are **not** evidence about the product.
+The names in the last column are required test groups. The Lean vectors and the
+gate run in `formal/gate/gate_tests.blood`; the Blood test groups that exist
+today are in the files listed in [Tests today](verification.md#tests-today).
+Every listed name has tests; the short-name root case of `names` is not written
+yet. The example models check their own small state machine: they show the
+method and are **not** evidence about the product.
 
 | Rule | Change to inject | Test that must fail |
 | --- | --- | --- |

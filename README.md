@@ -8,13 +8,13 @@
 
 [What it does](#what-it-will-do) • [Safety](#how-it-stays-safe) • [Lean](#what-lean-proves) • [Build](#build-and-test) • [How we work](#how-the-repository-works) • [License](#layout-license-and-credits)
 
-<img src="docs/assets/window.png" alt="ezcleaner window with sample data" width="400">
+<img src="docs/assets/window.png" alt="ezcleaner window from an earlier build, with sample data" width="400">
 
-*The real window, with sample data.*
+*An earlier build of the window, with sample data.*
 
 </div>
 
-> **No build deletes or changes anything yet.** There is no release. The window, scan, deletion engine and four settings are merged on `main`, but the engine and settings stay locked (`RELEASED = false`, `SETTINGS_UNLOCKED = false`).
+> **No build deletes your files or changes a setting yet.** The window writes only its own 8 KiB journal in `LocalAppData`. There is no release. The window, scan, deletion engine and four settings are merged on `main`, but the engine and settings stay locked (`RELEASED = false`, `SETTINGS_UNLOCKED = false`).
 
 <img src="docs/assets/rule.png" alt="" width="100%">
 
@@ -33,11 +33,11 @@ The first version cleans regenerable files of the signed-in user, without admini
 
 Deletion is permanent, and caches may be downloaded or rebuilt; the graphics cache can slow the next launch. The first version also offers four reversible settings: show file extensions, show hidden items, dark theme, and disable mouse acceleration. Startup entries stay read-only for now.
 
-Later: Windows.old, update leftovers, Delivery Optimization, memory dumps, the Recycle Bin, Prefetch and Windows Temp. Most need administrator rights or Windows' own cleanup tools, so they wait until they are tested on a virtual machine; drafts are on `docs/safety`. Out of scope: Windows Error Reporting, registry cleaning, restore points and event logs.
+Later: Windows.old, update leftovers, Delivery Optimization, memory dumps, the Recycle Bin, Prefetch and Windows Temp. Most need administrator rights or Windows' own cleanup tools, so they wait until they are tested on a virtual machine; drafts are in [docs/advanced.md](docs/advanced.md). Out of scope: Windows Error Reporting, registry cleaning, restore points and event logs.
 
 ## How it stays safe
 
-These are the rules the engine must meet before it may delete anything. The engine is written and merged, but it stays locked, so no build deletes or changes anything yet.
+These are the rules the engine must meet before it may delete anything. The engine is written and merged, but it stays locked. No build deletes your files or changes a setting yet; the window writes only its own 8 KiB journal in `LocalAppData`.
 
 - Only listed folders are touched; anything else, and any doubt, is skipped.
 - You see the list and confirm before anything is removed.
@@ -51,7 +51,7 @@ The [full contract](docs/safety.md) has the details.
 
 [Lean](https://lean-lang.org/) is a proof checker. We use it on a small model of the deletion rules: whatever is on the disk, and whatever changes while cleaning, the model only removes an item you saw, confirmed and that has not changed since.
 
-It checks the model, not the Blood code or Windows. Tests have to cover that gap, and most are still to be written. The model is on `main` after review 0026.
+It checks the model, not the Blood code or Windows. Tests cover that gap. Some cases still need a disposable virtual machine. The model is on `main` after review 0026.
 
 | | What it covers today |
 | --- | --- |
@@ -63,7 +63,7 @@ It checks the model, not the Blood code or Windows. Tests have to cover that gap
 
 ## Build and test
 
-Requires Windows x64, Blood 0.0.23, Clang 16+ with `lld-link`, the Windows SDK, PowerShell 7 and `just` on PATH.
+Requires Windows x64, Blood 0.0.23, Clang 16+ with `lld-link`, the Windows SDK, PowerShell 7 and `just` on PATH, plus Lean 4.37.1 through elan (only for `just check-all`).
 
 ```powershell
 blood build app --dev -o target/ezcleaner.exe

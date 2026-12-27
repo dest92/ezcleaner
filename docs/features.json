@@ -50,9 +50,9 @@
     },
     {
       "id": "settings-tab",
-      "state": "not_started",
+      "state": "active",
       "depends_on": ["reversible-settings", "window"],
-      "evidence": "app/draw.blood"
+      "evidence": "feat/wire worktree (uncommitted): app/settings.blood, app/tune.blood, app/tuner.blood"
     },
     {
       "id": "disk-view",

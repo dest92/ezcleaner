@@ -37,7 +37,7 @@ After a reviewed change to the model, join `Model.lean` and `Generate.lean` with
 
 ## Outside the model
 
-These rules of `docs/safety.md` have no theorem. Each needs the named Blood test before the engine may delete anything outside a TempDir. None of these tests exists yet.
+These rules of `docs/safety.md` have no theorem. Each needs the named Blood test before the engine may delete anything outside a TempDir. Most of these tests exist today; the next section maps them by file.
 
 | Rule | What the model leaves out | Test |
 | --- | --- | --- |
@@ -53,6 +53,32 @@ These rules of `docs/safety.md` have no theorem. Each needs the named Blood test
 | S13 settings | One value at a time. Partial writes, rollback, the checksum and the checks on the record file are not modelled | `restore` |
 | Elevated work | The decision function keeps the inputs, but v1 has no such code and `docs/advanced.md` is not approved | none in v1 |
 
+### Tests today
+
+The Lean policy and age vectors run in `formal/gate/gate_tests.blood`. The required Blood test groups above exist today in these files; no file is named after each group.
+
+| Group | Files today |
+| --- | --- |
+| `group` | `platform/scan_tests.blood`, `platform/win_tests.blood`, `regressions/t0005_recent_directory_tests.blood`, `regressions/t0018_unchecked_subfolder_tests.blood`, `regressions/t0021_link_disqualifies_group_tests.blood`, `regressions/t0027_group_in_use_tests.blood`, `regressions/t0035_disqualified_groups_tests.blood`, `regressions/t0045_run_tests.blood`, `regressions/t0046_refused_rows_tests.blood`, `regressions/t0047_state_after_preview_tests.blood`, `regressions/t0049_moved_in_today_tests.blood`, `regressions/t0077_removed_tests.blood` |
+| `sharing` | `regressions/t0027_group_in_use_tests.blood`, `regressions/t0046_refused_rows_tests.blood`, `regressions/t0077_removed_tests.blood` |
+| `dispose` | `platform/gate_tests.blood`, `platform/hold_tests.blood`, `regressions/t0026_swapped_folder_tests.blood`, `regressions/t0031_relative_open_tests.blood`, `regressions/t0045_run_tests.blood`, `regressions/t0046_refused_rows_tests.blood`, `regressions/t0077_removed_tests.blood` |
+| `times` | `core/core_tests.blood`, `platform/listing_tests.blood`, `platform/scan_tests.blood`, `regressions/t0005_recent_directory_tests.blood`, `regressions/t0028_clock_step_in_scan_tests.blood`, `regressions/t0037_one_clock_tests.blood`, `regressions/t0049_moved_in_today_tests.blood` |
+| `pending` | `platform/machine_tests.blood`, `platform/machine_win_tests.blood`, `platform/scan_tests.blood`, `regressions/t0016_pending_prefixes_tests.blood`, `regressions/t0032_pending_doubt_tests.blood`, `regressions/t0041_skips_shown_tests.blood`, `regressions/t0047_state_after_preview_tests.blood` |
+| `owners` | `platform/scan_tests.blood`, `platform/win_tests.blood`, `regressions/t0017_skipped_cache_tests.blood`, `regressions/t0047_state_after_preview_tests.blood` |
+| `roots` | `platform/roots_tests.blood`, `platform/win_tests.blood`, `platform/scan_tests.blood`, `regressions/t0029_personal_alias_tests.blood`, `regressions/t0034_surviving_mutants_tests.blood` |
+| `names` | `core/core_tests.blood`, `regressions/t0019_case_twins_tests.blood`, `regressions/t0026_swapped_folder_tests.blood`, `regressions/t0031_relative_open_tests.blood`, `regressions/t0034_surviving_mutants_tests.blood`, `regressions/t0036_small_protections_tests.blood`, `regressions/t0060_superscript_devices_tests.blood`, `regressions/t0062_c1_controls_tests.blood`; the short-name root case has no test yet |
+| `junction` | `platform/win_tests.blood`, `platform/store_tests.blood`, `platform/store_gap_tests.blood`, `regressions/t0026_swapped_folder_tests.blood`, `regressions/t0031_relative_open_tests.blood`, `regressions/t0050_foreign_marks_tests.blood`, `regressions/t0058_journal_folder_tests.blood` |
+| `shape` | `platform/listing_tests.blood`, `platform/stream_tests.blood`, `platform/win_tests.blood`, `platform/hold_tests.blood`, `regressions/t0018_unchecked_subfolder_tests.blood`, `regressions/t0021_link_disqualifies_group_tests.blood`, `regressions/t0036_small_protections_tests.blood`, `regressions/t0045_run_tests.blood`, `regressions/t0051_many_streams_tests.blood` |
+| `identity` | `platform/disk_tests.blood`, `platform/hold_tests.blood`, `regressions/t0026_swapped_folder_tests.blood`, `regressions/t0031_relative_open_tests.blood`, `regressions/t0045_run_tests.blood`, `regressions/t0047_state_after_preview_tests.blood`, `regressions/t0068_swapped_listing_tests.blood`, `regressions/t0077_removed_tests.blood` |
+| `torn` | `platform/journal_tests.blood`, `regressions/t0042_journal_tests.blood`, `regressions/t0043_crash_tests.blood`, `regressions/t0052_killed_clean_tests.blood`, `regressions/t0053_journal_codes_tests.blood`, `regressions/t0054_sector_cuts_tests.blood`, `regressions/t0055_reset_tests.blood`, `regressions/t0059_full_ring_tests.blood`, `regressions/t0061_foreign_records_tests.blood`, `regressions/t0064_sequence_limit_tests.blood`, `regressions/t0065_old_damage_tests.blood`, `regressions/t0075_two_pages_tests.blood`, `regressions/t0078_silent_start_tests.blood` |
+| `full` | `regressions/t0042_journal_tests.blood`, `regressions/t0048_run_journal_tests.blood`, `regressions/t0059_full_ring_tests.blood` |
+| `second` | `platform/store_tests.blood`, `regressions/t0048_run_journal_tests.blood`, `regressions/t0066_damaged_running_tests.blood` |
+| `grant` | `regressions/t0022_delete_needs_a_fresh_press_tests.blood`, `regressions/t0040_ticket_tests.blood`, `regressions/t0044_journal_reset_tests.blood` |
+| `report` | `app/report_tests.blood`, `app/truth_tests.blood`, `regressions/t0017_skipped_cache_tests.blood`, `regressions/t0041_skips_shown_tests.blood` |
+| `restore` | `platform/settings_gate_tests.blood`, `regressions/t0070_setting_table_tests.blood`, `regressions/t0071_setting_round_trip_tests.blood`, `regressions/t0072_setting_crash_tests.blood`, `regressions/t0073_setting_conflict_tests.blood`, `regressions/t0074_setting_records_tests.blood`, `regressions/t0079_silent_settings_tests.blood`, `regressions/t0080_settings_reset_tests.blood`, `regressions/t0081_give_up_one_tests.blood` |
+
+The Windows assumptions table below uses the same test groups. Not yet present: the short-name root case of `names`; the parent-move and sibling-save case is in `regressions/t0026_swapped_folder_tests.blood`. There is no elevated-work test because v1 has no elevated code.
+
 Showing one path twice is harmless as long as no other program puts an identical object back between the two steps: `erased_skip` proves that the second row finds an empty slot.
 
 Three guards in the model are redundant, so no test can tell that they are there: the rule that refuses `managed` rows in `clear` (age already refuses them), the comparison of evidence in `facts` (`clear` already requires it to be good), and the refusal of a missing parent in `free` (`chain` already refuses it).
@@ -64,10 +90,10 @@ Each test runs in an owned [fixture](testing.md#fixture-fence), with a case that
 | ID | Assumption | Test |
 | --- | --- | --- |
 | W01 | Root, volume and protection facts are correct | `roots` swaps root IDs and overlaps sync folders in both directions. Remote and SUBST cases are **fake adapter answers**: never create a drive mapping or touch the network |
-| W02 | Relative opens bind each child to its pinned parent | `names` injects short names and case twins. A parent cannot be moved out while a sibling save by rename works (t0003) |
+| W02 | Relative opens bind each child to its pinned parent | `names` injects short names and case twins. A parent cannot be moved out while a sibling save by rename works (t0026) |
 | W03 | Link and recall flags are reliable before entering | `junction` swaps each component, also after the scan, and injects each cloud attribute and unknown tags. Zero opens below and zero reads |
 | W04 | ID and metadata tell objects apart | `identity` replaces a file with one of the same size, and injects a reused ID with new times |
-| W05 | Links, streams and children are fully reported | `shape` adds a hard link, a stream and a late child, and truncates stream data. Error 38 means "no stream" on a folder only (t0011) |
+| W05 | Links, streams and children are fully reported | `shape` adds a hard link, a stream and a late child, and truncates stream data. Error 38 means "no stream" on a folder only (`platform/stream_tests.blood`) |
 | W06 | Times and clock conversion are correct | `times` moves each of the three times around 604,800 seconds, and injects missing, future, rollback and jump |
 | W07 | Exclusive opens exclude readers, working directories, running programs and loaded DLLs. They do **not** reveal a file mapped read-only and then closed: an accepted risk | `sharing` holds a reader, a mapped view, a working directory, and a running program or DLL (t0027) |
 | W09 | Deletion acts on the verified handle only | `dispose` records handle IDs and tries read-only, denied and newly filled targets. No retry |
