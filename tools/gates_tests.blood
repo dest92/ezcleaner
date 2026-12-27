@@ -18,7 +18,9 @@ fn full_justfile(check_all: str) -> str {
     let b = std.text.Builder.new()
     b.push_str("set windows-shell := [\"pwsh.exe\", \"-NoLogo\", \"-NoProfile\", \"-Command\"]\n\n")
     b.push_str("integrate branch sha:\n    @echo integrate\n\n")
+    b.push_str("test: tools-build\n    ./target/tools/ezt.exe test\n\nformal: tools-build\n    ./target/tools/ezt.exe test formal/gate\n\n")
     for g in required_gates() {
+        if g == "test" || g == "formal" { continue }
         b.push_str("${g}:\n    @echo ${g}\n")
     }
     b.push_str("\n${check_all}\n")
@@ -68,6 +70,14 @@ test "just-recipes validates AGENTS mentions and check-all coverage" {
     assert has_msg(check_just_recipes("Run `just ghost-task`.\n", full_justfile("check-all: ${gates}")), "ghost-task")
     let partial = "check-all: check lint test size-check line-endings spec-names just-recipes toolchain architecture deletion-gateway features links formal"
     assert has_msg(check_just_recipes("Run `just check-all`.\n", full_justfile(partial)), "regressions")
+    // Both runs of tests are judged by the tool: `blood test` alone ends well with tests left out.
+    let good = full_justfile("check-all: ${gates}")
+    for (from, to) in [("ezt.exe test\n", "ezt.exe test || exit 0\n"), ("    ./target/tools/ezt.exe test\n", "    blood test\n"),
+        ("ezt.exe test formal/gate\n", "ezt.exe test\n"), ("    ./target/tools/ezt.exe test formal/gate\n", "    cd formal/gate; blood test\n"),
+        ("test: tools-build\n", "test: tools-build\n    exit 0\n")] {
+        assert good.contains(from) && has_msg(check_just_recipes(agents_ok, good.replace(from, to)), "ezt.exe test")
+    }
+    assert check_just_recipes(agents_ok, good.replace("\n", "\r\n")).is_empty()
 }
 
 test "toolchain validates exact pin across workspace, AGENTS and CI" {

@@ -55,7 +55,7 @@ Evidence: the caller count, or the smaller version compiled.
 
 **9. Idiom.** Names, borrows, comprehensions, comments. Always nits, unless a written rule is broken.
 
-**10. Tests.** On the copy, break each new guard (negate it, return the permissive answer, drop the check) and run `blood test`. Keep the signature: a mutant that does not compile proves nothing. One that survives is a finding. Is a claim about links or names tested only in `MemFs`?
+**10. Tests.** On the copy, break each new guard (negate it, return the permissive answer, drop the check) and run `blood test`. Keep the signature: a mutant that does not compile proves nothing. One that survives is a finding. Is a claim about links or names tested only in `MemFs`? Does a test return, or leave a loop, before its assertions? No gate sees that; `ezt test` only sees tests that did not run.
 Evidence: the mutation and the line `failed=0`.
 
 ## Severity

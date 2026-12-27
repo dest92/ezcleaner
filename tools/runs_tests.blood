@@ -1,0 +1,75 @@
+/// Review 0057 F1: no test that did not run is green, whatever kept it from running.
+namespace tools
+
+/// What `blood test --json` prints, with the fields that are read.
+fn report(counts: str, lists: str = "", choices: str = "") -> str {
+    let some = if lists.is_empty() { "\"exclusions\":[],\"refusals\":[]" } else { lists.clone() }
+    "{\"route\":\"query-v2\",\"choices\":[${choices}],${some},${counts}}\n"
+}
+
+const GOOD: str = "\"listed\":0,\"picked\":2,\"executed\":1,\"cached\":1,\"passed\":2,\"failed\":0,\"skipped\":0,\"refused\":0,\"omitted\":0,\"ok\":true,\"exit_code\":0"
+
+test "a run is good only when every test there is passed" {
+    let good = judge_run(report(GOOD), true, "")
+    assert good.wrong.is_empty() && good.line == "2 of 2 tests passed"
+    // Each count alone, a doubtful end, and a run of nothing.
+    for (from, to) in [("\"skipped\":0", "\"skipped\":1"), ("\"refused\":0", "\"refused\":1"), ("\"omitted\":0", "\"omitted\":1"),
+        ("\"failed\":0", "\"failed\":1"), ("\"listed\":0", "\"listed\":1"), ("\"passed\":2", "\"passed\":1"), ("\"passed\":2", "\"passed\":3"),
+        ("\"ok\":true", "\"ok\":false"), ("\"exit_code\":0", "\"exit_code\":1"),
+        ("\"picked\":2,\"executed\":1,\"cached\":1,\"passed\":2", "\"picked\":0,\"executed\":0,\"cached\":0,\"passed\":0")] {
+        assert GOOD.contains(from) && !judge_run(report(GOOD.replace(from, to)), true, "").wrong.is_empty()
+    }
+    assert !judge_run(report(GOOD), false, "").wrong.is_empty()
+}
+
+test "a test left out is named with its cause, even when no count tells it" {
+    let out = judge_run(report(GOOD, "\"exclusions\":[{\"name\":\"a.x\",\"why\":\"hidden\"}],\"refusals\":[{\"name\":\"a.y\",\"why\":\"no type\"}]"), true, "").wrong
+    assert has_msg(out, "a.x: hidden") && has_msg(out, "a.y: no type")
+    let said = "{\"name\":\"a.z\",\"observation\":{\"stop\":\"Skipped\",\"detail\":\"later\"}},{\"name\":\"a.ok\",\"observation\":{\"stop\":\"Complete\",\"detail\":\"\"}},{\"name\":\"a.y\",\"observation\":null}"
+    let told = judge_run(report(GOOD, "", said), true, "").wrong
+    assert told.len() == 1 && told[0].contains("a.z") && told[0].contains("Skipped") && told[0].contains("later")
+}
+
+test "a report that is missing, cut or of another shape is no pass" {
+    let whole = report(GOOD)
+    for bad in ["", "\n", "ok listed=0 picked=2 passed=2", "[]", "{}", sub(whole, 0, whole.len() - 2), "${whole}${whole}", "${whole}x"] {
+        let r = judge_run(bad, true, "blood: out of memory")
+        assert has_msg(r.wrong, "report") && has_msg(r.wrong, "out of memory")
+    }
+    for field in ["listed", "picked", "passed", "failed", "skipped", "refused", "omitted", "ok", "exit_code", "exclusions", "refusals", "choices"] {
+        assert has_msg(judge_run(whole.replace("\"${field}\":", "\"x\":"), true, "").wrong, "report")
+        assert has_msg(judge_run(whole.replace("\"${field}\":", "\"${field}\":\"0\",\"x\":"), true, "").wrong, "report")
+    }
+}
+
+/// A workspace with one good test and `more`.
+fn t_workspace(tmp: std.test.TempDir, more: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = tmp.join("w")?
+    std.sys.Fs.make_dir_all(tmp.join("w/a")?)?
+    std.sys.write_text(tmp.join("w/workspace.blood")?, "Workspace {\n    members: [\"a\"]\n    toolchain: \"0.0.23\"\n}\n")?
+    std.sys.write_text(tmp.join("w/a/package.blood")?, "Package {\n    name: \"a\"\n    caps: []\n}\n")?
+    std.sys.write_text(tmp.join("w/a/a.blood")?, "namespace a\n\npub fn one() -> u64 { 1 }\n")?
+    std.sys.write_text(tmp.join("w/a/a_tests.blood")?, "namespace a\n\ntest \"plain\" { assert one() == 1 }\n${more}")?
+    dir
+}
+
+test "real runs: plain passes, and skipped, wrong target, skipped while running, refused and failed do not" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ezt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let plain = run_tests(t_workspace(tmp, "")?)
+        assert plain.wrong.is_empty() && plain.line == "1 of 1 tests passed"
+        for (more, told) in [("@skip(\"hidden\")\ntest \"x\" { assert false }\n", "hidden"),
+            ("@target(os: \"macos\")\ntest \"x\" { assert false }\n", "macos"),
+            ("test \"x\" { std.r#test.skip(\"later\") }\n", "later"),
+            ("test \"x\" { assert one() == \"1\" }\n", "a.x"),
+            ("test \"x\" { assert one() == 2 }\n", "a.x")] {
+            assert has_msg(run_tests(t_workspace(tmp, more)?).wrong, told)
+        }
+        // Only a skipped one, no workspace, and no folder.
+        let dir = t_workspace(tmp, "")?
+        std.sys.write_text(tmp.join("w/a/a_tests.blood")?, "namespace a\n\n@skip(\"all\")\ntest \"x\" { assert false }\n")?
+        assert has_msg(run_tests(dir).wrong, "all")
+        assert !run_tests(tmp.join("nowhere")?).wrong.is_empty()
+    }
+}

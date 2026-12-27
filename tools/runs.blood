@@ -1,0 +1,57 @@
+/// Judges a run of `blood test` by its own report: the exit code is 0 even when tests are left out.
+namespace tools
+
+/// `wrong` is empty when every test there is ran and passed. `line` has the counts.
+struct TestRun { wrong: Vec<str>, line: str }
+
+/// Runs every test of the workspace in `dir`.
+fn run_tests(dir: str) -> TestRun needs { std.sys.Process } {
+    let out = try { run_proc(dir, "blood", ["test", "--json"], 1_800_000_000_000)? } catch {
+        Refused { msg } => return TestRun { wrong: ["could not run the tests: ${msg}"], line: "" },
+    }
+    judge_run(out.stdout, exit_ok(out), out.stderr)
+}
+
+/// `ok` is how the process ended and `said` what it wrote besides the report.
+fn judge_run(report: str, ok: bool, said: str) -> TestRun {
+    let read: Option<TestRun> = try read_run(report)
+    let .Some(r) = read else {
+        return TestRun { wrong: ["the report of 'blood test --json' is missing or unreadable. ${std.text.trim(said)}"], line: "" }
+    }
+    if !ok && r.wrong.is_empty() { r.wrong.push("'blood test' did not end well, whatever its report says.") }
+    r
+}
+
+fn read_run(report: str) -> TestRun fails { std.json.Bad, std.NotFound } {
+    let bytes = std.bytes.of_str(std.text.trim(report))
+    let all = std.json.Cursor.new(bytes.view_of())
+    // All of it first: a report cut after what is read here is no report.
+    let whole = std.json.Cursor.new(bytes.view_of())
+    whole.skip_value()?
+    if !whole.at_end() { fail std.NotFound {} }
+    let wrong = Vec.new<str>()
+    for (list, what) in [("exclusions", "left out"), ("refusals", "refused")] {
+        let c = all.field(list)?
+        while c.next_elem()? is .Some(e) { wrong.push("${what}: ${e.field("name")?.as_str()?}: ${e.field("why")?.as_str()?}") }
+    }
+    let choices = all.field("choices")?
+    while choices.next_elem()? is .Some(e) {
+        // A refused one has none, and is listed above.
+        let .Some(seen) = e.opt_field("observation")? else { continue }
+        let stop = seen.field("stop")?.as_str()?
+        if stop != "Complete" { wrong.push("${stop}: ${e.field("name")?.as_str()?}: ${seen.field("detail")?.as_str()?}") }
+    }
+    let picked = all.field("picked")?.as_u64()?
+    let passed = all.field("passed")?.as_u64()?
+    let line = "${passed} of ${picked} tests passed"
+    let bad = picked == 0 || passed != picked || !all.field("ok")?.as_bool()?
+    for name in ["failed", "skipped", "refused", "omitted", "listed", "exit_code"] {
+        let n = all.field(name)?.as_u64()?
+        if n != 0 {
+            bad = true
+            line.push(", ${name} ${n}")
+        }
+    }
+    if bad { wrong.push("${line}: every test must run and pass.") }
+    TestRun { wrong, line }
+}

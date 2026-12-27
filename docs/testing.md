@@ -4,8 +4,11 @@ Start with the [regression cycle](rdd.md). Name the safety rule, a failing
 example and the exact observable effect. A green test that would pass with
 deletion disabled is insufficient. Include an eligible control.
 
-Run `blood test` in `formal/gate` and `just check-all` from the root. The former
-checks the model, an example policy and, once it has policy or age code, production `core`.
+Run `just check-all` from the root. It fails when any test was skipped, refused or left
+out for another system: `ezt test` reads the report of the run, because `blood test` ends
+well without them. No gate sees a test that returns before its assertions; the reviewer
+looks for it. The run in `formal/gate`, also part of `just check-all`, checks the
+model, an example policy and, once it has policy or age code, production `core`.
 See [verification](verification.md) for what is proven and the assumptions
 W01 to W12. The following platform tests and fence are release requirements to
 implement with their features.

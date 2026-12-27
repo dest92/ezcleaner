@@ -75,6 +75,12 @@ fn check_just_recipes(agents: str, justfile: str) -> Vec<str> {
     for g in required_gates() {
         if !reached.contains(g) { out.push("justfile: 'check-all' must run '${g}'.") }
     }
+    let text = "\n${justfile.replace("\r\n", "\n")}\n\n"
+    for (name, call) in [("test", "ezt.exe test"), ("formal", "ezt.exe test formal/gate")] {
+        if !text.contains("\n${name}: tools-build\n    ./target/tools/${call}\n\n") {
+            out.push("justfile: '${name}' must be only './target/tools/${call}', which fails when a test is left out.")
+        }
+    }
     out
 }
 

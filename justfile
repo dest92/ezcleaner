@@ -14,8 +14,8 @@ check:
 lint:
     blood lint
 
-test:
-    blood test
+test: tools-build
+    ./target/tools/ezt.exe test
 
 blood-gates: check lint test
 
@@ -49,8 +49,8 @@ regressions: tools-build
 links: tools-build
     ./target/tools/ezt.exe check links
 
-formal:
-    Set-Location formal/gate; blood test; exit $LASTEXITCODE
+formal: tools-build
+    ./target/tools/ezt.exe test formal/gate
 
 integrate branch sha: tools-build
     ./target/tools/ezt.exe integrate {{branch}} {{sha}}
