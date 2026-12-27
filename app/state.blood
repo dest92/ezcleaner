@@ -78,6 +78,14 @@ pub enum Screen {
     Detail
     Tune
     Advanced
+    /// A setting has a value that is neither ours nor the earlier one.
+    Settle { place: u64, can_restore: bool }
+    /// Asks before giving up the earlier value of that setting.
+    Keep { place: u64, can_restore: bool }
+    /// Asks before giving up the earlier values of the damaged settings.
+    Forget
+    /// Asks before emptying the file of records of the settings.
+    Renounce
     /// Warning before deleting `EXTRAS[extra]`; `agreed` is its checkbox.
     Warn { extra: u64, agreed: bool }
 }
@@ -101,6 +109,13 @@ pub enum Msg {
     /// Empties the damaged journal, if its guard lets this press through.
     Empty
     Quit
+    /// Turns the setting at that place on, or undoes it.
+    Flip(u64)
+    AskKeep
+    AskForget
+    AskRenounce
+    /// Does what a question about the settings asks, if its guard lets this press through.
+    Accept
     AskExtra(u64)
     Agree
     DeleteExtra
@@ -128,6 +143,10 @@ pub struct State {
     pub picked: [bool; 6] = [false; 6]
     /// What the last scan found, by place in `CATEGORIES`.
     pub found: [app.Sum; 6] = [app.Sum {}; 6]
+    /// What the worker last read of each setting, by place in `TWEAKS`.
+    pub tuned: [Option<platform.Status>; 4] = [.None; 4]
+    /// What the worker does, or did last, to the settings.
+    pub job: app.Job = .Look
     /// The worker owes an answer. Until it comes, no other work starts.
     pub is_busy: bool = false
     /// The user asked to end the work under way.
@@ -155,11 +174,12 @@ pub fn Sum.plus(a: app.Sum, b: app.Sum) -> app.Sum {
 }
 
 /// Whether the main button of the current screen deletes, so it has to wait for its guard.
-pub fn State.is_guarded(s: app.State) -> bool { s.screen is .Confirm || s.screen is .Reset || s.screen is .Warn { .. } }
+pub fn State.is_guarded(s: app.State) -> bool { s.screen is .Confirm || s.screen is .Reset || s.screen is .Warn { .. } || s.is_asking() }
 
 /// Whether the delete button of the current screen is active.
 pub fn State.can_delete(s: app.State) -> bool {
-    s.guard.is_ready() && (s.screen is .Confirm || s.screen is .Reset || s.screen is .Warn { agreed: true, .. })
+    s.guard.is_ready() && (s.screen is .Confirm || s.screen is .Reset || s.screen is .Warn { agreed: true, .. }
+        || (s.is_asking() && !(s.screen is .Settle { can_restore: false, .. })))
 }
 
 /// Applies one message at `now_ns`. A message that its screen does not offer changes nothing, so a clean
@@ -184,6 +204,11 @@ priv fn apply(mut s: app.State, msg: app.Msg, now_ns: u64) {
         .Clean => if s.screen is .Confirm && s.guard.strike(now_ns, false) { delete(mut s) }
         .DeleteExtra => if s.screen is .Warn { .. } && s.guard.strike(now_ns, false) { delete(mut s) }
         .Empty => if s.screen is .Reset && s.guard.strike(now_ns, false) { delete(mut s) }
+        .Accept => if s.is_asking() && s.guard.strike(now_ns, false) { delete(mut s) }
+        .Flip(ix) => if s.screen is .Tune && ix < TWEAK_COUNT && s.job_of(ix) is .Some(job) { s.tune(job) }
+        .AskKeep => if s.screen is .Settle { place, can_restore } { s.screen = .Keep { place, can_restore } }
+        .AskForget => if s.screen is .Tune && !s.is_busy && !app.damaged(s.tuned).is_empty() { s.screen = .Forget }
+        .AskRenounce => if s.screen is .Tune && app.is_refused(s.tuned) { s.tune(.Ask) }
         .Back => back(mut s)
         .Rescan => if s.screen is .Done || s.screen is .Halt(_) { s.begin(.Scan { asks: false }) }
         .Cancel => if s.is_busy && (s.screen is .Scan { .. } || s.screen is .Work) { s.is_ending = true }
@@ -202,7 +227,7 @@ priv fn apply(mut s: app.State, msg: app.Msg, now_ns: u64) {
 }
 
 /// Goes to `screen`, where the worker has something to do, unless it still has.
-priv fn State.begin(mut s: app.State, screen: app.Screen) {
+pub fn State.begin(mut s: app.State, screen: app.Screen) {
     if s.is_busy { return }
     s.is_busy = true
     s.is_ending = false
@@ -212,21 +237,33 @@ priv fn State.begin(mut s: app.State, screen: app.Screen) {
 /// Leads where the button of the current screen does, if it is allowed.
 priv fn delete(mut s: app.State) {
     if !s.can_delete() { return }
-    if s.screen is .Confirm { s.begin(.Work) } else if s.screen is .Reset { s.begin(.Scan { asks: false }) } else { s.screen = .Advanced }
+    match s.screen {
+        .Confirm => s.begin(.Work)
+        .Reset => s.begin(.Scan { asks: false })
+        .Settle { place, .. } => s.tune(.Restore(place))
+        .Keep { place, .. } => s.tune(.Keep(place))
+        .Forget => s.tune(.Forget)
+        .Renounce => s.tune(.Renounce)
+        _ => s.screen = .Advanced
+    }
 }
 
 priv fn open(mut s: app.State, tab: app.Tab) {
-    if tab_of(s.screen) is .None { return }
+    // A change of the settings ends on their tab. Reading them keeps nobody there.
+    if tab_of(s.screen) is .None || (s.is_busy && !(s.job is .Look)) { return }
     s.screen = match tab {
         .Clean => .Clean
         .Tune => .Tune
         .Advanced => .Advanced
     }
+    if tab is .Tune { s.tune(.Look) }
 }
 
 priv fn back(mut s: app.State) {
     s.screen = match s.screen {
         .Confirm | .Files => .Clean
+        .Settle { .. } | .Forget | .Renounce => .Tune
+        .Keep { place, can_restore } => .Settle { place, can_restore }
         .Review => .Confirm
         .Detail => .Done
         .Reset => .Halt(.Journal)
@@ -241,6 +278,7 @@ pub fn tab_of(screen: app.Screen) -> Option<app.Tab> {
         .Clean => .Some(.Clean)
         .Tune => .Some(.Tune)
         .Advanced => .Some(.Advanced)
-        .Scan { .. } | .Confirm | .Work | .Done | .Halt(_) | .Reset | .Files | .Review | .Detail | .Warn { .. } => .None
+        .Scan { .. } | .Confirm | .Work | .Done | .Halt(_) | .Reset | .Files | .Review | .Detail | .Warn { .. }
+        | .Settle { .. } | .Keep { .. } | .Forget | .Renounce => .None
     }
 }

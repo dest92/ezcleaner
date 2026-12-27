@@ -114,7 +114,7 @@ pub fn splatter(mut v: ui.View<app.Msg>, screen: app.Screen, tex: app.Textures) 
     let (shown_w, shown_h, from_top, opacity): (f32, f32, bool, f32) = match screen {
         .Clean | .Scan { .. } => (307.0, 311.0, true, SPLAT_SOFT)
         .Confirm | .Work | .Done | .Halt(_) => (322.0, 325.0, false, SPLAT_SOFT)
-        .Reset | .Warn { .. } => (322.0, 410.0, false, SPLAT_WARN)
+        .Reset | .Warn { .. } | .Settle { .. } | .Keep { .. } | .Forget | .Renounce => (322.0, 410.0, false, SPLAT_WARN)
         .Files | .Review | .Detail | .Tune | .Advanced => return
     }
     let style = v.style(ui.Style { opacity })

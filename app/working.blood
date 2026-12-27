@@ -56,7 +56,7 @@ pub fn done(mut v: ui.View<app.Msg>, a: app.App) {
                 app.headline(mut v, a, "total", app.amount_text(t.removed), app.color(if t.removed.files == 0 { SOFT } else { INK }), 88.0, 92.0, stamp)
             }
             v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
-            let what = if t.is_unsure() { "no se sabe cuánto se borró." } else if t.removed.files == 0 { "no se borró nada." } else { "borrados." }
+            let what = if t.is_unsure() { "no se sabe cuánto se borró." } else if t.removed.files == 0 { "no se borró nada." } else if t.removed == (app.Sum { files: 1, bytes: 0 }) { "borrado." } else { "borrados." }
             app.write(mut v, "what", what, app.color(INK))
         }
         app.rest(mut v, a, 48.0, 0.0) { mut v =>

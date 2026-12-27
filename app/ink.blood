@@ -3,7 +3,7 @@ namespace app
 
 /// Order of the masks in native.c; sizes in pixels as packed by assets/pack.py.
 priv const BAR_MASK: app.Mask = app.Mask { ix: 0, w: 400, h: 36 }
-// 1 is a chip that no screen uses now.
+priv const CHIP_MASK: app.Mask = app.Mask { ix: 1, w: 96, h: 52 }
 priv const GRIME_MASK: app.Mask = app.Mask { ix: 2, w: PAGE_W, h: PAGE_H }
 priv const SPLAT_MASK: app.Mask = app.Mask { ix: 3, w: 620, h: 460 }
 priv const STAMP_MASK: app.Mask = app.Mask { ix: 4, w: 480, h: 52 }
@@ -79,6 +79,7 @@ pub fn load_textures(mut w: ui.Window) -> app.Textures needs { ui.WindowHost, Na
         stamp_ink: upload(mut w, STAMP_MASK, INK, .Ink)
         wear
         hatch: upload(mut w, HATCH_MASK, HATCH_LIT, .Ink)
+        chip: upload(mut w, CHIP_MASK, INK, .Ink)
         mark: upload(mut w, MARK_MASK, RED, .Ink)
     }
 }

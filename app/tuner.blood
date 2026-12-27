@@ -1,0 +1,101 @@
+/// The settings, as the worker sees them. It answers every task with what is true after it.
+namespace app
+
+/// What the worker does to the settings.
+pub enum Task {
+    /// Only reads.
+    Look
+    On(core.Tweak)
+    Undo { t: core.Tweak, answer: Option<platform.Answer> }
+    Forget(Vec<core.Tweak>)
+    /// The question to ask about a file of records that is refused as a whole.
+    Ask
+    Renounce(platform.Reset)
+}
+
+pub enum End {
+    Looked
+    Turned(core.See)
+    Restored(core.See)
+    Kept
+    /// Nothing was done: the values are not ours nor the earlier ones.
+    Conflict(Vec<Option<core.Value>>)
+    /// The settings that could not be forgotten, and why.
+    Forgot(Vec<(core.Tweak, platform.Why)>)
+    Asked(platform.Reset)
+    Renounced
+    Failed(platform.Why)
+}
+
+pub struct Tuned {
+    pub end: app.End
+    /// Read after the task, by place in `TWEAKS`. Empty when this build has no settings.
+    pub states: Vec<platform.Status>
+    pub is_locked: bool
+    /// What the start of the app did about changes cut short. Told once.
+    pub recovered: Vec<(core.Tweak, platform.Status)>
+}
+
+/// The settings API of the platform, whose `Store` is the file of records and not the journal.
+pub service Tuner {
+    fn recover() -> Vec<(core.Tweak, platform.Status)>;
+    fn states() -> Vec<platform.Status>;
+    fn is_locked() -> bool;
+    fn turn_on(t: core.Tweak) -> core.See fails { platform.Why };
+    fn undo(t: core.Tweak, answer: Option<platform.Answer>) -> platform.Undone fails { platform.Why };
+    fn forget(t: core.Tweak) fails { platform.Why };
+    fn question() -> platform.Reset fails { platform.Why };
+    fn renounce(r: platform.Reset) fails { platform.Why };
+}
+
+pub layer Tuner.Live: app.Tuner needs { platform.Store, platform.Registry, platform.Machine, platform.SettingsReset } {
+    fn recover() -> Vec<(core.Tweak, platform.Status)> { platform.recover() }
+    fn states() -> Vec<platform.Status> { [platform.tweak_status(t) for t in TWEAKS] }
+    fn is_locked() -> bool { !platform.Registry.unlocked() }
+    fn turn_on(t: core.Tweak) -> core.See fails { platform.Why } { platform.turn_on(t)? }
+    fn undo(t: core.Tweak, answer: Option<platform.Answer>) -> platform.Undone fails { platform.Why } { platform.undo(t, answer)? }
+    fn forget(t: core.Tweak) fails { platform.Why } { platform.forget_setting(t)? }
+    fn question() -> platform.Reset fails { platform.Why } { platform.SettingsReset.damaged()? }
+    fn renounce(r: platform.Reset) fails { platform.Why } { platform.SettingsReset.reset(r)? }
+}
+
+/// Offers no settings, until reading them leaves no file behind.
+pub layer Tuner.Absent: app.Tuner {
+    fn recover() -> Vec<(core.Tweak, platform.Status)> { [] }
+    fn states() -> Vec<platform.Status> { [] }
+    fn is_locked() -> bool { true }
+    fn turn_on(_t: core.Tweak) -> core.See fails { platform.Why } { fail platform.Why.Locked }
+    fn undo(_t: core.Tweak, _answer: Option<platform.Answer>) -> platform.Undone fails { platform.Why } { fail platform.Why.Locked }
+    fn forget(_t: core.Tweak) fails { platform.Why } { fail platform.Why.Locked }
+    fn question() -> platform.Reset fails { platform.Why } { fail platform.Why.Locked }
+    fn renounce(_r: platform.Reset) fails { platform.Why } { fail platform.Why.Locked }
+}
+
+/// Carries out `task` and reads every setting again.
+pub fn tuned(move task: app.Task, move recovered: Vec<(core.Tweak, platform.Status)>) -> app.Tuned needs { app.Tuner } {
+    let end = try { app.carry_out(move task)? } catch { why => app.End.Failed(why) }
+    app.Tuned { end, states: app.Tuner.states(), is_locked: app.Tuner.is_locked(), recovered }
+}
+
+priv fn carry_out(move task: app.Task) -> app.End needs { app.Tuner } fails { platform.Why } {
+    match move task {
+        .Look => .Looked
+        .On(t) => .Turned(app.Tuner.turn_on(t)?)
+        .Undo { t, answer } => match app.Tuner.undo(t, answer)? {
+            .Restored { see } => .Restored(see)
+            .Kept => .Kept
+            .Conflict { now } => .Conflict(now.clone())
+        }
+        .Forget(all) => {
+            let failed: Vec<(core.Tweak, platform.Why)> = []
+            // Each one was named and confirmed; one that fails does not stop the others.
+            for t in all { try { app.Tuner.forget(t)? } catch { why => failed.push((t, why)) } }
+            .Forgot(move failed)
+        }
+        .Ask => .Asked(app.Tuner.question()?)
+        .Renounce(r) => {
+            app.Tuner.renounce(r)?
+            .Renounced
+        }
+    }
+}

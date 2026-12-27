@@ -33,7 +33,7 @@ pub fn warn(mut v: ui.View<app.Msg>, a: app.App, extra: u64, agreed: bool) {
             app.passage(mut v, "loss", EXTRAS[extra].loss, app.color(RED), more, app.color(SOFT), a.fit.line_chars())
         }
         app.rest(mut v, a, 28.0, 0.0) { mut v =>
-            app.row_switch(mut v, a, "agree", 46.0, consent, agreed, .Agree) { mut v, lit =>
+            app.row_switch(mut v, a, "agree", 46.0, consent, agreed, .Agree, true) { mut v, lit =>
                 app.tick_box(mut v, agreed, if agreed { a.motion.stamp_scale(TICK) } else { 1.0 })
                 app.write(mut v, "text", consent, app.blend(INK, INK_LIT, lit))
             }

@@ -1,17 +1,19 @@
 namespace app
 
-priv const EVERY_SCREEN: [app.Screen; 21] = [
+priv const EVERY_SCREEN: [app.Screen; 26] = [
     .Scan { asks: false }, .Scan { asks: true }, .Clean, .Confirm, .Work, .Done, .Reset, .Files, .Review, .Detail, .Tune, .Advanced,
     .Halt(.Cancelled), .Halt(.Elevated), .Halt(.Running), .Halt(.Journal), .Halt(.Store), .Halt(.Clock), .Halt(.Ticket),
     .Warn { extra: 0, agreed: false }, .Warn { extra: 0, agreed: true },
+    .Settle { place: 0, can_restore: true }, .Settle { place: 0, can_restore: false }, .Keep { place: 0, can_restore: true }, .Forget, .Renounce,
 ]
 
 /// Long after any screen opened.
 priv const LATER: u64 = 60_000_000_000
 
-priv const EVERY_MSG: [app.Msg; 19] = [
+priv const EVERY_MSG: [app.Msg; 25] = [
     .Open(.Clean), .Open(.Tune), .Open(.Advanced), .Pick(0), .AskClean, .Clean, .Back, .Rescan, .Cancel, .Mend, .Empty, .Quit,
     .AskExtra(0), .Agree, .DeleteExtra, .ShowFiles, .ShowReview, .ShowDetail, .Wake,
+    .Flip(0), .Flip(2), .AskKeep, .AskForget, .AskRenounce, .Accept,
 ]
 
 priv fn on(screen: app.Screen) -> app.State {
@@ -43,11 +45,19 @@ priv fn expected(from: app.Screen, msg: app.Msg) -> app.Screen {
             .Detail => .Done
             .Reset => .Halt(.Journal)
             .Warn { .. } => .Advanced
+            .Settle { .. } | .Forget | .Renounce => .Tune
+            .Keep { place, can_restore } => .Settle { place, can_restore }
             _ => from
         }
         .AskExtra(ix) => if from is .Advanced { .Warn { extra: ix, agreed: false } } else { from }
         .Agree => if from is .Warn { extra, agreed } { .Warn { extra, agreed: !agreed } } else { from }
         .DeleteExtra => if from is .Warn { agreed: true, .. } { .Advanced } else { from }
+        .AskKeep => if from is .Settle { place, can_restore } { .Keep { place, can_restore } } else { from }
+        .AskForget => if from is .Tune { .Forget } else { from }
+        .Accept => match from {
+            .Settle { can_restore: true, .. } | .Keep { .. } | .Forget | .Renounce => .Tune
+            _ => from
+        }
         .ShowFiles => if from is .Clean { .Files } else { from }
         .ShowReview => if from is .Confirm { .Review } else { from }
         .ShowDetail => if from is .Done { .Detail } else { from }

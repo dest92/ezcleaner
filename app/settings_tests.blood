@@ -1,0 +1,196 @@
+/// The tab of the settings on the real screen: every state, every reason, every size, the keyboard.
+namespace app
+
+priv const WHYS: [platform.Why; 15] = [.Locked, .Elevated, .Policy, .Contrast, .Missing, .Unexpected, .Unreadable, .Unwritable,
+    .Record, .Damaged, .AnotherUser, .Already, .Unfinished, .Changed, .Ticket]
+priv const STATES: [platform.Status; 6] = [.Off, .Already, .On, .Open, .Stuck, .Damaged]
+
+/// The tab with every row in `state`, and a long note under each.
+priv fn tab_with(state: platform.Status, note: str) -> Desk needs { std.sys.Clock, std.sys.Random } {
+    let d = waiting(.Tune)
+    d.app.state.tuned = [.Some(state); 4]
+    d.app.setup.is_locked = true
+    for ix in 0..TWEAK_COUNT { d.app.setup.notes[ix] = note.clone() }
+    d
+}
+
+/// Whether nothing of the tab is cut at any size, and all of it is reached.
+priv fn fits(mut d: Desk) -> bool {
+    let w = opened(d)
+    for (width, height) in SIZES {
+        resize(mut w, mut d, width, height)
+        if cut_text(w, d) != "" { return false }
+    }
+    true
+}
+
+priv fn fits_with(state: platform.Status, note: str) -> bool needs { std.sys.Clock, std.sys.Random } {
+    let d = tab_with(state, note)
+    fits(mut d)
+}
+
+priv fn stops_with(state: platform.Status) -> u64 needs { std.sys.Clock, std.sys.Random } {
+    let d = tab_with(state, "")
+    tab_stops_of(mut d)
+}
+
+test "every state and every reason has its own words, whole at every size" {
+    provide { Still } {
+        let seen: Vec<str> = []
+        for s in STATES {
+            let d = tab_with(s, app.failed_text(.Record))
+            let text = app.state_text(s)
+            assert text.is_empty() == (s is .Off) && !seen.contains(text) && fits(mut d)
+            assert (app.state_word(.Some(s)) == "sí") == (s is .On || s is .Already) && (app.state_word(.Some(s)) == "no") == (s is .Off)
+            seen.push(text)
+        }
+        for why in WHYS {
+            let d = tab_with(.Skipped { why }, app.failed_text(why))
+            assert !seen.contains(app.why_text(why)) && app.state_text(.Skipped { why }).contains(app.why_text(why)) && fits(mut d)
+            assert app.state_word(.Some(.Skipped { why })) == "?" && d.app.state.job_of(0) is .None
+            assert app.failed_text(why).starts_with(if why is .Locked { "no se cambió nada" } else { "no se completó" })
+            seen.push(app.why_text(why))
+        }
+        // One that appears while the app is open is judged only at the next start.
+        assert app.why_text(.Record).contains("volver a abrirlo")
+        for see in [core.See.Now, .NewWindow, .Reopen, .SignOut] { assert fits_with(.On, app.see_text(see)) }
+        assert app.see_text(.NewWindow).contains("otra ventana") && app.see_text(.SignOut).contains("cerrá sesión") && app.see_text(.Now) == "ya está en uso."
+    }
+}
+
+test "the tab names no startup entry and says when nothing was read yet" {
+    provide { Still } {
+        let d = tab_with(.Off, "")
+        assert !words(d).contains("SE ABREN") && !words(d).contains("inicio") && !words(d).contains("discord")
+        assert shows(d, ["AJUSTES", "mostrar extensiones de archivo", "mostrar archivos ocultos", "modo oscuro", "mouse sin aceleración"])
+        d.app.state.tuned = [.None; 4]
+        d.app.setup.is_read = false
+        assert shows(d, ["leyendo."]) && tab_stops_of(mut d) == TAB_COUNT
+    }
+}
+
+priv fn tab_stops_of(mut d: Desk) -> u64 {
+    let w = opened(d)
+    let seen: Vec<ui.Id> = []
+    for _ in 0..20u64 {
+        press(mut w, mut d, .Tab)
+        let id = w.focused()
+        if id != ui.NO_KEY && !seen.contains(id) { seen.push(id) }
+    }
+    seen.len()
+}
+
+test "only what the worker can change is a control" {
+    provide { Still } {
+        for s in STATES {
+            let changes = s is .Off || s is .On || s is .Open || s is .Stuck
+            let offers: u64 = if s is .Damaged { 1 } else { 0 }
+            assert stops_with(s) == TAB_COUNT + offers + if changes { TWEAK_COUNT } else { 0 }
+        }
+        assert stops_with(.Skipped { why: .Policy }) == TAB_COUNT
+        assert stops_with(.Skipped { why: .Record }) == TAB_COUNT + 1
+    }
+}
+
+test "a click and a key change one setting once, and the keyboard stays on it" {
+    provide { Still } {
+        let row = app.rest_id(.Tune).child("all").child("setting-1")
+        for uses_key in [false, true] {
+            let d = tab_with(.Off, "")
+            let w = opened(d)
+            if uses_key {
+                for _ in 0..TAB_COUNT + 2 { press(mut w, mut d, .Tab) }
+                assert w.focused() == row.child("action")
+                press(mut w, mut d, .Space)
+            } else {
+                let r = w.rect_of(row) ?? ui.Rect.zero()
+                click(mut w, mut d, r.x + r.w - 20.0, r.y + 20.0)
+            }
+            assert d.app.orders.len() == 1 && d.app.orders[0] is .Tune(.On(t)) && t == core.Tweak.Hidden
+            assert d.app.state.is_changing(1) && !d.app.state.is_changing(0) && shows(d, ["cambiando."])
+            // The worker still owes its answer.
+            if uses_key { press(mut w, mut d, .Space) } else { d.app.send(.Flip(0), d.now_ns) }
+            assert d.app.orders.len() == 1
+            hear(mut d, .Tuned(told(.Turned(.NewWindow), [.Some(.Off), .Some(.On), .Some(.Off), .Some(.Off)])))
+            step(mut w, d)
+            if !uses_key { continue }
+            assert w.focused() == row.child("action")
+            press(mut w, mut d, .Enter)
+            assert d.app.orders.len() == 1 && d.app.orders[0] is .Tune(.Undo { t: .Hidden, answer: .None })
+        }
+    }
+}
+
+test "a held key is taken, so it does not change a setting back and forth" {
+    for repeat in [false, true] {
+        for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {
+            let e = ui.InputEvent { kind: .Key { key, repeat }, x: 0.0, y: 0.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: OPENED }
+            assert (once(move e) is .Take) == repeat
+        }
+    }
+}
+
+test "reading the settings keeps nobody on their tab, and changing one does until it ends" {
+    provide { Still } {
+        let d = waiting(.Clean)
+        d.app.send(.Open(.Tune), d.now_ns)
+        d.app.send(.Open(.Clean), d.now_ns)
+        assert d.app.state.screen is .Clean && d.app.state.is_busy
+        d.app.send(.AskClean, d.now_ns)
+        assert d.app.state.screen is .Clean && d.app.orders.len() == 1
+        hear(mut d, .Tuned(told(.Looked, [.Some(.Off); 4])))
+        assert d.app.state.screen is .Clean && !d.app.state.is_busy
+        d.app.send(.Open(.Tune), d.now_ns)
+        hear(mut d, .Tuned(told(.Looked, [.Some(.Off); 4])))
+        d.app.send(.Flip(0), d.now_ns)
+        d.app.send(.Open(.Clean), d.now_ns)
+        assert d.app.state.screen is .Tune && d.app.orders.len() == 1
+    }
+}
+
+test "the questions about the settings wait, and nothing pressed before counts" {
+    provide { Still } {
+        for screen in [app.Screen.Settle { place: 0, can_restore: true }, .Keep { place: 0, can_restore: true }, .Forget, .Renounce] {
+            let d = waiting(.Tune)
+            d.app.state.screen = screen
+            d.app.state.mind(.Tune, d.now_ns)
+            let w = opened(d)
+            send(mut w, mut d, .Down { x: MAIN_X, y: MAIN_Y })
+            at(mut w, mut d, 5_000)
+            send(mut w, mut d, .Up { x: MAIN_X, y: MAIN_Y })
+            assert d.app.state.screen == screen && d.app.orders.is_empty() && d.app.state.can_delete()
+            click(mut w, mut d, MAIN_X, MAIN_Y)
+            assert d.app.state.screen is .Tune && d.app.orders.len() == 1
+        }
+        // Where nothing can be put back, the button is not there to press.
+        let d = waiting(.Settle { place: 0, can_restore: false })
+        let w = opened(d)
+        click(mut w, mut d, MAIN_X, MAIN_Y)
+        assert d.app.state.screen is .Settle { .. } && d.app.orders.is_empty()
+    }
+}
+
+test "values are told apart from any other" {
+    assert app.value_text(.None) == "sin valor" && app.value_text(dword(7)) == "7"
+    assert app.value_text(.Some(core.Value { kind: 1, data: ['1', 0, '0', 0, 0, 0] })) == "10"
+    assert app.value_text(.Some(core.Value { kind: 1, data: ['x', 0] })) == "tipo 1, 2 bytes 78 00"
+    assert app.value_text(.Some(core.Value { kind: 4, data: [1, 2, 3, 4] })) == "67305985"
+    assert app.value_text(.Some(core.Value { kind: 3, data: [] })) == "tipo 3, 0 bytes"
+}
+
+test "after a word longer than its line the text goes on by words" {
+    let lines = app.wrapped("uno ${"x".repeat(25)} dos tres cuatro", 10)
+    assert lines == ["uno", "x".repeat(10), "x".repeat(10), "xxxxx dos", "tres", "cuatro"]
+    assert app.wrapped("${"x".repeat(20)} dos", 10) == ["x".repeat(10), "x".repeat(10), "dos"]
+    assert app.wrapped("x".repeat(25), 10).len() == 3
+}
+
+test "one empty folder removed is told in singular" {
+    provide { Still } {
+        for (sum, text) in [(app.Sum { files: 1, bytes: 0 }, "borrado."), (app.Sum { files: 2, bytes: 0 }, "borrados."), (app.Sum { files: 1, bytes: 9_000 }, "borrados.")] {
+            let d = waiting(.Done)
+            d.app.report.tally.removed = sum
+            assert shows(d, [text.clone()]) && (text == "borrados.") == words(d).contains("borrados.")
+        }
+    }
+}

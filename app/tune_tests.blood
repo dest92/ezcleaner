@@ -1,0 +1,272 @@
+/// The settings through the real API over an invented registry: what is asked, done and told.
+namespace app
+
+/// Carries out what the window ordered, as the worker does.
+priv fn tend(mut d: Desk) needs { app.Tuner } {
+    while !d.app.orders.is_empty() {
+        let .Some(order) = d.app.orders.try_remove(0) else { return }
+        if move order is .Tune(task) { d.app.hear(.Tuned(app.tuned(move task, [])), d.now_ns) }
+    }
+}
+
+priv fn do_(mut d: Desk, msg: app.Msg) needs { app.Tuner } {
+    d.app.send(msg, d.now_ns)
+    tend(mut d)
+}
+
+/// Accepts a question once its wait is over.
+priv fn accept(mut d: Desk) needs { app.Tuner } {
+    d.now_ns += 5_000 * MS
+    d.app.send(.Wake, d.now_ns)
+    do_(mut d, .Accept)
+}
+
+/// A window on the first screen that knows nothing of the settings.
+priv fn fresh_desk() -> Desk needs { std.sys.Clock, std.sys.Random } {
+    let d = waiting(.Clean)
+    d.app.state.tuned = [.None; 4]
+    d.app.setup = app.Setup {}
+    d
+}
+
+priv fn values_of(p: std.sync.Shared<std.sync.Mutex<Pc>>) -> Vec<Option<core.Value>> { std.sync.Shared.with_mutex(p, { mut s => s.values.clone() }) }
+
+priv fn put_value(p: std.sync.Shared<std.sync.Mutex<Pc>>, at: u64, v: Option<core.Value>) { std.sync.Shared.with_mutex(p, { mut s => s.values[at] = v.clone() }) }
+
+test "each setting is read, turned on and put back exactly, and says how to see it" {
+    provide { Still, std.tasks.PoolTasks } {
+        let p = pc()
+        provide { platform.Store.Pc(p.share()), platform.Registry.Pc(p.share()), platform.Machine.Pc(p.share()), platform.SettingsReset.Live, app.Tuner.Live } {
+            let d = fresh_desk()
+            do_(mut d, .Open(.Tune))
+            assert d.app.state.tuned == [.Some(platform.Status.Off); 4] && written(p) == (0, 0)
+            let before = values_of(p)
+            let sees = ["abrí otra ventana del explorador", "abrí otra ventana del explorador", "cerralo y abrilo", "ya está en uso."]
+            for ix in 0..TWEAK_COUNT {
+                do_(mut d, .Flip(ix))
+                assert d.app.state.tuned[ix] == .Some(platform.Status.On) && d.app.state.screen is .Tune && !d.app.state.is_busy
+                assert d.app.setup.notes[ix].contains(sees[ix])
+                assert shows(d, ["lo activó ezcleaner."])
+                do_(mut d, .Flip(ix))
+                assert d.app.state.tuned[ix] == .Some(platform.Status.Off) && values_of(p) == before
+                assert d.app.setup.notes[ix].starts_with("volvió a como estaba antes.")
+            }
+            // Already on without us: nothing of ours to undo.
+            put_value(p, 0, dword(0))
+            do_(mut d, .Open(.Tune))
+            assert d.app.state.tuned[0] == .Some(platform.Status.Already) && d.app.setup.notes[0] == ""
+            let wrote = written(p)
+            do_(mut d, .Flip(0))
+            assert written(p) == wrote && shows(d, ["no lo cambió ezcleaner."])
+        }
+        drop_pc(move p)
+    }
+}
+
+test "a locked build writes nothing whatever is pressed, and never looks like a success" {
+    provide { Still, std.tasks.PoolTasks } {
+        // Untouched; on by us; two damaged; the file refused.
+        for case in 0..4u64 {
+            let p = pc()
+            provide { platform.Store.Pc(p.share()), platform.Registry.Pc(p.share()), platform.Machine.Pc(p.share()), platform.SettingsReset.Live, app.Tuner.Live } {
+                let d = fresh_desk()
+                do_(mut d, .Open(.Tune))
+                if case > 0 { for ix in 0..TWEAK_COUNT { do_(mut d, .Flip(ix)) } }
+                std.sync.Shared.with_mutex(p, { mut s =>
+                    if case == 2 { for i in 0..2_048u64 { s.file[i] = 0 } }
+                    if case == 3 { s.file = [1, 2, 3] }
+                    s.unlocked = false
+                })
+                let wrote = written(p)
+                let values = values_of(p)
+                assert app.Tuner.recover().is_empty()
+                do_(mut d, .Open(.Tune))
+                assert d.app.setup.is_locked && shows(d, ["esta versión de prueba no cambia ningún ajuste."])
+                let was = d.app.state.tuned
+                for ix in 0..TWEAK_COUNT {
+                    do_(mut d, .Flip(ix))
+                    assert (d.app.state.job_of(ix) is .None) || d.app.setup.notes[ix].contains("no se cambió nada")
+                }
+                do_(mut d, .AskForget)
+                assert (d.app.state.screen is .Forget) == (case == 2)
+                accept(mut d)
+                assert (case == 2) == (d.app.setup.notes[0].contains("no se cambió nada") && !d.app.setup.notes[0].contains("olvidó") && was[0] == .Some(platform.Status.Damaged))
+                do_(mut d, .AskRenounce)
+                assert d.app.state.screen is .Tune && (case == 3) == d.app.setup.note.contains("no se cambió nada")
+                assert d.app.state.tuned == was && written(p) == wrote && values_of(p) == values
+            }
+            drop_pc(move p)
+        }
+    }
+}
+
+test "a value changed by someone else is asked about, and the answer holds only for what was shown" {
+    provide { Still, std.tasks.PoolTasks } {
+        let p = pc()
+        provide { platform.Store.Pc(p.share()), platform.Registry.Pc(p.share()), platform.Machine.Pc(p.share()), platform.SettingsReset.Live, app.Tuner.Live } {
+            let d = fresh_desk()
+            do_(mut d, .Open(.Tune))
+            do_(mut d, .Flip(3))
+            put_value(p, 10, .Some(core.Value { kind: 1, data: ['4', 0, 0, 0] }))
+            let wrote = written(p)
+            do_(mut d, .Flip(3))
+            assert d.app.state.screen == app.Screen.Settle { place: 3, can_restore: true }
+            assert shows(d, ["mouse sin aceleración.", "MouseThreshold1: 4. ezcleaner pone 0.", "alguien lo cambió después"])
+            // Not before its wait, and leaving does nothing.
+            do_(mut d, .Accept)
+            assert d.app.state.screen is .Settle { .. }
+            do_(mut d, .Back)
+            assert d.app.state.screen is .Tune && written(p) == wrote
+            // It changes again while the question is open: asked again, about the new value.
+            do_(mut d, .Flip(3))
+            put_value(p, 10, .Some(core.Value { kind: 1, data: ['9', 0, 0, 0] }))
+            accept(mut d)
+            assert d.app.state.screen is .Settle { .. } && shows(d, ["MouseThreshold1: 9."]) && written(p) == wrote
+            // The new question waits like the first one.
+            assert !d.app.state.can_delete()
+            accept(mut d)
+            assert d.app.state.tuned[3] == .Some(platform.Status.Off) && values_of(p)[10] == .Some(core.Value { kind: 1, data: ['6', 0, 0, 0] })
+            // Keeping asks once more, because the earlier value is given up.
+            do_(mut d, .Flip(0))
+            put_value(p, 0, .None)
+            do_(mut d, .Flip(0))
+            assert shows(d, ["HideFileExt: sin valor. ezcleaner pone 0."])
+            do_(mut d, .AskKeep)
+            assert d.app.state.screen is .Keep { .. } && shows(d, ["se pierde el valor que tenía antes"])
+            do_(mut d, .Back)
+            assert d.app.state.screen is .Settle { .. }
+            do_(mut d, .AskKeep)
+            accept(mut d)
+            assert d.app.state.tuned[0] == .Some(platform.Status.Off) && values_of(p)[0] is .None
+            assert shows(d, ["el valor anterior se olvidó."])
+            // A value we could not put back is never overwritten: only keeping it is offered.
+            do_(mut d, .Flip(1))
+            put_value(p, 3, dword(7))
+            do_(mut d, .Flip(1))
+            assert d.app.state.screen == app.Screen.Settle { place: 1, can_restore: false } && shows(d, ["Hidden: 7."])
+            let held = written(p)
+            accept(mut d)
+            assert d.app.state.screen is .Settle { .. } && written(p) == held
+        }
+        drop_pc(move p)
+    }
+}
+
+test "damaged settings are offered together, each by its name, and only those are forgotten" {
+    provide { Still, std.tasks.PoolTasks } {
+        let p = pc()
+        provide { platform.Store.Pc(p.share()), platform.Registry.Pc(p.share()), platform.Machine.Pc(p.share()), platform.SettingsReset.Live, app.Tuner.Live } {
+            let d = fresh_desk()
+            do_(mut d, .Open(.Tune))
+            for ix in 0..TWEAK_COUNT { do_(mut d, .Flip(ix)) }
+            // The first and the third have no usable record.
+            std.sync.Shared.with_mutex(p, { mut s => for i in 0..1_024u64 { s.file[i] = 0; s.file[2_048 + i] = 0 } })
+            do_(mut d, .Open(.Tune))
+            assert app.damaged(d.app.state.tuned) == [0u64, 2]
+            do_(mut d, .AskForget)
+            assert shows(d, ["mostrar extensiones de archivo.", "modo oscuro.", "se pierde el valor que tenían"])
+            assert !words(d).contains("mostrar archivos ocultos") && !words(d).contains("mouse")
+            let values = values_of(p)
+            accept(mut d)
+            assert d.app.state.tuned == [.Some(platform.Status.Already), .Some(.On), .Some(.Already), .Some(.On)] && values_of(p) == values
+            assert d.app.setup.notes[0].contains("se olvidó") && d.app.setup.notes[2].contains("se olvidó") && d.app.setup.notes[1] != d.app.setup.notes[0]
+        }
+        drop_pc(move p)
+    }
+}
+
+test "a refused file is emptied only after its own question, and then every setting is damaged" {
+    provide { Still, std.tasks.PoolTasks } {
+        let p = pc()
+        std.sync.Shared.with_mutex(p, { mut s => s.file = [1, 2, 3] })
+        provide { platform.Store.Pc(p.share()), platform.Registry.Pc(p.share()), platform.Machine.Pc(p.share()), platform.SettingsReset.Live, app.Tuner.Live } {
+            let d = fresh_desk()
+            do_(mut d, .Open(.Tune))
+            assert app.is_refused(d.app.state.tuned) && shows(d, ["vaciar registro"])
+            do_(mut d, .AskRenounce)
+            assert d.app.state.screen is .Renounce && written(p) == (0, 0)
+            assert shows(d, ["se pierden esos valores", "mostrar archivos ocultos.", "mouse sin aceleración."])
+            // Leaving uses nothing up: the next question has its own proof.
+            do_(mut d, .Back)
+            assert written(p) == (0, 0)
+            do_(mut d, .AskRenounce)
+            accept(mut d)
+            assert d.app.state.tuned == [.Some(platform.Status.Damaged); 4] && written(p).0 == 0
+            assert shows(d, ["el registro de ajustes se vació."])
+            do_(mut d, .AskForget)
+            accept(mut d)
+            assert d.app.state.tuned == [.Some(platform.Status.Off); 4] && written(p).0 == 0
+            // A store that cannot be read is not one to empty.
+            std.sync.Shared.with_mutex(p, { mut s => s.is_lost = true })
+            do_(mut d, .Open(.Tune))
+            do_(mut d, .AskRenounce)
+            assert d.app.state.screen is .Tune && d.app.setup.note.contains("volver a abrirlo")
+        }
+        drop_pc(move p)
+    }
+}
+
+test "a failure at any step of a change is told, and the row shows what is true after it" {
+    provide { Still, std.tasks.PoolTasks } {
+        for undoes in [false, true] {
+            for ix in 0..TWEAK_COUNT {
+                let ended = false
+                for k in 0..60u64 {
+                    let p = pc()
+                    provide { platform.Store.Pc(p.share()), platform.Registry.Pc(p.share()), platform.Machine.Pc(p.share()), platform.SettingsReset.Live, app.Tuner.Live } {
+                        let d = fresh_desk()
+                        do_(mut d, .Open(.Tune))
+                        if undoes { do_(mut d, .Flip(ix)) }
+                        std.sync.Shared.with_mutex(p, { mut s => s.ops = 0; s.fail_at = .Some(k) })
+                        do_(mut d, .Flip(ix))
+                        std.sync.Shared.with_mutex(p, { mut s => s.fail_at = .None })
+                        let note = d.app.setup.notes[ix].clone()
+                        let now = d.app.state.tuned[ix]
+                        let wanted: platform.Status = if undoes { .Off } else { .On }
+                        do_(mut d, .Open(.Tune))
+                        if note.starts_with("no se completó") {
+                            assert now == d.app.state.tuned[ix] && now != .Some(wanted) && !note.contains("ya está en uso")
+                        } else {
+                            assert d.app.state.tuned[ix] == .Some(wanted)
+                            if now == .Some(wanted) { ended = true }
+                        }
+                    }
+                    drop_pc(move p)
+                    if ended { break }
+                }
+                assert ended
+            }
+        }
+    }
+}
+
+test "a change cut short is put back at the start and told once, and a locked build only shows it" {
+    provide { Still, std.tasks.PoolTasks } {
+        for unlocked in [true, false] {
+            let p = pc()
+            let before = values_of(p)
+            provide { platform.Store.Pc(p.share()), platform.Registry.Pc(p.share()), platform.Machine.Pc(p.share()), platform.SettingsReset.Live, app.Tuner.Live } {
+                let _ = app.tuned(.On(.Dark), [])
+                std.sync.Shared.with_mutex(p, { mut s =>
+                    s.file = s.cut.clone()
+                    s.values[7] = .None
+                    s.unlocked = unlocked
+                })
+                let wrote = written(p)
+                let d = fresh_desk()
+                let recovered = app.Tuner.recover()
+                assert recovered.len() == 1 && (written(p) == wrote) == !unlocked
+                d.app.send(.Open(.Tune), d.now_ns)
+                hear(mut d, .Tuned(app.tuned(.Look, move recovered)))
+                if unlocked {
+                    assert d.app.state.tuned[2] == .Some(platform.Status.Off) && values_of(p) == before
+                    assert shows(d, ["un cambio había quedado a medias"])
+                } else {
+                    assert d.app.state.tuned[2] == .Some(platform.Status.Open)
+                    assert shows(d, ["un cambio quedó a medias"]) && d.app.setup.notes[2].contains("no cambia ajustes")
+                }
+            }
+            drop_pc(move p)
+        }
+    }
+}

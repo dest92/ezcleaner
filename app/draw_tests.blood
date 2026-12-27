@@ -24,14 +24,14 @@ priv fn handle(mut d: app.Desk, move msg: app.Msg, move cmds: ui.Cmds<app.Msg>) 
 
 priv fn answer(mut d: app.Desk) {
     while d.answers && !d.app.orders.is_empty() {
-        let order = d.app.orders[0]
-        let _ = d.app.orders.try_remove(0)
-        let news: Option<app.News> = match order {
+        let .Some(order) = d.app.orders.try_remove(0) else { return }
+        let news: Option<app.News> = match move order {
             .Scan(places) => .Some(.Scanned(sample_scan(places, .Some(d.proofs.ticket))))
             .Clean(_) => .Some(.Cleaned(sample_done(d.app.state.picked)))
             .Void => .None
             .Mend => .Some(.Damaged(d.proofs.reset))
             .Empty(_) => .Some(.Mended)
+            .Tune(_) => .Some(.Tuned(told(.Looked, d.app.state.tuned)))
         }
         if move news is .Some(n) { d.app.hear(move n, d.now_ns) }
     }
@@ -57,7 +57,15 @@ priv fn showing(screen: app.Screen) -> app.Desk needs { std.sys.Clock, std.sys.R
     report.arrange(state.picked)
     let motion = app.Motion.resting(state)
     motion.enabled = false
-    app.Desk { app: app.App { state, motion, report }, proofs }
+    let setup = app.Setup { is_read: true, now: [dword(1), .None, .None] }
+    app.Desk { app: app.App { state, motion, report, setup }, proofs }
+}
+
+/// An answer of the worker that finds the settings as `states`.
+priv fn told(move end: app.End, states: [Option<platform.Status>; 4], locked: bool = false) -> app.Tuned {
+    let all: Vec<platform.Status> = []
+    for s in states { if s is .Some(x) { all.push(x) } }
+    app.Tuned { end, states: all, is_locked: locked, recovered: [] }
 }
 
 priv fn step(mut w: ui.Scene<app.Msg>, d: app.Desk) {
@@ -120,7 +128,10 @@ test "tab reaches every control of every screen" {
         assert tab_stops(.Files) == 2 && tab_stops(.Review) == 2 && tab_stops(.Detail) == 2
         assert tab_stops(.Scan { asks: false }) == 1 && tab_stops(.Work) == 1
         assert tab_stops(.Halt(.Running)) == 1 && tab_stops(.Halt(.Elevated)) == 1 && tab_stops(.Halt(.Journal)) == 2 && tab_stops(.Reset) == 2
-        assert tab_stops(.Tune) == TAB_COUNT
+        // Two that can change, and the offers about the damaged one and the refused file.
+        assert tab_stops(.Tune) == TAB_COUNT + 4
+        assert tab_stops(.Settle { place: 0, can_restore: true }) == 3 && tab_stops(.Settle { place: 0, can_restore: false }) == 2
+        assert tab_stops(.Keep { place: 0, can_restore: true }) == 2 && tab_stops(.Forget) == 2 && tab_stops(.Renounce) == 2
         assert tab_stops(.Advanced) == TAB_COUNT + EXTRAS.len()
     }
 }

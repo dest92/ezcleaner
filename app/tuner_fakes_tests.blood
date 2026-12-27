@@ -1,0 +1,103 @@
+/// An invented registry and file of records under the real settings API. Nothing here can reach
+/// the ones of Windows.
+namespace app
+
+pub struct Pc {
+    /// Three places for each setting, in the order of `TWEAKS`.
+    values: Vec<Option<core.Value>>
+    file: Vec<u8> = []
+    unlocked: bool = true
+    elevated: bool = false
+    managed: bool = false
+    contrast: bool = false
+    is_missing: bool = false
+    is_lost: bool = false
+    user: u8 = 5
+    /// The operation on the registry that fails, counted from 0 since it was set.
+    fail_at: Option<u64> = .None
+    ops: u64 = 0
+    step_ms: u64 = 0
+    writes: u64 = 0
+    /// The file as it was at the first write to the registry: what a power cut leaves.
+    cut: Vec<u8> = []
+    puts: u64 = 0
+}
+
+priv fn pc() -> std.sync.Shared<std.sync.Mutex<Pc>> {
+    let values: Vec<Option<core.Value>> = [.None for _ in 0..12u64]
+    for i in 9..12u64 { values[i] = .Some(core.Value { kind: 1, data: ['6', 0, 0, 0] }) }
+    values[0] = dword(1)
+    std.sync.Shared.new_mutex<Pc>(Pc { values })
+}
+
+priv fn dword(n: u8) -> Option<core.Value> { .Some(core.Value { kind: 4, data: [n, 0, 0, 0] }) }
+
+priv fn drop_pc(move p: std.sync.Shared<std.sync.Mutex<Pc>>) { std.sync.Shared.release_mutex(move p) }
+
+/// What was written to the registry and to the file.
+priv fn written(p: std.sync.Shared<std.sync.Mutex<Pc>>) -> (u64, u64) { std.sync.Shared.with_mutex(p, { mut s => (s.writes, s.puts) }) }
+
+priv fn touch(p: std.sync.Shared<std.sync.Mutex<Pc>>) -> bool needs { std.tasks.Tasks } {
+    let (ok, ms) = std.sync.Shared.with_mutex(p, { mut s =>
+        s.ops += 1
+        (s.fail_at != .Some(s.ops - 1), s.step_ms)
+    })
+    if ms > 0 { try { std.tasks.sleep(std.time.nanos(ms * 1_000_000))? } catch { std.tasks.Cancelled { .. } => { assert false } } }
+    ok
+}
+
+pub layer platform.Store.Pc(move p: std.sync.Shared<std.sync.Mutex<Pc>>): platform.Store {
+    defer drop_pc(move p)
+
+    fn load() -> Vec<u8> fails { platform.Lost } {
+        if std.sync.Shared.with_mutex(p, { mut s => s.is_lost }) { fail platform.Lost {} }
+        std.sync.Shared.with_mutex(p, { mut s => s.file.clone() })
+    }
+    fn put(at: u64, bytes: [u8]) fails { platform.Lost } {
+        if std.sync.Shared.with_mutex(p, { mut s => s.is_lost }) { fail platform.Lost {} }
+        std.sync.Shared.with_mutex(p, { mut s =>
+            s.puts += 1
+            while s.file.len() < at + bytes.len() { s.file.push(0) }
+            for i in 0..bytes.len() { s.file[at + i] = bytes[i] }
+        })
+    }
+    fn flush() fails { platform.Lost } { () }
+}
+
+pub layer platform.Registry.Pc(move p: std.sync.Shared<std.sync.Mutex<Pc>>): platform.Registry needs { std.tasks.Tasks } {
+    defer drop_pc(move p)
+
+    fn unlocked() -> bool { std.sync.Shared.with_mutex(p, { mut s => s.unlocked }) }
+    fn user() -> Vec<u8> fails { platform.Why } {
+        let last = std.sync.Shared.with_mutex(p, { mut s => s.user })
+        [1, 1, 0, 0, 0, 0, 0, last, 18, 0, 0, 0]
+    }
+    fn managed(_t: core.Tweak) -> bool fails { platform.Why } { std.sync.Shared.with_mutex(p, { mut s => s.managed }) }
+    fn contrast() -> bool fails { platform.Why } { std.sync.Shared.with_mutex(p, { mut s => s.contrast }) }
+    fn read(t: core.Tweak, spot: u64) -> Option<core.Value> fails { platform.Why } {
+        if std.sync.Shared.with_mutex(p, { mut s => s.is_missing }) { fail platform.Why.Missing }
+        if !touch(p) { fail platform.Why.Unreadable }
+        std.sync.Shared.with_mutex(p, { mut s => s.values[tweak_place(t) * 3 + spot].clone() })
+    }
+    fn write(t: core.Tweak, spot: u64, v: Option<core.Value>) fails { platform.Why } {
+        if !touch(p) { fail platform.Why.Unwritable }
+        std.sync.Shared.with_mutex(p, { mut s =>
+            if s.writes == 0 { s.cut = s.file.clone() }
+            s.writes += 1
+            s.values[tweak_place(t) * 3 + spot] = v.clone()
+        })
+    }
+    fn flush(_t: core.Tweak) fails { platform.Why } { if !touch(p) { fail platform.Why.Unwritable } }
+    fn announce(t: core.Tweak, _now: Vec<Option<core.Value>>) -> core.See { t.see() }
+}
+
+pub layer platform.Machine.Pc(move p: std.sync.Shared<std.sync.Mutex<Pc>>): platform.Machine {
+    defer drop_pc(move p)
+
+    fn elevated() -> bool fails { platform.Unreadable } { std.sync.Shared.with_mutex(p, { mut s => s.elevated }) }
+    fn running() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn pending() -> Vec<platform.Target> fails { platform.Unreadable } { [] }
+    fn sync_roots() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn lineage(_dir: str) -> Vec<platform.FileId> fails { platform.Fault } { [] }
+    fn ticks_ms() -> u64 { 0 }
+}

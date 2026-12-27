@@ -112,7 +112,9 @@ priv fn sample_done(places: [bool; 6] = ALL) -> platform.Done {
 /// The report of a build that can delete.
 priv fn sample_report() -> app.Report { app.Report { is_locked: false, ..app.Report.new(sample_preview()) } }
 
+priv const SAMPLE_TUNED: [Option<platform.Status>; 4] = [.Some(.On), .Some(.Off), .Some(.Damaged), .Some(.Skipped { why: .Record })]
+
 /// The first screen after a scan that found the sample.
 priv fn sample_state() -> app.State {
-    app.State { screen: .Clean, is_busy: false, found: sample_report().found, ..app.State.new() }
+    app.State { screen: .Clean, is_busy: false, found: sample_report().found, tuned: SAMPLE_TUNED, ..app.State.new() }
 }

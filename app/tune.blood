@@ -1,0 +1,238 @@
+/// What the window knows about the settings, and what it says about them.
+namespace app
+
+pub const TWEAK_COUNT: u64 = 4
+/// In the order of the tab.
+pub const TWEAKS: [core.Tweak; 4] = [.Extensions, .Hidden, .Dark, .Mouse]
+priv const TWEAK_NAMES: [str; 4] = ["mostrar extensiones de archivo", "mostrar archivos ocultos", "modo oscuro", "mouse sin aceleración"]
+
+pub fn tweak_name(place: u64) -> str { TWEAK_NAMES[place].clone() }
+
+priv fn tweak_place(t: core.Tweak) -> u64 { match t { .Extensions => 0, .Hidden => 1, .Dark => 2, .Mouse => 3 } }
+
+/// What the worker was asked to do to the settings, by place in `TWEAKS`.
+@derive(Copy, Eq, Show)
+pub enum Job {
+    Look
+    On(u64)
+    Undo(u64)
+    /// The two answers to a conflict.
+    Restore(u64)
+    Keep(u64)
+    /// All the damaged ones, each named on the screen.
+    Forget
+    Ask
+    Renounce
+}
+
+/// Whether the screen is a question about the settings.
+pub fn State.is_asking(s: app.State) -> bool {
+    s.screen is .Settle { .. } || s.screen is .Keep { .. } || s.screen is .Forget || s.screen is .Renounce
+}
+
+/// What the row of the setting at `place` does, if anything.
+pub fn State.job_of(s: app.State, place: u64) -> Option<app.Job> {
+    match s.tuned[place] {
+        .Some(.Off) => .Some(.On(place))
+        .Some(.On) | .Some(.Open) | .Some(.Stuck) => .Some(.Undo(place))
+        _ => .None
+    }
+}
+
+/// Whether the worker is changing the setting at `place`.
+pub fn State.is_changing(s: app.State, place: u64) -> bool {
+    s.is_busy && match s.job {
+        .On(ix) | .Undo(ix) | .Restore(ix) | .Keep(ix) => ix == place
+        .Forget => s.tuned[place] == .Some(platform.Status.Damaged)
+        .Look | .Ask | .Renounce => false
+    }
+}
+
+/// Gives the worker a job on the settings, on their tab.
+pub fn State.tune(mut s: app.State, job: app.Job) {
+    if s.is_busy { return }
+    s.job = job
+    s.begin(.Tune)
+}
+
+pub struct Setup {
+    pub is_read: bool = false
+    pub is_locked: bool = false
+    /// What came of the last change of each setting, and of all of them.
+    pub notes: Vec<str> = ["", "", "", ""]
+    pub note: str = ""
+    /// The values that a conflict is about: the answer holds only for them.
+    pub now: Vec<Option<core.Value>> = []
+    /// Proof that the refused file was asked about.
+    priv reset: Option<platform.Reset> = .None
+}
+
+/// What the worker has to do for `job`. Without its proof a question is asked again.
+pub fn Setup.task(mut s: app.Setup, job: app.Job, states: [Option<platform.Status>; 4]) -> app.Task {
+    if !(job is .Look) { s.note = "" }
+    match job {
+        .Look => .Look
+        .On(ix) => .On(TWEAKS[ix])
+        .Undo(ix) => .Undo { t: TWEAKS[ix], answer: .None }
+        .Restore(ix) => .Undo { t: TWEAKS[ix], answer: .Some(platform.Answer { keep: false, seen: std.mem.take(mut s.now) }) }
+        .Keep(ix) => .Undo { t: TWEAKS[ix], answer: .Some(platform.Answer { keep: true, seen: std.mem.take(mut s.now) }) }
+        .Forget => .Forget([TWEAKS[ix] for ix in app.damaged(states)])
+        .Ask => .Ask
+        .Renounce => match std.mem.take(mut s.reset) {
+            .Some(r) => .Renounce(r)
+            .None => .Ask
+        }
+    }
+}
+
+/// Places of the settings whose earlier value is lost.
+pub fn damaged(states: [Option<platform.Status>; 4]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for ix in 0..TWEAK_COUNT { if states[ix] == .Some(platform.Status.Damaged) { out.push(ix) } }
+    out
+}
+
+/// Whether the file of records may be refused as a whole. Only the platform knows, when asked.
+pub fn is_refused(states: [Option<platform.Status>; 4]) -> bool {
+    for s in states { if s == .Some(platform.Status.Skipped { why: .Record }) { return true } }
+    false
+}
+
+/// Takes the answer to the job of `s` and says what came of it. A question changes the screen.
+pub fn Setup.take(mut u: app.Setup, mut s: app.State, move news: app.Tuned) {
+    let before = s.tuned
+    for ix in 0..TWEAK_COUNT { s.tuned[ix] = if ix < news.states.len() { .Some(news.states[ix]) } else { .None } }
+    // A note is about the state it was written for.
+    for ix in 0..TWEAK_COUNT { if s.tuned[ix] != before[ix] { u.notes[ix] = "" } }
+    u.is_read = true
+    u.is_locked = news.is_locked
+    for r in news.recovered {
+        let (t, status) = r
+        u.notes[app.tweak_place(t)] = app.recovered_text(status)
+    }
+    let place: Option<u64> = match s.job {
+        .On(ix) | .Undo(ix) | .Restore(ix) | .Keep(ix) => .Some(ix)
+        .Look | .Forget | .Ask | .Renounce => .None
+    }
+    match move news.end {
+        .Looked => {}
+        .Turned(see) => if place is .Some(ix) { u.notes[ix] = app.see_text(see) }
+        .Restored(see) => if place is .Some(ix) { u.notes[ix] = "volvió a como estaba antes. ${app.see_text(see)}" }
+        .Kept => if place is .Some(ix) { u.notes[ix] = "quedó como estaba ahora. el valor anterior se olvidó." }
+        .Conflict(now) => if place is .Some(ix) {
+            s.screen = .Settle { place: ix, can_restore: app.can_restore(TWEAKS[ix], now) }
+            u.now = move now
+        }
+        .Forgot(failed) => {
+            for ix in app.damaged(before) { u.notes[ix] = "el valor anterior se olvidó. windows quedó como está." }
+            for f in failed {
+                let (t, why) = f
+                u.notes[app.tweak_place(t)] = app.failed_text(why)
+            }
+        }
+        .Asked(r) => {
+            u.reset = .Some(r)
+            s.screen = .Renounce
+        }
+        .Renounced => u.note = "el registro de ajustes se vació. falta confirmar que se olviden los valores anteriores."
+        .Failed(why) => if place is .Some(ix) { u.notes[ix] = app.failed_text(why) } else { u.note = app.failed_text(why) }
+    }
+}
+
+/// ezcleaner never overwrites a value that it could not put back.
+priv fn can_restore(t: core.Tweak, now: Vec<Option<core.Value>>) -> bool {
+    let spots = t.spots()
+    for i in 0..spots.len() { if i >= now.len() || !spots[i].permits(now[i]) { return false } }
+    true
+}
+
+/// "sí", "no", or a mark when that is not known.
+pub fn state_word(s: Option<platform.Status>) -> str {
+    match s {
+        .Some(.On) | .Some(.Already) => "sí"
+        .Some(.Off) => "no"
+        _ => "?"
+    }
+}
+
+/// What a row says besides its word. Nothing about a setting that is just off.
+pub fn state_text(s: platform.Status) -> str {
+    match s {
+        .Off => ""
+        .Already => "ya estaba así: no lo cambió ezcleaner."
+        .On => "lo activó ezcleaner. tocalo para deshacer."
+        .Open => "un cambio quedó a medias. tocalo para deshacer."
+        // Also when only one of its two records is damaged.
+        .Stuck => "el último cambio quedó sin confirmar. tocalo para deshacer."
+        .Damaged => "su registro está dañado: puede haberse perdido el valor anterior."
+        .Skipped { why } => "no se toca: ${app.why_text(why)}"
+    }
+}
+
+pub fn why_text(why: platform.Why) -> str {
+    match why {
+        .Locked => "esta versión de prueba no cambia ajustes."
+        .Elevated => "ezcleaner está abierto como administrador."
+        .Policy => "lo decide una política de windows."
+        .Contrast => "hay un tema de contraste activo."
+        .Missing => "este windows no tiene ese ajuste."
+        .Unexpected => "tiene un valor que ezcleaner no conoce."
+        .Unreadable => "windows no lo dejó leer."
+        .Unwritable => "windows no lo dejó cambiar."
+        .Record => "no se pudo leer o guardar el registro de ajustes. probá cerrar ezcleaner y volver a abrirlo."
+        .Damaged => "su registro está dañado."
+        .AnotherUser => "su registro es de otro usuario de windows."
+        .Already => "ya no hacía falta."
+        .Unfinished => "antes hay que deshacer otro cambio."
+        .Changed => "otro programa lo cambió al mismo tiempo."
+        .Ticket => "la pregunta venció. empezá de nuevo."
+    }
+}
+
+/// After a failure only the state of the row says how the setting is now.
+pub fn failed_text(why: platform.Why) -> str {
+    if why is .Locked { return "no se cambió nada: ${app.why_text(why)}" }
+    "no se completó: ${app.why_text(why)}"
+}
+
+/// What the user does to see a change.
+pub fn see_text(see: core.See) -> str {
+    match see {
+        .Now => "ya está en uso."
+        .NewWindow => "para verlo, abrí otra ventana del explorador o cerrá sesión."
+        .Reopen => "si un programa sigue igual, cerralo y abrilo."
+        .SignOut => "para verlo, cerrá sesión y volvé a entrar."
+    }
+}
+
+/// How the start of the app left a change that was cut short.
+priv fn recovered_text(s: platform.Status) -> str {
+    match s {
+        .Off | .Already => "un cambio había quedado a medias: volvió a como estaba antes. si no se ve, cerrá sesión."
+        .Skipped { why } => "un cambio quedó a medias y sigue así: ${app.why_text(why)}"
+        .On | .Open | .Stuck | .Damaged => ""
+    }
+}
+
+/// Every value of the setting at `place`: what it is now, and what ezcleaner puts there.
+pub fn value_lines(place: u64, now: Vec<Option<core.Value>>) -> Vec<str> {
+    let spots = TWEAKS[place].spots()
+    [
+        "${spots[i].name}: ${app.value_text(now[i])}. ezcleaner pone ${app.value_text(.Some(spots[i].on.clone()))}."
+        for i in 0..std.num.min(spots.len(), now.len())
+    ]
+}
+
+/// A value of Windows, told apart from any other. The usual ones read as numbers.
+pub fn value_text(v: Option<core.Value>) -> str {
+    let .Some(x) = v else { return "sin valor" }
+    if core.number(v) is .Some(n) { return "${n}" }
+    if x.kind == 4 && x.data.len() == 4 {
+        return "${x.data[0].to_u32() | x.data[1].to_u32() << 8 | x.data[2].to_u32() << 16 | x.data[3].to_u32() << 24}"
+    }
+    let text = "tipo ${x.kind}, ${x.data.len()} bytes"
+    for b in x.data { text = "${text} ${hex_digit(b >> 4)}${hex_digit(b & 15)}" }
+    text
+}
+
+priv fn hex_digit(n: u8) -> str { std.text.from_scalar(if n < 10 { 48 + n.to_u32() } else { 55 + n.to_u32() }) }

@@ -281,10 +281,14 @@ test "the slower first start of games is told before confirming, only when shade
     }
 }
 
-test "optimizar says that there is nothing yet and offers nothing" {
+test "a build without settings says so and offers nothing" {
     provide { Still } {
-        assert shows(waiting(.Tune), ["TODAVÍA NADA", "esta versión solo limpia archivos"])
-        assert tab_stops(.Tune) == TAB_COUNT
+        let d = waiting(.Clean)
+        d.app.send(.Open(.Tune), d.now_ns)
+        assert d.app.orders.len() == 1 && d.app.orders[0] is .Tune(.Look)
+        let answer = provide { app.Tuner.Absent } { app.tuned(.Look, []) }
+        hear(mut d, .Tuned(move answer))
+        assert shows(d, ["TODAVÍA NADA", "esta versión solo limpia archivos"]) && !words(d).contains("mouse")
     }
 }
 

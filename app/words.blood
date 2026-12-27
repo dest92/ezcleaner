@@ -131,6 +131,8 @@ pub const TEMP_IS_NEW: str = "temporales en 0 es normal: lo de menos de 7 días 
 /// For a build that cannot delete.
 pub const LOCKED_BEFORE: str = "esta versión de prueba no borra nada."
 pub const LOCKED_AFTER: str = "esta versión de prueba no borra nada: todo sigue en su lugar."
+/// For a build that cannot change settings.
+pub const LOCKED_TUNE: str = "esta versión de prueba no cambia ningún ajuste."
 pub const LOCKED_ROW: str = "esta versión no borra."
 
 /// The title and the explanation of what stopped everything.

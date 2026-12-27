@@ -2,7 +2,6 @@
 /// one order at a time and gets one answer to each; they share nothing else but progress.
 namespace app
 
-@derive(Copy)
 pub enum Order {
     /// Reads the marked places of `CATEGORIES`.
     Scan([bool; 6])
@@ -12,6 +11,7 @@ pub enum Order {
     /// The question to ask about a damaged journal.
     Mend
     Empty(platform.Reset)
+    Tune(app.Task)
 }
 
 pub enum News {
@@ -21,6 +21,7 @@ pub enum News {
     Damaged(platform.Reset)
     /// The journal is sound.
     Mended
+    Tuned(app.Tuned)
     Halted(app.Halt)
 }
 
@@ -64,9 +65,9 @@ pub fn Wire.release(move l: app.Wire) {
 pub fn Wire.stop(l: app.Wire, on: bool) { l.stops.store(on, .Release) }
 
 /// For the window. Returns false when the worker will never see the order.
-pub fn Wire.give(l: app.Wire, o: app.Order) -> bool {
-    match o { .Scan(_) | .Clean(_) => l.pace.with { mut p => p = app.Pace {} }, .Void | .Mend | .Empty(_) => {} }
-    l.orders.try_send(o) is .Ok(_)
+pub fn Wire.give(l: app.Wire, move o: app.Order) -> bool {
+    match o { .Scan(_) | .Clean(_) => l.pace.with { mut p => p = app.Pace {} }, .Void | .Mend | .Empty(_) | .Tune(_) => {} }
+    l.orders.try_send(move o) is .Ok(_)
 }
 
 pub fn Wire.hear(l: app.Wire) -> Option<app.News> {
@@ -87,7 +88,7 @@ pub fn Wire.hang_up(l: app.Wire) {
 /// The next order, or nothing once the window is gone. Waits without using the processor.
 pub fn Wire.next(l: app.Wire) -> Option<app.Order> {
     let order = try { l.orders.recv()? } catch { std.sync.ChannelClosed { .. } => return .None }
-    if l.orders.is_closed() { .None } else { .Some(order) }
+    if l.orders.is_closed() { .None } else { .Some(move order) }
 }
 
 pub fn Wire.tell(l: app.Wire, move news: app.News) { let _ = l.news.try_send(move news) }
@@ -109,18 +110,20 @@ priv fn Wire.go(l: app.Wire, done: u64) -> bool {
 }
 
 /// Carries out `first` and every order after it, until the window is gone.
-pub fn work(l: app.Wire, first: app.Order) needs { platform.Cleaner } {
-    let order = first
+pub fn work(l: app.Wire, move first: app.Order) needs { platform.Cleaner, app.Tuner } {
+    // Before anything else, as docs/settings.md asks: a change cut short is put back, once.
+    let recovered = app.Tuner.recover()
+    let order = move first
     while true {
-        app.obey(l, order)
+        app.obey(l, move order, mut recovered)
         let .Some(next) = l.next() else { return }
-        order = next
+        order = move next
     }
 }
 
-priv fn obey(l: app.Wire, order: app.Order) needs { platform.Cleaner } {
+priv fn obey(l: app.Wire, move order: app.Order, mut recovered: Vec<(core.Tweak, platform.Status)>) needs { platform.Cleaner, app.Tuner } {
     try {
-        match order {
+        match move order {
             .Scan(places) => {
                 let wanted: Vec<core.Category> = []
                 for ix in 0..CATEGORY_COUNT { if places[ix] { wanted.push(CATEGORIES[ix]) } }
@@ -130,6 +133,7 @@ priv fn obey(l: app.Wire, order: app.Order) needs { platform.Cleaner } {
             .Void => platform.Cleaner.cancel()
             .Mend => l.tell(app.examine())
             .Empty(r) => l.tell(app.empty(r))
+            .Tune(task) => l.tell(.Tuned(app.tuned(move task, std.mem.take(mut recovered))))
         }
     } catch { why => l.tell(.Halted(app.halt_of(why))) }
 }

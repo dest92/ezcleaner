@@ -24,6 +24,8 @@ priv const PATH_MAX_BYTES: u64 = 4096
 pub const LOCKED: bool = true
 /// How often the window looks at the work under way. At rest it never does.
 priv const WATCH_NS: u64 = 100_000_000
+/// The same while the settings are read or changed: that takes a moment, and someone waits for it.
+priv const TUNE_NS: u64 = 16_000_000
 
 priv fn load_fonts(mut r: ui.app.Runner<ui.app.Main, app.Msg>) needs { ui.WindowHost, app.Native } {
     let faces: [u8; 3] = [FACE_TITLE, FACE_BODY, FACE_BOLD]
@@ -77,7 +79,7 @@ priv fn animate(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.App, wire
         r.invalidate(ui.app.MAIN)
     }
     let now_ns = ui.WindowHost.now_ns()
-    let watch: Option<u64> = if a.state.is_busy { .Some(WATCH_NS) } else { .None }
+    let watch: Option<u64> = if a.state.is_busy { .Some(if app.tab_of(a.state.screen) is .Some(_) { TUNE_NS } else { WATCH_NS }) } else { .None }
     match pause(draws, a.pointer != pointer, a.motion.wait_ns(now_ns), sooner(a.state.guard.wait_ns(now_ns), watch)) {
         .None => {}
         .Frame(ns) => app.Native.wait_for_frame(ns)
@@ -140,8 +142,10 @@ priv fn sooner(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 /// something new to draw.
 priv fn attend(mut a: app.App, wire: app.Wire, now_ns: u64) -> bool {
     wire.stop(a.state.is_ending)
-    for order in a.orders { let _ = wire.give(order) }
-    a.orders.clear()
+    while !a.orders.is_empty() {
+        let next = a.orders.try_remove(0)
+        if move next is .Some(order) { let _ = wire.give(move order) }
+    }
     if !a.state.is_busy { return false }
     let pace = wire.now()
     let is_new = pace != a.pace
@@ -193,18 +197,18 @@ priv fn serve(wire: app.Wire) needs { platform.Windows, std.sys.Clock, std.sys.R
     while true {
         let .Some(order) = wire.next() else { return }
         if order is .Void { continue }
-        try { app.open_and_work(wire, order)? } catch { why => wire.tell(.Halted(app.unmended(why))) }
+        try { app.open_and_work(wire, move order)? } catch { why => wire.tell(.Halted(app.unmended(why))) }
     }
 }
 
-priv fn open_and_work(wire: app.Wire, first: app.Order) needs { platform.Windows, std.sys.Clock, std.sys.Random } fails { platform.Stop } {
+priv fn open_and_work(wire: app.Wire, move first: app.Order) needs { platform.Windows, std.sys.Clock, std.sys.Random } fails { platform.Stop } {
     // Before looking for the journal: a file made by an administrator would be refused ever after.
     let elevated = try { platform.Machine.elevated()? } catch { platform.Unreadable { .. } => true }
     if elevated { fail platform.Stop.Elevated }
     let root = core.Root { base: .Local, parts: [] }
     let local = try { platform.roots()?.path(root) } catch { platform.NoFolder { .. } => .None }
     let .Some(home) = local else { fail platform.Stop.Journal }
-    provide { platform.Store.Win(home), platform.Fence.Shut, platform.Engine.Win, platform.Cleaner.Live } { app.work(wire, first) }
+    provide { platform.Store.Win(home), platform.Fence.Shut, platform.Engine.Win, platform.Cleaner.Live, app.Tuner.Absent } { app.work(wire, move first) }
 }
 
 pub fn main() -> u8 {

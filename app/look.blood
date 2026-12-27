@@ -47,6 +47,7 @@ pub struct Textures {
     /// The wear in two halves, to draw only what lies over a text. More pieces cost memory.
     pub wear: [ui.ImageId; 2] = [ui.ImageId.none(); 2]
     pub hatch: ui.ImageId = ui.ImageId.none()
+    pub chip: ui.ImageId = ui.ImageId.none()
     pub mark: ui.ImageId = ui.ImageId.none()
 }
 
@@ -120,10 +121,15 @@ pub fn wrapped(text: str, room: u64) -> Vec<str> {
     let rest = text.clone()
     while !rest.is_empty() {
         let (line, after) = app.wrap_at(rest, room)
-        // A word longer than the line is cut: every turn takes something, and nothing is lost.
+        // A word longer than the line is cut, and the text goes on after its last piece.
         if line.is_empty() {
-            lines.append_move(app.cut(rest, room))
-            break
+            let word = rest.split(" ")[0].clone()
+            let after = if word.len() < rest.len() { rest[word.len() + 1..rest.len()].clone() } else { "" }
+            let pieces = app.cut(word, room)
+            let last = if pieces.len() > 1 && !after.is_empty() { pieces.pop() ?? "" } else { "" }
+            lines.append_move(move pieces)
+            rest = if last.is_empty() { after } else { "${last} ${after}" }
+            continue
         }
         lines.push(line)
         rest = after

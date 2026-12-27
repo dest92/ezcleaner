@@ -10,6 +10,8 @@ pub struct App {
     pub fit: app.Fit = app.Fit {}
     /// Progress of the work under way.
     pub pace: app.Pace = app.Pace {}
+    /// The settings.
+    pub setup: app.Setup = app.Setup {}
     /// For the worker, in order.
     pub orders: Vec<app.Order> = []
     /// Proof that the damaged journal was asked about.
@@ -74,6 +76,7 @@ priv fn App.order(mut a: app.App, from: app.Screen) {
             .None => a.halt(.Ticket)
         }
         .Halt(_) => a.orders.push(.Mend)
+        .Tune => a.orders.push(.Tune(a.setup.task(a.state.job, a.state.tuned)))
         _ => {}
     }
     a.reset = .None
@@ -109,6 +112,7 @@ pub fn App.hear(mut a: app.App, move news: app.News, now_ns: u64) {
             a.state.is_ending = was_ended
             a.order(before.screen)
         }
+        .Tuned(tuned) => a.setup.take(mut a.state, move tuned)
         .Halted(why) => a.halt(why)
     }
     a.state.mind(before.screen, now_ns)

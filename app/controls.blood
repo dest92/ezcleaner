@@ -16,7 +16,8 @@ priv fn action(mut v: ui.View<app.Msg>, label: str, enabled: bool, msg: app.Msg)
     let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), font: app.font(FACE_BODY, 13.0, 20.0) })
     if enabled {
         v.button_box("action", label, .Fill, .Fill, hidden, msg)
-        if msg is .Clean || msg is .Empty || msg is .DeleteExtra { v.on_input(|move e| guarded(move e)) }
+        if msg is .Clean || msg is .Empty || msg is .Accept || msg is .DeleteExtra { v.on_input(|move e| guarded(move e)) }
+        if msg is .Flip(_) { v.on_input(|move e| once(move e)) }
     } else {
         v.text_box("action", label, .Fill, .Fill, hidden)
         v.describe(ui.DISABLED, "")
@@ -42,6 +43,14 @@ priv fn guarded(move e: ui.InputEvent) -> ui.Reply<app.Msg> {
         .Cancel => .Send(.Release { inside: false })
         .Key { key: .Enter, repeat } => .Send(.Strike { at_ns: e.time_ns, repeat })
         .Key { key: .Space, repeat } => .Send(.Strike { at_ns: e.time_ns, repeat })
+        _ => .Pass
+    }
+}
+
+/// A key held down on a setting changes it once, not back and forth.
+priv fn once(move e: ui.InputEvent) -> ui.Reply<app.Msg> {
+    match e.kind {
+        .Key { key: .Enter, repeat: true } | .Key { key: .Space, repeat: true } => .Take
         _ => .Pass
     }
 }
@@ -123,12 +132,12 @@ pub fn link(mut v: ui.View<app.Msg>, a: app.App, key: str, text: str, label: str
 /// Id of `link` `key` inside the scope being drawn.
 pub fn link_id(v: ui.View<app.Msg>, key: str) -> ui.Id { v.scope_id().child(key).child("action") }
 
-/// A row that is one switch, `h` tall. `face` draws it and gets how lit it is.
-pub fn row_switch(mut v: ui.View<app.Msg>, a: app.App, key: str, h: f32, label: str, checked: bool, msg: app.Msg, face: |mut ui.View<app.Msg>, f32| -> ()) {
+/// A row that is one switch, `h` tall, or only text when it is not `enabled`. `face` draws it and gets how lit it is.
+pub fn row_switch(mut v: ui.View<app.Msg>, a: app.App, key: str, h: f32, label: str, checked: bool, msg: app.Msg, enabled: bool, face: |mut ui.View<app.Msg>, f32| -> ()) {
     v.stack(key, ui.Box { h: .Fixed { pt: h } }) { mut v =>
         let lit = a.motion.lit(action_id(v))
-        app.action(mut v, label, true, msg)
-        v.describe_switch(checked)
+        app.action(mut v, label, enabled, msg)
+        if enabled { v.describe_switch(checked) }
         v.row("face", ui.Box { h: .Fill, gap: 14.0, align: .Center, style: app.ring(mut v) }) { mut v =>
             v.decorative()
             face(mut v, lit)

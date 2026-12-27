@@ -32,6 +32,10 @@ priv fn page(mut v: ui.View<app.Msg>, a: app.App) {
             .Review => app.files(mut v, a, "QUÉ SE BORRA")
             .Detail => app.files(mut v, a, "QUÉ PASÓ")
             .Tune => app.tune(mut v, a)
+            .Settle { place, can_restore } => app.settle(mut v, a, place, can_restore)
+            .Keep { place, .. } => app.keep(mut v, a, place)
+            .Forget => app.forget(mut v, a)
+            .Renounce => app.renounce(mut v, a)
             .Advanced => app.advanced(mut v, a)
             .Warn { extra, agreed } => app.warn(mut v, a, extra, agreed)
         }
@@ -51,6 +55,10 @@ pub fn screen_key(screen: app.Screen) -> str {
         .Review => "review"
         .Detail => "detail"
         .Tune => "tune"
+        .Settle { .. } => "settle"
+        .Keep { .. } => "keep"
+        .Forget => "forget"
+        .Renounce => "renounce"
         .Advanced => "advanced"
         .Warn { .. } => "warn"
     }
@@ -130,7 +138,7 @@ priv fn clean(mut v: ui.View<app.Msg>, a: app.App) {
     let moving = a.motion.value(TOTAL)
     let counted = if moving == app.in_mb(total) { app.amount_text(total) } else { app.size_text(std.f32.round(moving).to_u64() * 1_000_000) }
     app.overview(mut v, a, counted, if total.files == 0 { SOFT } else { RED }, "para borrar.", "tus archivos personales no se tocan.", a.report.note(a.state.picked))
-    app.actions(mut v, a, a.tex.stamp_red, "borrar ${app.amount_text(total)}", total.files > 0, .AskClean, "ver archivos", .ShowFiles)
+    app.actions(mut v, a, a.tex.stamp_red, "borrar ${app.amount_text(total)}", total.files > 0 && !a.state.is_busy, .AskClean, "ver archivos", .ShowFiles)
 }
 
 /// The first screen above its footer: a large number, a promise, the categories and a note.
@@ -172,7 +180,7 @@ priv fn category(mut v: ui.View<app.Msg>, a: app.App, ix: u64, h: f32) {
     let size = app.amount_text(found)
     let why = if found.files == 0 { a.report.why_empty(ix) } else { "" }
     let label = if why.is_empty() { "${name}, ${size}" } else { "${name}, ${size}, ${why}" }
-    app.row_switch(mut v, a, "category-${ix}", h, label, picked, .Pick(ix)) { mut v, lit =>
+    app.row_switch(mut v, a, "category-${ix}", h, label, picked, .Pick(ix), true) { mut v, lit =>
         let ink = if picked { app.blend(INK, INK_LIT, lit) } else { app.blend(SOFT, INK, lit) }
         app.tick_box(mut v, picked, if picked { a.motion.stamp_scale(TICK + ix) } else { 1.0 })
         v.row("name", app.fixed(a.fit.name_w(), 22.0)) { mut v => app.write(mut v, "text", name, ink) }
@@ -247,11 +255,6 @@ priv fn question(mut v: ui.View<app.Msg>, tex: app.Textures, total: str) {
             v.text_box("mark", "?", .Hug, .Fixed { pt: 52.0 }, ink)
         }
     }
-}
-
-/// What is true today: nothing to change yet.
-priv fn tune(mut v: ui.View<app.Msg>, a: app.App) {
-    app.message(mut v, a, "TODAVÍA NADA", "esta versión solo limpia archivos: no lee ni cambia ningún ajuste de windows.")
 }
 
 /// A title and a paragraph.

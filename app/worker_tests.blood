@@ -8,7 +8,7 @@ priv fn seen(w: std.sync.Shared<std.sync.Mutex<World>>) -> World { std.sync.Shar
 /// The worker of the app with `platform.Cleaner.Script` in place of the engine.
 priv fn scripted(wire: app.Wire, move w: std.sync.Shared<std.sync.Mutex<World>>, p: Proofs) needs { std.tasks.Tasks } {
     let .Some(first) = wire.next() else { drop_world(move w); return }
-    provide { platform.Cleaner.Script(move w, p) } { app.work(wire, first) }
+    provide { platform.Cleaner.Script(move w, p), app.Tuner.Absent } { app.work(wire, move first) }
 }
 
 /// Turns of the loop of the window, without the window, until the worker owes nothing.

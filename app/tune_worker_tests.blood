@@ -1,0 +1,137 @@
+/// The settings on the real worker thread, over a slow or frozen registry.
+namespace app
+
+/// The worker with the real settings API over `p`.
+priv fn tuning(wire: app.Wire, move w: std.sync.Shared<std.sync.Mutex<World>>, move p: std.sync.Shared<std.sync.Mutex<Pc>>, proofs: Proofs) needs { std.tasks.Tasks, std.sys.Random } {
+    let .Some(first) = wire.next() else {
+        drop_world(move w)
+        drop_pc(move p)
+        return
+    }
+    provide {
+        platform.Cleaner.Script(move w, proofs)
+        platform.Store.Pc(p.share()), platform.Registry.Pc(p.share()), platform.Machine.Pc(p.share()), platform.SettingsReset.Live, app.Tuner.Live
+    } { app.work(wire, move first) }
+    drop_pc(move p)
+}
+
+priv fn ops_of(p: std.sync.Shared<std.sync.Mutex<Pc>>) -> u64 { std.sync.Shared.with_mutex(p, { mut s => s.ops }) }
+
+/// Every operation on the registry takes this long from now on.
+priv fn slow(p: std.sync.Shared<std.sync.Mutex<Pc>>, ms: u64) { std.sync.Shared.with_mutex(p, { mut s => s.ops = 0; s.step_ms = ms }) }
+
+test "a registry that takes long never holds the window, neither to read nor to change" {
+    provide { Native, Still, std.tasks.PoolTasks, ui.WindowHost } {
+        let w = world(World { steps: 1 })
+        let p = pc()
+        let wire = app.Wire.new()
+        let proofs = proofs()
+        scope {
+            let t = fork { tuning(wire, w.share(), p.share(), proofs) }
+            let a = app.App.new()
+            let _ = wait_for(mut a, wire)
+            slow(p, 20)
+            for msg in [app.Msg.Open(.Tune), .Flip(3)] {
+                a.send(msg, OPENED)
+                let turns: u64 = 0
+                let worst: u64 = 0
+                while a.state.is_busy {
+                    let start = ui.WindowHost.now_ns()
+                    let _ = attend(mut a, wire, OPENED)
+                    // It can still be used, and refuses a second change.
+                    if a.state.is_busy { a.send(.Flip(0), OPENED) }
+                    worst = std.num.max(worst, ui.WindowHost.now_ns() - start)
+                    Native.wait_plain(2 * MS)
+                    turns += 1
+                    assert turns < 5_000
+                }
+                assert turns > 10 && worst < 20 * MS
+            }
+            slow(p, 0)
+            assert a.state.tuned[3] == .Some(platform.Status.On) && a.state.tuned[0] == .Some(platform.Status.Off)
+            wire.hang_up()
+            t.join_ok()
+        }
+        wire.release()
+        drop_world(move w)
+        drop_pc(move p)
+    }
+}
+
+test "closing at any moment of a change ends it whole, and the next start finds it sound" {
+    provide { Native, Still, std.tasks.PoolTasks, ui.WindowHost } {
+        let proofs = proofs()
+        for undoes in [false, true] {
+            // From before its first operation to after its last one.
+            for at in 0..18u64 {
+                let w = world(World { steps: 1 })
+                let p = pc()
+                let before = values_of(p)
+                let wire = app.Wire.new()
+                scope {
+                    let t = fork { tuning(wire, w.share(), p.share(), proofs) }
+                    let a = app.App.new()
+                    let _ = wait_for(mut a, wire)
+                    a.send(.Open(.Tune), OPENED)
+                    let _ = wait_for(mut a, wire)
+                    if undoes {
+                        a.send(.Flip(2), OPENED)
+                        let _ = wait_for(mut a, wire)
+                    }
+                    slow(p, 2)
+                    a.send(.Flip(2), OPENED)
+                    let _ = attend(mut a, wire, OPENED)
+                    let turns: u64 = 0
+                    while ops_of(p) < at && a.state.is_busy && turns < 2_000 { let _ = attend(mut a, wire, OPENED); Native.wait_plain(MS / 2); turns += 1 }
+                    let start = ui.WindowHost.now_ns()
+                    wire.hang_up()
+                    t.join_ok()
+                    assert ui.WindowHost.now_ns() - start < 1_000 * MS
+                }
+                wire.release()
+                slow(p, 0)
+                // An order that the worker had not taken yet is not carried out at all.
+                let now = provide { platform.Store.Pc(p.share()), platform.Registry.Pc(p.share()), platform.Machine.Pc(p.share()) } {
+                    assert platform.recover().is_empty()
+                    platform.tweak_status(.Dark)
+                }
+                if now is .On { assert values_of(p)[6] == dword(0) && values_of(p)[7] == dword(0) } else { assert now is .Off && values_of(p) == before }
+                if at > 0 { assert (now is .Off) == undoes }
+                drop_world(move w)
+                drop_pc(move p)
+            }
+        }
+    }
+}
+
+test "the worker looks for a change cut short before anything else, once" {
+    provide { Native, Still, std.tasks.PoolTasks } {
+        for unlocked in [true, false] {
+            let w = world(World { steps: 1 })
+            let p = pc()
+            provide { platform.Store.Pc(p.share()), platform.Registry.Pc(p.share()), platform.Machine.Pc(p.share()) } {
+                try { let _ = platform.turn_on(.Hidden)? } catch { _ => { assert false } }
+            }
+            std.sync.Shared.with_mutex(p, { mut s => s.file = s.cut.clone(); s.unlocked = unlocked })
+            let wrote = written(p)
+            let wire = app.Wire.new()
+            let proofs = proofs()
+            scope {
+                let t = fork { tuning(wire, w.share(), p.share(), proofs) }
+                let a = app.App.new()
+                let _ = wait_for(mut a, wire)
+                // Before the tab was ever opened.
+                assert (values_of(p)[3] is .None) == unlocked && (written(p) == wrote) == !unlocked
+                a.send(.Open(.Tune), OPENED)
+                let _ = wait_for(mut a, wire)
+                assert a.setup.notes[1].starts_with("un cambio") && a.setup.is_locked == !unlocked
+                assert a.state.tuned[1] == .Some(if unlocked { platform.Status.Off } else { .Open })
+                wire.hang_up()
+                t.join_ok()
+            }
+            wire.release()
+            drop_world(move w)
+            drop_pc(move p)
+        }
+    }
+}

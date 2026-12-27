@@ -1,0 +1,110 @@
+/// The screens of the settings: the tab, and the questions it can lead to.
+namespace app
+
+/// The settings and what is true of each. Nothing here waits: the worker reads them.
+pub fn tune(mut v: ui.View<app.Msg>, a: app.App) {
+    let u = a.setup
+    if u.is_read && a.state.tuned[0] is .None {
+        app.message(mut v, a, "TODAVÍA NADA", "esta versión solo limpia archivos: no lee ni cambia ningún ajuste de windows.")
+        return
+    }
+    let room = a.fit.line_chars()
+    v.col("body", app.body(mut v, a)) { mut v => app.rest(mut v, a, 28.0, 0.0) { mut v =>
+        app.section(mut v, "settings", "ajustes")
+        if u.is_locked { app.paragraph(mut v, "locked", LOCKED_TUNE, app.color(INK), room) }
+        v.spacer("gap", .Fill, .Fixed { pt: 4.0 })
+        for ix in 0..TWEAK_COUNT { app.setting(mut v, a, ix) }
+        v.spacer("gap2", .Fill, .Fixed { pt: 12.0 })
+        app.paragraph(mut v, "note", u.note, app.color(INK), room)
+        let lost = app.damaged(a.state.tuned)
+        if !lost.is_empty() {
+            app.paragraph(mut v, "lost", "dañados: ${std.text.join([app.tweak_name(ix) for ix in lost], ", ")}. no se pueden cambiar hasta que confirmes olvidar su valor anterior.", app.color(SOFT), room)
+            app.link(mut v, a, "forget", "olvidar valores", "olvidar los valores anteriores", true, .AskForget)
+        }
+        if app.is_refused(a.state.tuned) {
+            app.paragraph(mut v, "refused", "sin leer el registro de ajustes no se puede cambiar ni deshacer nada.", app.color(SOFT), room)
+            app.link(mut v, a, "renounce", "vaciar registro", "vaciar el registro de ajustes", true, .AskRenounce)
+        }
+    } }
+}
+
+/// One setting. The whole row is its switch while there is something to do with it.
+priv fn setting(mut v: ui.View<app.Msg>, a: app.App, ix: u64) {
+    let name = app.tweak_name(ix)
+    let state = a.state.tuned[ix]
+    let is_changing = a.state.is_changing(ix)
+    let below = if is_changing { "cambiando." } else if state is .Some(s) { app.joined(app.state_text(s), a.setup.notes[ix]) } else { "leyendo." }
+    let word = app.state_word(state)
+    let lines = app.lines_of(below, setting_chars(a.fit))
+    let h = std.num.max(40.0, 32.0 + 19.0 * lines.to_f32())
+    let label = app.joined("${name}, ${word}.", below)
+    // It stays a control while the worker is busy, which refuses it, so the keyboard stays on it.
+    app.row_switch(mut v, a, "setting-${ix}", h, label, word == "sí", .Flip(ix), a.state.job_of(ix) is .Some(_)) { mut v, lit =>
+        v.col("words", ui.Box { h: .Fill, pad: ui.Insets { top: if lines == 0 { 9.0 } else { 5.0 } } }) { mut v =>
+            app.write(mut v, "name", name, app.blend(INK, INK_LIT, lit))
+            app.paragraph(mut v, "state", below, app.color(SOFT), setting_chars(a.fit), 19.0, 13.0)
+        }
+        app.chip(mut v, a.tex, word, a.motion.stamp_scale(CHIP + ix))
+    }
+}
+
+/// Characters beside the chip of a row.
+priv fn setting_chars(f: app.Fit) -> u64 { app.chars_in(f.content_w() - 62.0, 13.0) }
+
+/// "sí" on a chip of ink, or another word on paper.
+priv fn chip(mut v: ui.View<app.Msg>, tex: app.Textures, word: str, scale: f32) {
+    let is_on = word == "sí"
+    let ink = v.style(ui.Style { color: .Some(app.color(if is_on { BG } else { SOFT })), font: app.font(FACE_BOLD, 14.0, 22.0), text_align: .Some(.Center) })
+    let stamp = v.style(ui.Style { scale })
+    v.stack("chip", app.fixed(48.0, 26.0)) { mut v =>
+        if is_on { v.image_styled("ink", ui.Size { w: 48.0, h: 26.0 }, tex.chip, stamp) }
+        v.col("face", ui.Box { h: .Fill, justify: .Center }) { mut v => v.text_box("word", word, .Fill, .Fixed { pt: 22.0 }, ink) }
+    }
+}
+
+/// A question about the settings: what it is about, line by line, and what is given up.
+priv fn ask(mut v: ui.View<app.Msg>, a: app.App, title: str, about: Vec<str>, text: str, keep: bool) {
+    let room = a.fit.line_chars()
+    v.col("body", app.body(mut v, a)) { mut v =>
+        v.col("top", app.side(a, 36.0)) { mut v => app.headline(mut v, a, "title", title, app.color(INK), 44.0, 52.0) }
+        app.rest(mut v, a, 14.0, 0.0) { mut v =>
+            if a.setup.is_locked { app.paragraph(mut v, "locked", LOCKED_TUNE, app.color(INK), room) }
+            for ix in 0..about.len() { app.paragraph(mut v, "about-${ix}", about[ix], app.color(INK), room) }
+            v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
+            app.paragraph(mut v, "text", text, app.color(SOFT), room)
+            if keep { app.link(mut v, a, "keep", "dejarlo como está", "dejarlo como está", true, .AskKeep) }
+        }
+    }
+}
+
+/// Neither ours nor the earlier value: the user decides, about exactly what is shown.
+pub fn settle(mut v: ui.View<app.Msg>, a: app.App, place: u64, can_restore: bool) {
+    let about: Vec<str> = ["${app.tweak_name(place)}."]
+    about.append_move(app.value_lines(place, a.setup.now))
+    let text = if can_restore {
+        "alguien lo cambió después de ezcleaner. podés volver al valor de antes de ezcleaner, y se pierde el de ahora, o dejarlo como está."
+    } else {
+        "alguien lo cambió después de ezcleaner, y ese valor no se puede pisar porque no se podría volver a poner. podés dejarlo como está."
+    }
+    app.ask(mut v, a, "CAMBIÓ POR OTRO LADO", about, text, true)
+    app.actions(mut v, a, a.tex.stamp_red, "volver al de antes", can_restore, .Accept, "cancelar", .Back)
+}
+
+pub fn keep(mut v: ui.View<app.Msg>, a: app.App, place: u64) {
+    let about: Vec<str> = ["${app.tweak_name(place)}."]
+    about.append_move(app.value_lines(place, a.setup.now))
+    app.ask(mut v, a, "¿DEJARLO COMO ESTÁ?", about, "se pierde el valor que tenía antes de ezcleaner, y después no se puede deshacer.", false)
+    app.actions(mut v, a, a.tex.stamp_red, "dejarlo así", true, .Accept, "volver", .Back)
+}
+
+pub fn forget(mut v: ui.View<app.Msg>, a: app.App) {
+    let about: Vec<str> = ["${app.tweak_name(ix)}." for ix in app.damaged(a.state.tuned)]
+    app.ask(mut v, a, "¿OLVIDAR LO ANTERIOR?", about, "se pierde el valor que tenían antes de ezcleaner, y no se puede deshacer. windows queda como está, y después se pueden volver a cambiar.", false)
+    app.actions(mut v, a, a.tex.stamp_red, "olvidar", true, .Accept, "cancelar", .Back)
+}
+
+pub fn renounce(mut v: ui.View<app.Msg>, a: app.App) {
+    let about: Vec<str> = ["${app.tweak_name(ix)}." for ix in 0..TWEAK_COUNT]
+    app.ask(mut v, a, "¿VACIAR EL REGISTRO DE AJUSTES?", about, "ese registro guarda qué valor tenían antes de ezcleaner, y no se puede leer. al vaciarlo se pierden esos valores, y no se puede deshacer. windows queda como está.", false)
+    app.actions(mut v, a, a.tex.stamp_red, "vaciar registro", true, .Accept, "cancelar", .Back)
+}
