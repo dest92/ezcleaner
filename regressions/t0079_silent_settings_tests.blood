@@ -58,8 +58,8 @@ test "t0079 giving up a setting in a short file is damaged or done, wherever it 
     defer away(move p)
     assert turn(p, t) is .None
     let ends = [0u64, 0]
-    // The two writes and their flushes.
-    for step in 0..4u64 {
+    // The three writes and their flushes.
+    for step in 0..6u64 {
         for kept in 0..9u64 {
             let now = std.sync.Shared.with_mutex(p.desk, { mut s => s.now.clone() })
             let short: Vec<u8> = Vec.filled<u8>(700, 0)

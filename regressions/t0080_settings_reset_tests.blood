@@ -4,18 +4,12 @@ namespace regressions.settings
 
 /// Asks and confirms on one session. `.None` when it was reset.
 priv fn reset(p: Pc) -> Option<platform.Why> needs { std.sys.Random } {
-    let w = regressions.cleaner.world(regressions.cleaner.World {})
-    defer regressions.cleaner.release(move w)
     provide {
         platform.Store.Memory(p.disk.share())
         platform.Registry.Desk(p.desk.share(), p.disk.share())
         platform.Machine.Desk(p.desk.share())
-        std.sys.Random.Count(w.share())
-    } {
-        provide { platform.SettingsReset.Live } {
-            try { platform.SettingsReset.reset(platform.SettingsReset.damaged()?)?; .None } catch { why => .Some(why) }
-        }
-    }
+        platform.SettingsReset.Live
+    } { try { platform.SettingsReset.reset(platform.SettingsReset.damaged()?)?; .None } catch { why => .Some(why) } }
 }
 
 /// Every setting on, each from an earlier value, and the file as it is then.
@@ -230,6 +224,11 @@ test "t0080 the question is asked first, holds once, and only for what was asked
                 assert refusal(fourth) == .Some(.Record)
                 std.sync.Shared.with_mutex(w, { mut s => s.held = false })
                 assert file(q) == short
+                // The lock too.
+                let late = asked().get()?
+                std.sync.Shared.with_mutex(q.desk, { mut s => s.unlocked = false })
+                assert refusal(late) == .Some(.Locked) && file(q) == short
+                std.sync.Shared.with_mutex(q.desk, { mut s => s.unlocked = true })
                 // So is the file: one that is sound by now stays.
                 let fifth = asked().get()?
                 let whole = file(p)

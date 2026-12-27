@@ -267,17 +267,19 @@ pub layer SettingsReset.Live: SettingsReset needs { Store, Registry, Machine, st
         clear(desk)
         if !Registry.unlocked() { fail Why.Locked }
         not_high()?
-        let _ = refused_size()?
+        refused_whole()?
         let r = match draw() { .Some(t) => Reset { ticket: t }, .None => fail Why.Ticket }
         std.sync.Shared.with_mutex(desk, { mut d => d.reset = .Some(r) })
         r
     }
 
     fn reset(r: Reset) fails { Why } {
-        let ours = std.sync.Shared.with_mutex(desk, { mut d => d.reset == .Some(r) })
-        clear(desk)
-        if !ours { fail Why.Ticket }
+        // Any try uses it up.
+        let last = std.sync.Shared.with_mutex(desk, { mut d => std.mem.take(mut d.reset) })
+        if last != .Some(r) { fail Why.Ticket }
+        if !Registry.unlocked() { fail Why.Locked }
         not_high()?
-        empty_file()?
+        refused_whole()?
+        blank()?
     }
 }

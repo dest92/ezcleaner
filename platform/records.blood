@@ -134,31 +134,27 @@ priv fn reserve() needs { Store } fails { Why } {
     if load_records()?.is_empty() { keep_bytes(0, fresh_file().view_of())? }
 }
 
-/// Brings a short file to full size with zeros, which are damage.
-priv fn fill_up() needs { Store } fails { Why } {
+/// Makes a short file one of full size with nothing but zeros, so that every setting in it is
+/// damaged. The old bytes go first, while the file is still too short to be believed: a cut, or
+/// the new size, cannot bring one of its records back.
+priv fn blank() needs { Store } fails { Why } {
     let size = load_records()?.len()
-    if size < SETTINGS_BYTES { keep_bytes(size, Vec.filled<u8>(SETTINGS_BYTES - size, 0).view_of())? }
+    if size == SETTINGS_BYTES { return }
+    keep_bytes(0, Vec.filled<u8>(size, 0).view_of())?
+    keep_bytes(size, Vec.filled<u8>(SETTINGS_BYTES - size, 0).view_of())?
 }
 
-/// The size of a file that is refused as a whole: short, and not from a first write.
-priv fn refused_size() -> u64 needs { Store } fails { Why } {
+/// Fails unless the file is refused as a whole: short, and not from a first write.
+priv fn refused_whole() needs { Store } fails { Why } {
     let data = load_records()?
     if data.len() > SETTINGS_BYTES { fail Why.Record }
     // An empty file counts as the start of a first write.
     if data.len() == SETTINGS_BYTES || unreserved(data.view_of(), fresh_file().view_of()) { fail Why.Already }
-    data.len()
 }
 
-/// Leaves every setting damaged. The old bytes go first, while the file is still too short to
-/// be believed, so that a cut cannot bring one of its records back.
-priv fn empty_file() needs { Store } fails { Why } {
-    keep_bytes(0, Vec.filled<u8>(refused_size()?, 0).view_of())?
-    fill_up()?
-}
-
-/// Only what the user gave up is emptied. In a file that was short the others stay damaged.
+/// Only what the user gave up is emptied. In a file that was short all the others stay damaged.
 priv fn empty_slots(t: core.Tweak) needs { Store } fails { Why } {
-    fill_up()?
+    blank()?
     keep_bytes(tweak_code(t) * 2 * SLOT, fresh(t).view_of())?
 }
 
