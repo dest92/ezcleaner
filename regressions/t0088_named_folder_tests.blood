@@ -1,0 +1,98 @@
+/// t0088 (contract S02 and S03, engine-12): the folder that keeps everything from being cleaned is
+/// named, at the scan and at the clean, and only this user's sync roots count.
+namespace regressions.t0088
+
+/// `synced` is registered, `D:\denied` tells nothing, and the list itself may be unreadable.
+layer platform.Machine.Synced(synced: view Vec<str>, readable: bool): platform.Machine needs { platform.Machine } {
+    fn sync_roots() -> Vec<str> fails { platform.Unreadable } {
+        if !readable { fail platform.Unreadable {} }
+        [p.clone() for p in synced.view_of()]
+    }
+    fn lineage(dir: str) -> Vec<platform.FileId> fails { platform.Fault } {
+        if dir == "D:\\denied" { fail platform.Fault.Refused(.Denied) }
+        platform.Machine.lineage(dir)?
+    }
+    ..
+}
+
+/// The folders named, and whether the category was kept for them.
+priv fn named(synced: Vec<str>, readable: bool = true) -> (Vec<str>, bool) fails { platform.NoFolder, platform.Blocked } {
+    let nodes: Vec<regressions.scan.Node> = []
+    provide { platform.Disk.Script(nodes), platform.Folders.Script, std.sys.Clock.Script, platform.Machine.Script("", ""),
+        platform.Machine.Synced(synced, readable) } {
+        let r = platform.scan(platform.roots()?, [.Temp], { _p => true })?
+        (r.unplaced.clone(), r.skipped.len() == 1 && r.skipped[0].reason is .Personal)
+    }
+}
+
+test "t0088 the scan names every folder it could not determine, once and in order" {
+    let none: Vec<str> = []
+    // Its drive is there, so a folder that is only missing is no doubt.
+    assert named(["D:\\later\\papers"])? == (none.clone(), false)
+    assert named(["\\\\nas\\team", "D:\\later", "D:\\denied", "relative", "\\\\nas\\team"])?
+        == (["\\\\nas\\team", "D:\\denied", "relative"], true)
+    // Without the list there is no name to give, and it still keeps everything.
+    assert named([], false)? == (none.clone(), true)
+}
+
+/// Documents cannot be followed when the clean starts, and is fine again after the first folder.
+layer regressions.run.Plot.Back(papers: str, move w: std.sync.Shared<std.sync.Mutex<regressions.run.World>>): regressions.run.Plot {
+    defer regressions.run.release(move w)
+
+    fn preview() { std.sync.Shared.with_mutex(w, { mut s => s.documents = papers.clone() }) }
+    fn go(_n: u64) -> bool {
+        std.sync.Shared.with_mutex(w, { mut s => s.documents = "" })
+        true
+    }
+}
+
+@target(os: "windows")
+test "t0088 the clean names a folder that kept only a part" {
+    provide { std.sys.Host, regressions.run.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let y = regressions.run.yard(regressions.run.made(t.path(), "u")?)?
+        for f in ["Temp\\mine\\letter", "D3DSCache\\x"] { regressions.run.put("${y.path}\\AppData\\Local\\${f}")? }
+        let w = regressions.run.world(regressions.run.World {})
+        defer regressions.run.release(move w)
+        let d = regressions.journal.disk(regressions.journal.Disk {})
+        defer regressions.journal.release(move d)
+        let r: regressions.run.Ran = provide { regressions.run.Plot.Back("\\\\nas\\papers", w.share()) } {
+            regressions.run.clean(y, w, d, [.Temp, .Shader])
+        }
+        assert r.outcomes == [platform.Outcome.Skipped(.Personal), platform.Outcome.Removed]
+        assert r.unplaced == ["\\\\nas\\papers"]
+    }
+}
+
+priv const ME: str = "S-1-5-21-10-20-30-1001"
+
+/// One value of `UserSyncRoots`, a string unless told.
+priv fn tree(name: str, path: str, kind: u64 = 1) -> Option<str> fails { platform.Unreadable } {
+    let data: Vec<u8> = []
+    for unit in std.utf16.utf8_to_utf16(path) {
+        data.push((unit & 0xFF).to_u8())
+        data.push((unit >> 8).to_u8())
+    }
+    platform.user_tree(std.utf16.utf8_to_utf16(name).view_of(), ME, kind, data.view_of())?
+}
+
+test "t0088 only the values of this user are sync roots, and one that names nobody is a doubt" {
+    assert tree(ME, "C:\\Sync")? == .Some("C:\\Sync") && tree("s-1-5-21-10-20-30-1001", "C:\\Sync")? == .Some("C:\\Sync")
+    // Longer, shorter, another machine, and what others wrote badly.
+    for other in ["${ME}0", "S-1-5-21-10-20-30-100", "S-1-5-21-10-20-31-1001", "S-1-5-18", "S-1-12-1-7-8-9-10"] {
+        assert tree(other, "Z:\\Sync")? is .None && tree(other, "", 4)? is .None
+    }
+    // A value of this user that cannot be read is a doubt too.
+    assert (try tree(ME, "%HOME%\\Sync")).is_err() && (try tree(ME, "C:\\Sync", 4)).is_err()
+    for nobody in ["", "me", "S-1-", "S-1-5-", "S-1-5--21", "S-1-5-21-10-20-30-01001", "S-1-0x5-21", "S-1-5-2A", " ${ME}", "${ME} ", "S-2-5-21"] {
+        assert (try tree(nobody, "C:\\Sync")).is_err()
+    }
+    // Half of a surrogate pair.
+    assert (try platform.user_tree([0xD800], ME, 1, [])).is_err()
+}
+
+test "t0088 a SID is written as Windows does" {
+    assert platform.sid_text([1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]) == "S-1-5-18"
+    assert platform.sid_text([1, 2, 0, 0, 0, 0, 1, 2, 21, 0, 0, 0, 0xFF, 0xFE, 0xFD, 0xFC]) == "S-1-258-21-4244504319"
+}

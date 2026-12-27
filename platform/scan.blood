@@ -23,7 +23,8 @@ pub struct Skip {
 }
 
 /// `cancelled` means the totals are partial. `plans` has the rows behind the totals, one plan
-/// per category, and `at` and `ended` the clocks around the scan.
+/// per category, and `at` and `ended` the clocks around the scan. `unplaced` has the personal and sync
+/// folders that could not be determined, each of which leaves every category.
 pub struct Report {
     pub found: Vec<Found>
     pub skipped: Vec<Skip>
@@ -31,6 +32,7 @@ pub struct Report {
     pub plans: Vec<Plan>
     pub at: Sample
     pub ended: Sample
+    pub unplaced: Vec<str> = []
 }
 
 /// One category's walk. `tainted` disqualifies the first-level group being walked, and
@@ -45,12 +47,13 @@ priv struct Walk {
 }
 
 /// What is read once for the whole scan. `personal` holds the identities of each personal
-/// or sync tree, `later` those above each one that is not there; `unsure` means that one of them
-/// could not be determined.
+/// or sync tree, `later` those above each one that is not there and `unplaced` the paths that could not be
+/// determined. `unsure` means there are some, or that the list of sync roots could not be read.
 priv struct Guards {
     synced: Vec<str>
     personal: Vec<Vec<FileId>>
     later: Vec<Vec<FileId>>
+    unplaced: Vec<str>
     unsure: bool
     pending: Vec<Target>
     unlisted: bool
@@ -65,7 +68,7 @@ pub fn scan(at: Roots, categories: [core.Category], watch: Progress -> bool) -> 
     let start = sample()?
     let now_s = now_s_of(start)
     let guards = guard(at)
-    let report = Report { found: [], skipped: [], cancelled: false, plans: [], at: start, ended: start }
+    let report = Report { found: [], skipped: [], cancelled: false, plans: [], at: start, ended: start, unplaced: guards.unplaced.clone() }
     for c in categories {
         let walk = Walk { now_s, seen: Progress { category: c }, plan: new_plan(c) }
         let total = core.Total.new()
@@ -86,26 +89,29 @@ pub fn scan(at: Roots, categories: [core.Category], watch: Progress -> bool) -> 
 priv fn guard(at: Roots) -> Guards needs { Machine } {
     let personal: Vec<Vec<FileId>> = []
     let later: Vec<Vec<FileId>> = []
+    let unplaced: Vec<str> = []
     let unsure = false
     let synced: Vec<str> = []
     try { synced = Machine.sync_roots()? } catch { Unreadable { .. } => unsure = true }
     let trees: Vec<str> = [p.clone() for p in at.personal.view_of()]
     for s in synced { trees.push(s.clone()) }
     for p in trees {
-        try { personal.push(Machine.lineage(p)?) } catch {
+        let placed = try { personal.push(Machine.lineage(p)?); true } catch {
             // Its path may be spelled another way, but it can only appear in what is there now. With
             // nothing there, as on an absent or network drive, it could appear anywhere.
-            Fault.Missing => try { later.push(above(p)?) } catch {
-                Fault.Missing => unsure = true,
-                Fault.Refused { .. } => unsure = true,
+            Fault.Missing => try { later.push(above(p)?); true } catch {
+                Fault.Missing => false,
+                Fault.Refused { .. } => false,
             },
-            Fault.Refused { .. } => unsure = true,
+            Fault.Refused { .. } => false,
         }
+        if !placed && !unplaced.contains(p) { unplaced.push(p.clone()) }
     }
     let pending: Vec<Target> = []
     let unlisted = false
     try { pending = Machine.pending()? } catch { Unreadable { .. } => unlisted = true }
-    Guards { synced, personal, later, unsure, pending, unlisted }
+    if !unplaced.is_empty() { unsure = true }
+    Guards { synced, personal, later, unplaced, unsure, pending, unlisted }
 }
 
 /// The lineage of the nearest folder above `path` that is there.

@@ -182,7 +182,7 @@ priv fn Report.count(r: app.Report) -> app.Tally {
 
 priv fn Report.summarize(r: app.Report) -> str {
     if r.done is .Some(done) {
-        let text = app.tally_text(r.tally)
+        let text = app.joined(app.tally_text(r.tally), app.unplaced_text(done.unplaced.view_of()))
         return if done.stopped is .Some(why) { app.joined(text, app.stopped_text(why)) } else { text }
     }
     let all = r.total()
@@ -191,10 +191,10 @@ priv fn Report.summarize(r: app.Report) -> str {
 }
 
 /// What the first screen says under the rows, the most important first: what an earlier clean left in
-/// doubt, the first program to close to clean more of the picked categories, and that nothing in
+/// doubt, the folder that keeps everything, the first program to close to clean more of the picked categories, and that nothing in
 /// Temp is normal.
 pub fn Report.note(r: app.Report, picked: [bool; 6]) -> str {
-    let text = app.past_text(r.preview.past)
+    let text = app.joined(app.past_text(r.preview.past), app.unplaced_text(r.preview.unplaced.view_of()))
     for place in 0..CATEGORY_COUNT {
         if !picked[place] { continue }
         if r.closes[place] is .Some(ix) {

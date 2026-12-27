@@ -1,4 +1,4 @@
-/// Registered cloud sync roots: `SyncRootManager\*\UserSyncRoots`, one path per user.
+/// Registered cloud sync roots: `SyncRootManager\*\UserSyncRoots`, one value per user, named by SID.
 namespace platform
 
 // KEY_READ | KEY_WOW64_64KEY
@@ -7,14 +7,15 @@ priv const NAME_UNITS: u64 = 16_384
 priv const DATA_BYTES: u64 = 65_536
 priv const MANAGER: str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SyncRootManager"
 
-/// Every user's paths: more trees to stay out of, and no need to tell users apart.
-priv fn registered_roots() -> Vec<str> needs { Advapi32 } fails { Unreadable } {
+/// The paths of this user. No registration needs no SID.
+priv fn registered_roots() -> Vec<str> needs { Kernel32, Advapi32, Userenv } fails { Unreadable } {
     let out: Vec<str> = []
     let manager = match open_read(MANAGER)? {
         .Some(k) => k,
         .None => return out,
     }
     defer close_key(manager)
+    let me = sid_text(try { user_sid()? } catch { _ => fail Unreadable {} })
     let name: Vec<u16> = Vec.filled<u16>(NAME_UNITS, 0)
     let index: u32 = 0
     loop {
@@ -26,7 +27,7 @@ priv fn registered_roots() -> Vec<str> needs { Advapi32 } fails { Unreadable } {
         let provider = try { std.utf16.utf16_to_utf8_strict(name.view_of()[0..units.value.to_u64()])? } catch {
             std.Malformed { .. } => { fail Unreadable {} }
         }
-        user_paths("${MANAGER}\\${provider}\\UserSyncRoots", mut out)?
+        user_paths("${MANAGER}\\${provider}\\UserSyncRoots", me, mut out)?
         index += 1
     }
     out
@@ -45,7 +46,7 @@ priv fn open_read(path: str) -> Option<u64> needs { Advapi32 } fails { Unreadabl
 
 priv fn close_key(key: u64) needs { Advapi32 } { let _ = Advapi32.close_key(key) }
 
-priv fn user_paths(path: str, mut out: Vec<str>) needs { Advapi32 } fails { Unreadable } {
+priv fn user_paths(path: str, me: str, mut out: Vec<str>) needs { Advapi32 } fails { Unreadable } {
     let key = match open_read(path)? {
         .Some(k) => k,
         .None => return,
@@ -61,9 +62,38 @@ priv fn user_paths(path: str, mut out: Vec<str>) needs { Advapi32 } fails { Unre
         let code = Advapi32.value(key, index, mut name, mut units, 0, mut kind, mut data, mut size)
         if code == 259 { break }
         if code != 0 || size.value.to_u64() > DATA_BYTES { fail Unreadable {} }
-        out.push(tree_path(kind.value.to_u64(), data.view_of()[0..size.value.to_u64()])?)
+        let whose = name.view_of()[0..units.value.to_u64()]
+        if user_tree(whose, me, kind.value.to_u64(), data.view_of()[0..size.value.to_u64()])? is .Some(p) { out.push(p) }
         index += 1
     }
+}
+
+/// The path in one value, if its name is `me`. What another user has is not looked at, and a name that
+/// is no SID could be anybody's.
+pub fn user_tree(name: [u16], me: str, kind: u64, data: [u8]) -> Option<str> fails { Unreadable } {
+    let whose = try { std.text.upper(std.utf16.utf16_to_utf8_strict(name)?) } catch {
+        std.Malformed { .. } => { fail Unreadable {} }
+    }
+    if !whose.starts_with("S-1-") { fail Unreadable {} }
+    let parts: str = whose[4..].clone()
+    for part in parts.split("-") {
+        if part.is_empty() || (part.len() > 1 && part.byte(0) == '0') { fail Unreadable {} }
+        for i in 0..part.len() { if part.byte(i) < '0' || part.byte(i) > '9' { fail Unreadable {} } }
+    }
+    if whose == me { .Some(tree_path(kind, data)?) } else { .None }
+}
+
+/// `S-1-5-21-...`: the authority is 6 bytes, high first, and each part 4, low first.
+pub fn sid_text(sid: [u8]) -> str {
+    let authority: u64 = 0
+    for i in 2..8 { authority = authority << 8 | sid[i].to_u64() }
+    let out = "S-${sid[0]}-${authority}"
+    for n in 0..sid[1].to_u64() {
+        let part: u64 = 0
+        for i in 0..4 { part = part << 8 | sid[11 + 4 * n - i].to_u64() }
+        out.push("-${part}")
+    }
+    out
 }
 
 /// A `REG_SZ` or `REG_EXPAND_SZ` path. One that needs the environment cannot be determined.

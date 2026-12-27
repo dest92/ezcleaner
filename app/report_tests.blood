@@ -109,6 +109,17 @@ test "the note names a program only while its category is picked" {
     assert r.note([false, true, true, true, true, true]) == ""
 }
 
+test "the folder that keeps everything is named, before and after a clean" {
+    let r = sample_report()
+    r.preview.unplaced = ["\\\\nas\\papeles"]
+    assert r.note([false; 6]) == "no se pudo comprobar una carpeta personal o sincronizada: \\\\nas\\papeles."
+    r.done = .Some(platform.Done { unplaced: ["Z:\\a\u{202E}b", "Z:\\c", "Z:\\d"], ..sample_done() })
+    r.arrange(ALL)
+    assert r.summary.contains("sincronizada: ${app.visible("Z:\\a\u{202E}b")} y 2 más.") && !r.summary.contains("nas")
+    // One of any length leaves room for the rest.
+    assert std.text.char_count(app.unplaced_text(["Z:\\${"p".repeat(900)}"])) <= 105
+}
+
 test "skips stored by folder give back every path, reason and program" {
     let from: Vec<platform.Skip> = [
         platform.Skip { category: .Temp, path: .Some("C:\\T\\ñandú 日本.tmp"), reason: .Recent }

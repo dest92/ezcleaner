@@ -125,6 +125,13 @@ pub fn past_text(past: platform.Past) -> str {
     app.joined(files, if past.gap { PAST_GAP } else { "" })
 }
 
+/// The folders that keep things from being cleaned, because it is not known where they are.
+pub fn unplaced_text(paths: [str]) -> str {
+    if paths.is_empty() { return "" }
+    let more = if paths.len() == 1 { "" } else { " y ${paths.len() - 1} más" }
+    "no se pudo comprobar una carpeta personal o sincronizada: ${app.shorten(app.visible(paths[0]), 40)}${more}."
+}
+
 pub const PAST_GAP: str = "el registro de limpiezas está incompleto: si falta alguna, no se sabe qué borró."
 pub const TEMP_IS_NEW: str = "temporales en 0 es normal: lo de menos de 7 días no se toca."
 

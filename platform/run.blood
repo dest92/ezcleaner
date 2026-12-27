@@ -40,11 +40,12 @@ pub layer Engine.Win: Engine
         still(c.at)?
         let r = Run { journal: open_journal()?, out: [] }
         try { r.journal.begin()? } catch { Lost { .. } => fail Stop.Journal }
+        let unplaced: Vec<str> = []
         for p in c.plans {
-            let barred = plan_barred(p)
+            let barred = plan_barred(p, mut unplaced)
             for unit in p.units { run_unit(mut r, c.at, p, unit, barred, go) }
         }
-        Done { outcomes: std.mem.take(mut r.out), stopped: r.stop }
+        Done { outcomes: std.mem.take(mut r.out), stopped: r.stop, unplaced }
     }
 }
 
@@ -62,10 +63,11 @@ priv fn still(at: Sample) needs { Machine, std.sys.Clock } fails { Stop } {
     if !steady(at, now) { fail Stop.Clock }
 }
 
-/// Checks each folder of a category again, as the scan did.
-priv fn plan_barred(p: Plan) -> Option<core.Reason> needs { Folders, Machine } {
+/// Checks each folder of a category again, as the scan did, and adds what it could not determine.
+priv fn plan_barred(p: Plan, mut unplaced: Vec<str>) -> Option<core.Reason> needs { Folders, Machine } {
     let at = try { roots()? } catch { NoFolder { .. } => return .Some(.Personal) }
     let guards = guard(at)
+    for q in guards.unplaced { if !unplaced.contains(q) { unplaced.push(q.clone()) } }
     if guards.unsure { return .Some(.Personal) }
     for root in p.category.roots() {
         if at.path(root) is .Some(path) && private_path(at, guards, path) { return .Some(.Personal) }
@@ -128,7 +130,7 @@ priv fn rescan(at: Sample, c: core.Category, unit: Unit, dir: Dir) -> Plan
     let entries = Disk.list(dir)?
     let names = lower_names(entries)
     let pending = try { Machine.pending()? } catch { Unreadable { .. } => fail Fault.Refused(.Pending) }
-    let guards = Guards { synced: [], personal: [], later: [], unsure: false, pending, unlisted: false }
+    let guards = Guards { synced: [], personal: [], later: [], unplaced: [], unsure: false, pending, unlisted: false }
     // The ages of the scan: the same "now".
     let walk = Walk { now_s: now_s_of(at), seen: Progress { category: c }, plan: new_plan(c) }
     let base = plan_anchor(mut walk.plan, dir.path, lineage_of(dir.path))

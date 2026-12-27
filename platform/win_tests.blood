@@ -258,6 +258,10 @@ test "processes and the pending list can be read" {
         assert Machine.running()?.len() > 1
         let _ = Machine.pending()?
         let _ = Machine.sync_roots()?
+        provide { std.sys.Host } {
+            let told = std.sys.Process.run(std.sys.Command.win_shell("cmd.exe", "%SystemRoot%\\System32\\whoami.exe /user /fo csv /nh"))?.stdout
+            assert told.contains("\"${sid_text(user_sid()?)}\"")
+        }
         assert Machine.lineage("C:\\Windows")?.len() == 2
     }
 }

@@ -56,11 +56,11 @@ pub struct Row { category: core.Category, path: str, bytes: u64 }
 pub struct Skip {
     category: core.Category, path: Option<str>, reason: core.Reason, close: Option<core.Owner>
 }
-pub struct Preview { ticket: Option<Ticket>, rows: Vec<Row>, skipped: Vec<Skip>, past: Past }
+pub struct Preview { ticket: Option<Ticket>, rows: Vec<Row>, skipped: Vec<Skip>, past: Past, unplaced: Vec<str> }
 pub struct Past { unknown: u64, gap: bool }
 pub enum Outcome { Removed, Requested, Skipped { reason: core.Reason }, Unknown, Unattempted }
 @derive(Copy, Eq) pub enum Stop { Elevated, Running, Journal, Clock, Ticket }
-pub struct Done { outcomes: Vec<Outcome>, stopped: Option<Stop> }
+pub struct Done { outcomes: Vec<Outcome>, stopped: Option<Stop>, unplaced: Vec<str> }
 pub service Cleaner {
     fn scan(categories: [core.Category], watch: Progress -> bool) -> Preview fails { Stop }
     fn cancel()

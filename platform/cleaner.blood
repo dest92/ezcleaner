@@ -12,12 +12,13 @@ pub struct Ticket { priv hi: u64, priv lo: u64 }
 pub struct Reset { priv ticket: Ticket }
 
 /// Everything a scan decided. `ticket` is missing when there is nothing to clean or the
-/// scan was cancelled. `past` is what an earlier run left unresolved.
+/// scan was cancelled. `past` is what an earlier run left unresolved, and `unplaced` as in `Report`.
 pub struct Preview {
     pub ticket: Option<Ticket>
     pub rows: Vec<Row>
     pub skipped: Vec<Skip>
     pub past: Past
+    pub unplaced: Vec<str> = []
 }
 
 /// What happened to one row. `Requested` is not a claim that space was freed.
@@ -29,8 +30,9 @@ pub enum Outcome { Removed, Requested, Skipped { reason: core.Reason }, Unknown,
 @derive(Copy, Eq, Show)
 pub enum Stop { Elevated, Running, Journal, Clock, Ticket }
 
-/// One outcome per row, in order. `stopped` is the condition that ended the run early.
-pub struct Done { pub outcomes: Vec<Outcome>, pub stopped: Option<Stop> }
+/// One outcome per row, in order. `stopped` is the condition that ended the run early, and `unplaced`
+/// has the personal folders that could not be determined when a category was checked again.
+pub struct Done { pub outcomes: Vec<Outcome>, pub stopped: Option<Stop>, pub unplaced: Vec<str> = [] }
 
 /// One call at a time. A call made while another works, as from its callback, fails with
 /// `Running` and changes nothing; only `cancel` is heard.
@@ -82,7 +84,7 @@ pub layer Cleaner.Live: Cleaner
             })
             if heard { ticket = .None }
         }
-        Preview { ticket, rows, skipped, past }
+        Preview { ticket, rows, skipped, past, unplaced: std.mem.take(mut report.unplaced) }
     }
 
     fn cancel() {

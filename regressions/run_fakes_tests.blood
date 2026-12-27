@@ -190,6 +190,7 @@ pub struct Ran {
     pub skipped: Vec<platform.Skip> = []
     pub outcomes: Vec<platform.Outcome> = []
     pub stopped: Option<platform.Stop> = .None
+    pub unplaced: Vec<str> = []
 }
 
 /// The outcome of the row that ends in `tail`.
@@ -265,9 +266,9 @@ priv fn session(w: std.sync.Shared<std.sync.Mutex<World>>, categories: [core.Cat
                     std.sync.Shared.with_mutex(w, { mut s => s.finished.push(n) })
                     Plot.go(std.sync.Shared.with_mutex(w, { mut s => s.asked += 1; s.asked - 1 }))
                 })?
-                Ran { rows, skipped, outcomes: done.outcomes.clone(), stopped: done.stopped }
+                Ran { rows, skipped, outcomes: done.outcomes.clone(), stopped: done.stopped, unplaced: done.unplaced.clone() }
             }
-            .None => Ran { rows, skipped },
+            .None => Ran { rows, skipped, unplaced: std.mem.take(mut p.unplaced) },
         }
     } catch { why => Ran { stopped: .Some(why) } }
 }
