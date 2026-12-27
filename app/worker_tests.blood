@@ -1,0 +1,232 @@
+/// The real worker on its own thread, with a scripted engine and a slow disk.
+namespace app
+
+priv fn world(move w: World) -> std.sync.Shared<std.sync.Mutex<World>> { std.sync.Shared.new_mutex<World>(move w) }
+
+priv fn seen(w: std.sync.Shared<std.sync.Mutex<World>>) -> World { std.sync.Shared.with_mutex(w, { mut s => World { calls: s.calls.clone(), ..s } }) }
+
+/// The worker of the app with `platform.Cleaner.Script` in place of the engine.
+priv fn scripted(wire: app.Wire, move w: std.sync.Shared<std.sync.Mutex<World>>, p: Proofs) needs { std.tasks.Tasks } {
+    let .Some(first) = wire.next() else { drop_world(move w); return }
+    provide { platform.Cleaner.Script(move w, p) } { app.work(wire, first) }
+}
+
+/// Turns of the loop of the window, without the window, until the worker owes nothing.
+priv fn wait_for(mut a: app.App, wire: app.Wire) -> u64 needs { Native } {
+    let turns: u64 = 0
+    while turns < 2_000 {
+        let _ = attend(mut a, wire, OPENED)
+        if !a.state.is_busy && a.orders.is_empty() { break }
+        Native.wait_plain(2 * MS)
+        turns += 1
+    }
+    assert turns < 2_000
+    turns
+}
+
+/// Waits until the engine has reached `count` directories or rows.
+priv fn wait_until(w: std.sync.Shared<std.sync.Mutex<World>>, mut a: app.App, wire: app.Wire, count: u64) needs { Native } {
+    for _ in 0..2_000u64 {
+        let _ = attend(mut a, wire, OPENED)
+        if seen(w).reached >= count { return }
+        Native.wait_plain(1 * MS)
+    }
+    assert false
+}
+
+test "a slow scan runs off the window's thread, then the confirmed clean, one call at a time" {
+    provide { Native, Still, std.tasks.PoolTasks } {
+        let p = proofs()
+        let w = world(World { step_ms: 1 })
+        let wire = app.Wire.new()
+        scope {
+            let t = fork { scripted(wire, w.share(), p) }
+            let a = app.App.new()
+            assert wait_for(mut a, wire) > 2
+            assert a.state.screen is .Clean
+            // Asking many times, as a nervous click would, asks once.
+            for _ in 0..5u64 {
+                a.send(.AskClean, OPENED)
+                a.send(.Rescan, OPENED)
+                a.send(.Clean, OPENED)
+            }
+            let _ = wait_for(mut a, wire)
+            assert a.state.screen is .Confirm
+            a.send(.Wake, OPENED + 5_000 * MS)
+            for _ in 0..5u64 { a.send(.Clean, OPENED + 5_000 * MS) }
+            assert a.state.screen is .Work
+            let _ = wait_for(mut a, wire)
+            assert a.state.screen is .Done
+            wire.hang_up()
+            t.join_ok()
+        }
+        wire.release()
+        let s = seen(w)
+        assert std.text.join(s.calls, ", ") == "scan 6, cancel, scan 5, clean"
+        assert s.most == 1 && s.now == 0
+        drop_world(move w)
+    }
+}
+
+test "a scan can be cancelled at each directory and goes no further" {
+    provide { Native, Still, std.tasks.PoolTasks } {
+        let p = proofs()
+        for at in [0u64, 1, 2, 3, 9, 16] {
+            let w = world(World { step_ms: 3 })
+            let wire = app.Wire.new()
+            scope {
+                let t = fork { scripted(wire, w.share(), p) }
+                let a = app.App.new()
+                wait_until(w, mut a, wire, at)
+                a.send(.Cancel, OPENED)
+                let _ = wait_for(mut a, wire)
+                assert a.state.screen == app.Screen.Halt(.Cancelled) && a.report.preview.ticket is .None
+                // And it starts over.
+                a.send(.Rescan, OPENED)
+                let _ = wait_for(mut a, wire)
+                assert a.state.screen is .Clean
+                wire.hang_up()
+                t.join_ok()
+            }
+            wire.release()
+            let s = seen(w)
+            // 18 directories in a whole scan: the second one, after a part of the first.
+            assert s.reached >= 18 + at && s.reached < 18 + 18
+            // Closing may come before the last cancel.
+            assert std.text.join(s.calls, ", ").starts_with("scan 6, cancel, scan 6") && s.most == 1
+            drop_world(move w)
+        }
+    }
+}
+
+test "a clean can be cancelled at each row and says what was not tried" {
+    provide { Native, Still, std.tasks.PoolTasks } {
+        let p = proofs()
+        for at in [0u64, 1, 5, 20] {
+            let w = world(World { steps: 1 })
+            let wire = app.Wire.new()
+            scope {
+                let t = fork { scripted(wire, w.share(), p) }
+                let a = app.App.new()
+                let _ = wait_for(mut a, wire)
+                a.send(.AskClean, OPENED)
+                let _ = wait_for(mut a, wire)
+                std.sync.Shared.with_mutex(w, { mut s =>
+                    s.steps = 34
+                    s.step_ms = 3
+                    s.reached = 0
+                })
+                a.send(.Wake, OPENED + 5_000 * MS)
+                a.send(.Clean, OPENED + 5_000 * MS)
+                wait_until(w, mut a, wire, at)
+                // The window knows of every finished row but the last one, and of no other.
+                let _ = attend(mut a, wire, OPENED)
+                assert a.pace.rows + 1 >= at && a.pace.rows <= seen(w).reached
+                a.send(.Cancel, OPENED)
+                let _ = wait_for(mut a, wire)
+                assert a.state.screen is .Done
+                let done = a.report.tally
+                assert done.removed.files == seen(w).reached && done.removed.files >= at && done.removed.files < 34
+                assert done.unattempted == 34 - done.removed.files && done.unknown == 0
+                wire.hang_up()
+                t.join_ok()
+            }
+            wire.release()
+            assert seen(w).now == 0
+            drop_world(move w)
+        }
+    }
+}
+
+test "closing the window at any moment ends the worker after its current step" {
+    provide { Native, Still, std.tasks.PoolTasks, ui.WindowHost } {
+        let p = proofs()
+        for at in [0u64, 1, 7] {
+            for cleans in [false, true] {
+                let w = world(World { steps: if cleans { 1 } else { 1_000 }, step_ms: if cleans { 0 } else { 2 } })
+                let wire = app.Wire.new()
+                scope {
+                    let t = fork { scripted(wire, w.share(), p) }
+                    let a = app.App.new()
+                    if cleans {
+                        let _ = wait_for(mut a, wire)
+                        a.send(.AskClean, OPENED)
+                        let _ = wait_for(mut a, wire)
+                        std.sync.Shared.with_mutex(w, { mut s =>
+                            s.steps = 1_000
+                            s.step_ms = 2
+                            s.reached = 0
+                        })
+                        a.send(.Wake, OPENED + 5_000 * MS)
+                        a.send(.Clean, OPENED + 5_000 * MS)
+                    }
+                    wait_until(w, mut a, wire, at)
+                    let start = ui.WindowHost.now_ns()
+                    wire.hang_up()
+                    t.join_ok()
+                    assert ui.WindowHost.now_ns() - start < 1_000 * MS
+                }
+                wire.release()
+                let s = seen(w)
+                assert s.now == 0 && s.reached < 1_000 && s.most <= 1
+                drop_world(move w)
+            }
+        }
+    }
+}
+
+test "an order given just before closing is never carried out" {
+    provide { Still, std.tasks.PoolTasks } {
+        let w = world(World {})
+        let wire = app.Wire.new()
+        assert wire.give(.Scan(ALL)) && wire.give(.Clean(proofs().ticket))
+        wire.hang_up()
+        scripted(wire, w.share(), proofs())
+        assert seen(w).calls.is_empty() && !wire.give(.Void)
+        wire.release()
+        drop_world(move w)
+    }
+}
+
+/// The screens an app goes through with this engine until it waits for the user, one per message.
+priv fn led(move w: World, msgs: [app.Msg]) -> (Vec<app.Screen>, Vec<str>) needs { Native, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let p = proofs()
+    let shared = world(move w)
+    let wire = app.Wire.new()
+    let screens: Vec<app.Screen> = []
+    scope {
+        let t = fork { scripted(wire, shared.share(), p) }
+        let a = app.App.new()
+        let _ = wait_for(mut a, wire)
+        screens.push(a.state.screen)
+        for m in msgs {
+            a.send(.Wake, OPENED + 5_000 * MS)
+            a.send(m, OPENED + 5_000 * MS)
+            let _ = wait_for(mut a, wire)
+            screens.push(a.state.screen)
+        }
+        wire.hang_up()
+        t.join_ok()
+    }
+    wire.release()
+    let calls = seen(shared).calls
+    drop_world(move shared)
+    (screens, calls)
+}
+
+test "the engine's stops reach the screen, and a damaged journal can be emptied" {
+    provide { Native, Still, std.tasks.PoolTasks } {
+        for why in [platform.Stop.Elevated, .Running, .Clock, .Ticket] {
+            let (screens, _) = led(World { fails: .Some(why) }, [])
+            assert screens[0] == app.Screen.Halt(app.halt_of(why))
+        }
+        let (screens, calls) = led(World { fails: .Some(.Journal) }, [.Mend, .Empty])
+        assert screens[0] == app.Screen.Halt(.Journal) && screens[1] is .Reset && screens[2] is .Clean
+        assert std.text.join(calls, ", ").starts_with("scan 6, damaged, reset, scan 6")
+        // It turns out sound, or cannot be mended: neither is offered for ever.
+        let (sound, _) = led(World { fails: .Some(.Journal), unmendable: .Some(.Ticket) }, [.Mend])
+        assert sound[1] == app.Screen.Halt(.Journal)
+        let (stuck, _) = led(World { fails: .Some(.Journal), unmendable: .Some(.Journal) }, [.Mend])
+        assert stuck[1] == app.Screen.Halt(.Store)
+    }
+}

@@ -194,7 +194,8 @@ fn check_architecture(a: ArchInputs) -> Vec<str> {
     }
     check_manifest("core", a.core_pkg, [], [], mut out)
     check_manifest("platform", a.plat_pkg, [".Fs", ".Clock", ".Random"], ["core"], mut out)
-    check_manifest("app", a.app_pkg, [], ["platform", "core", "ui", "ui.app"], mut out)
+    // To provide platform, app must hold its capabilities, or the compiler refuses; the worker needs .Scheduler.
+    check_manifest("app", a.app_pkg, [".Fs", ".Clock", ".Random", ".Scheduler"], ["platform", "core", "ui", "ui.app"], mut out)
     check_manifest("tools", a.tools_pkg, [".Fs", ".Process", ".Env", ".Stdio"], [], mut out)
     // The run's fixtures are functions, which provide layers over these four. No more, no less.
     let four = [".Fs", ".Clock", ".Random", ".Process"]

@@ -115,20 +115,6 @@ pub fn shorten(path: str, room: u64, gap: str = "…") -> str {
     out
 }
 
-/// Equal for two paths that `shorten` makes equal. FNV-1a: in the rare case that it is equal for
-/// others, they get a number they did not need.
-priv fn look(path: str, room: u64) -> u64 {
-    let e = ends(path, room, 1) ?? app.Ends { whole: 0, head: std.u64.MAX, tail: 0 }
-    let hash: u64 = 0xCBF29CE484222325
-    let at: u64 = 0
-    for ch in path.chars() {
-        let end = at + cells_of(ch)
-        if end <= e.head || at >= e.whole - e.tail { hash = (hash ^ ch.to_u64()).wrapping_mul(0x100000001B3) }
-        at = end
-    }
-    hash
-}
-
 /// `text` cut every `room` cells, for paths that have nowhere else to break.
 pub fn cut(text: str, room: u64) -> Vec<str> {
     let lines: Vec<str> = []
@@ -147,35 +133,18 @@ pub fn cut(text: str, room: u64) -> Vec<str> {
     lines
 }
 
-/// The most a number takes from a line, as in "…‹50000›…".
-priv const NUMBER_CELLS: u64 = 9
-
-/// For each path, 0, or a number if another one reads the same in `room` cells. Compares all of
-/// them, so call it when a list is made or its width changes, not when it is drawn.
-pub fn number_alike(paths: [str], room: u64) -> Vec<u32> {
-    let seen: std.Map<u64, u32> = std.Map.new<u64, u32>()
-    for path in paths {
-        let key = look(path, room)
-        seen.insert(key, (seen.get(key) ?? 0) + 1)
-    }
-    // The number takes room, and with less of it more paths may read the same.
-    let given: std.Map<u64, u32> = std.Map.new<u64, u32>()
-    let out: Vec<u32> = Vec.with_capacity(paths.len())
-    for path in paths {
-        if (seen.get(look(path, room)) ?? 0) < 2 {
-            out.push(0)
-            continue
-        }
-        let key = look(path, room - NUMBER_CELLS)
-        let number = (given.get(key) ?? 0) + 1
-        given.insert(key, number)
-        out.push(number)
+/// The lines from `first` on of a list whose paths have `room` cells. A path that would read the same
+/// as another of them gets the place of its line, which no other has. Only what is on screen can be
+/// confused, so nothing else is looked at. A visible path has neither "…" nor "‹1›", so only the
+/// numbered ones can read alike.
+pub fn tell_apart(paths: [str], room: u64, first: u64) -> Vec<str> {
+    let short: Vec<str> = [app.shorten(path, room) for path in paths]
+    let out: Vec<str> = []
+    for ix in 0..paths.len() {
+        let is_alike = for other in 0..paths.len() {
+            if other != ix && short[other] == short[ix] { break true }
+        } else { false }
+        out.push(if is_alike { app.shorten(paths[ix], room, "…‹${first + ix}›…") } else { short[ix].clone() })
     }
     out
-}
-
-/// `path` for a line of a list with `room` cells. `number` comes from `number_alike`. A visible path
-/// has neither "…" nor "‹1›", so only the paths that are numbered can read the same.
-pub fn in_line(path: str, room: u64, number: u32) -> str {
-    app.shorten(path, room, if number == 0 { "…" } else { "…‹${number}›…" })
 }

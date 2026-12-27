@@ -18,97 +18,12 @@ priv extern service Native {
     fn animations_enabled() -> u64 = "ez_animations_enabled"
 }
 
-/// Order of the masks in native.c; sizes in pixels as packed by assets/pack.py.
-priv const BAR_MASK: app.Mask = app.Mask { ix: 0, w: 400, h: 36 }
-priv const CHIP_MASK: app.Mask = app.Mask { ix: 1, w: 96, h: 52 }
-priv const GRIME_MASK: app.Mask = app.Mask { ix: 2, w: PAGE_W, h: PAGE_H }
-priv const SPLAT_MASK: app.Mask = app.Mask { ix: 3, w: 620, h: 460 }
-priv const STAMP_MASK: app.Mask = app.Mask { ix: 4, w: 480, h: 52 }
-priv const WEAR_MASK: app.Mask = app.Mask { ix: 5, w: 560, h: 110 }
-priv const HATCH_MASK: app.Mask = app.Mask { ix: 6, w: 392, h: 28 }
-priv const MARK_MASK: app.Mask = app.Mask { ix: 7, w: 150, h: 6 }
-priv const PACKED_MAX_BYTES: u64 = 128 * 1024
 priv const PATH_MAX_BYTES: u64 = 4096
-
-@derive(Copy)
-priv struct Mask {
-    ix: u64
-    w: u64
-    h: u64
-}
-
-/// How a mask becomes an image: ink where it is opaque, ink where it is clear, or ink already
-/// blended over the page color.
-@derive(Copy, Eq)
-priv enum Keep {
-    Ink
-    Holes
-    Page
-}
-
-/// The opacity of each pixel. Empty if the mask does not unpack: its texture is left out and the
-/// screens work without it.
-priv fn unpack(mask: app.Mask) -> Vec<u8> needs { app.Native } {
-    let packed: Vec<u8> = std.Vec.filled(PACKED_MAX_BYTES, 0u8)
-    let len = app.Native.mask(mask.ix, mut packed)
-    let alpha = std.compress.deflate.inflate_zlib(packed[0..len], .{}) catch {
-        std.compress.deflate.Error.Malformed | std.compress.deflate.Error.Truncated | std.compress.deflate.Error.OutputTooLarge
-        | std.compress.deflate.Error.ChecksumMismatch | std.compress.deflate.Error.BlockLimit | std.compress.deflate.Error.UnsupportedDictionary => return []
-    }
-    if alpha.len() == mask.w * mask.h { alpha } else { [] }
-}
-
-priv fn upload(mut w: ui.Window, mask: app.Mask, rgb: u32, keep: app.Keep) -> ui.ImageId needs { ui.WindowHost, app.Native } {
-    app.ink_image(mut w, app.unpack(mask), mask.w, rgb, keep)
-}
-
-priv fn ink_image(mut w: ui.Window, alpha: [u8], width: u64, rgb: u32, keep: app.Keep) -> ui.ImageId needs { ui.WindowHost } {
-    if alpha.is_empty() { return ui.ImageId.none() }
-    let rgba: Vec<u8> = Vec.with_capacity(alpha.len() * 4)
-    for a in alpha {
-        for shift in [16u32, 8u32, 0u32] { rgba.push(if keep is .Page { channel(BG, rgb, a, shift) } else { (rgb >> shift).to_u8() }) }
-        rgba.push(match keep {
-            .Ink => a
-            .Holes => 255 - a
-            .Page => 255
-        })
-    }
-    w.upload_image(rgba, width, alpha.len() / width)
-}
-
-/// One channel of `ink` laid over `paper` with opacity `alpha`, as a browser blends them.
-priv fn channel(paper: u32, ink: u32, alpha: u8, shift: u32) -> u8 {
-    let under = (paper >> shift) & 0xFF
-    let over = (ink >> shift) & 0xFF
-    ((under * (255 - alpha.to_u32()) + over * alpha.to_u32() + 127) / 255).to_u8()
-}
-
-priv fn load_textures(mut w: ui.Window) -> app.Textures needs { ui.WindowHost, app.Native } {
-    let worn = app.unpack(WEAR_MASK)
-    let wear: [ui.ImageId; 2] = [ui.ImageId.none(); 2]
-    for ix in 0..wear.len() {
-        wear[ix] = app.ink_image(mut w, app.cut_mask(worn, WEAR_MASK.w, ix * WEAR_SLICE, WEAR_SLICE, WEAR_MASK.h), WEAR_SLICE, BG, .Holes)
-    }
-    app.Textures {
-        bar: upload(mut w, BAR_MASK, RED, .Ink)
-        chip: upload(mut w, CHIP_MASK, INK, .Ink)
-        page: upload(mut w, GRIME_MASK, INK, .Page)
-        splat: app.ink_image(mut w, app.cut_mask(app.unpack(SPLAT_MASK), SPLAT_MASK.w, SPLAT_X, SPLAT_W, SPLAT_H), SPLAT_W, RED, .Ink)
-        stamp_red: upload(mut w, STAMP_MASK, RED, .Ink)
-        stamp_ink: upload(mut w, STAMP_MASK, INK, .Ink)
-        wear
-        hatch: upload(mut w, HATCH_MASK, HATCH_LIT, .Ink)
-        mark: upload(mut w, MARK_MASK, RED, .Ink)
-    }
-}
-
-/// The images that join the copies of the page. The window of the design does not show them.
-priv fn load_joints(mut w: ui.Window, mut tex: app.Textures) needs { ui.WindowHost, app.Native } {
-    let page = app.unpack(GRIME_MASK)
-    if page.is_empty() { return }
-    tex.page_right = app.ink_image(mut w, app.joint_right(page), JOINT, INK, .Page)
-    tex.page_below = app.ink_image(mut w, app.joint_below(page), PAGE_W + JOINT, INK, .Page)
-}
+/// This build cleans behind `platform.Fence.Shut`, so nothing is deleted and the window says it.
+/// Both change together, when the lock of the engine is released.
+pub const LOCKED: bool = true
+/// How often the window looks at the work under way. At rest it never does.
+priv const WATCH_NS: u64 = 100_000_000
 
 priv fn load_fonts(mut r: ui.app.Runner<ui.app.Main, app.Msg>) needs { ui.WindowHost, app.Native } {
     let faces: [u8; 3] = [FACE_TITLE, FACE_BODY, FACE_BOLD]
@@ -143,8 +58,9 @@ priv fn touch_of(scene: ui.Scene<app.Msg>, s: app.State) -> app.Touch {
 
 /// Takes in the pointer and the keyboard, then draws a frame if one is due. At rest it does
 /// nothing, and while something or the pointer moves it takes one turn per frame.
-priv fn animate(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.App) needs { ui.WindowHost, app.Native } {
+priv fn animate(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.App, wire: app.Wire) needs { ui.WindowHost, app.Native } {
     a.motion.enabled = app.Native.animations_enabled() == 1
+    let heard = app.attend(mut a, wire, ui.WindowHost.now_ns())
     let wakes = a.state.guard.wait_ns(ui.WindowHost.now_ns()) == .Some(0)
     if wakes { a.send(.Wake, ui.WindowHost.now_ns()) }
     if a.is_new_screen {
@@ -155,13 +71,14 @@ priv fn animate(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.App) need
     let pointer = a.pointer
     let touched = app.follow_pointer(mut r, mut a)
     let is_due = a.motion.wait_ns(ui.WindowHost.now_ns()) == 0
-    let draws = wakes || (was_moving && is_due) || (touched && !was_moving)
+    let draws = wakes || heard || (was_moving && is_due) || (touched && !was_moving)
     if draws {
         a.motion.tick(ui.WindowHost.now_ns())
         r.invalidate(ui.app.MAIN)
     }
     let now_ns = ui.WindowHost.now_ns()
-    match pause(draws, a.pointer != pointer, a.motion.wait_ns(now_ns), a.state.guard.wait_ns(now_ns)) {
+    let watch: Option<u64> = if a.state.is_busy { .Some(WATCH_NS) } else { .None }
+    match pause(draws, a.pointer != pointer, a.motion.wait_ns(now_ns), sooner(a.state.guard.wait_ns(now_ns), watch)) {
         .None => {}
         .Frame(ns) => app.Native.wait_for_frame(ns)
         .Input(ns) => app.Native.wait_for_input(ns)
@@ -211,15 +128,42 @@ priv fn follow_pointer(mut r: ui.app.Runner<ui.app.Main, app.Msg>, mut a: app.Ap
     touched
 }
 
+priv fn sooner(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (.Some(x), .Some(y)) => .Some(std.num.min(x, y))
+        (.Some(x), .None) => .Some(x)
+        (.None, _) => b
+    }
+}
+
+/// Gives the worker its orders and takes its progress and its answer. Returns whether there is
+/// something new to draw.
+priv fn attend(mut a: app.App, wire: app.Wire, now_ns: u64) -> bool {
+    wire.stop(a.state.is_ending)
+    for order in a.orders { let _ = wire.give(order) }
+    a.orders.clear()
+    if !a.state.is_busy { return false }
+    let pace = wire.now()
+    let is_new = pace != a.pace
+    a.pace = pace
+    let news = wire.hear()
+    if move news is .Some(answer) {
+        a.hear(move answer, now_ns)
+        return true
+    }
+    is_new
+}
+
 /// Applies `msg`, and moves the keyboard to where a closed list was opened from.
 priv fn receive(mut a: app.App, move msg: app.Msg, now_ns: u64, mut cmds: ui.Cmds<app.Msg>) {
     let before = a.state.screen
     a.send(msg, now_ns)
+    if msg is .Quit { cmds.quit() }
     if a.focus_after(before) is .Some(link) { cmds.focus(link) }
 }
 
 /// Runs until the window closes. Returns 0, or 2 if the window could not open.
-priv fn run() -> u8 needs { ui.WindowHost, app.Native } {
+priv fn run(wire: app.Wire) -> u8 needs { ui.WindowHost, app.Native } {
     if app.Native.render_in_software() == 0 { return 2 }
     defer app.Native.release()
     let r = ui.app.Runner.open<ui.app.Main, app.Msg>()
@@ -229,21 +173,51 @@ priv fn run() -> u8 needs { ui.WindowHost, app.Native } {
     r.reconcile_windows()
     if !r.is_open(ui.app.MAIN) { return 2 }
     app.Native.dress_window()
-    let state = app.State.sample()
-    let a = app.App { state, motion: app.Motion.resting(state), report: app.Report.new(app.sample_preview()) }
+    let a = app.App.new()
     let _ = r.with_window(ui.app.MAIN) { mut w => a.tex = app.load_textures(mut w) }
     while r.next(
         mut a,
         { a, mut shell =>
             app.declare(mut shell)
-            if a.motion.is_moving() || a.state.guard.wait_ns(0) is .Some(_) { shell.frame() }
+            if a.motion.is_moving() || a.state.is_busy || a.state.guard.wait_ns(0) is .Some(_) { shell.frame() }
         },
         { _, a, mut v => app.draw(a, mut v) },
         { mut a, move msg, mut cmds => app.receive(mut a, move msg, ui.WindowHost.now_ns(), mut cmds) },
-    ) { app.animate(mut r, mut a) }
+    ) { app.animate(mut r, mut a, wire) }
     0
 }
 
+/// The worker: opens the journal for the first order and holds it until the window is gone. While
+/// it cannot, as with another copy open, it answers why and tries again at the next order.
+priv fn serve(wire: app.Wire) needs { platform.Windows, std.sys.Clock, std.sys.Random } {
+    while true {
+        let .Some(order) = wire.next() else { return }
+        if order is .Void { continue }
+        try { app.open_and_work(wire, order)? } catch { why => wire.tell(.Halted(app.unmended(why))) }
+    }
+}
+
+priv fn open_and_work(wire: app.Wire, first: app.Order) needs { platform.Windows, std.sys.Clock, std.sys.Random } fails { platform.Stop } {
+    // Before looking for the journal: a file made by an administrator would be refused ever after.
+    let elevated = try { platform.Machine.elevated()? } catch { platform.Unreadable { .. } => true }
+    if elevated { fail platform.Stop.Elevated }
+    let root = core.Root { base: .Local, parts: [] }
+    let local = try { platform.roots()?.path(root) } catch { platform.NoFolder { .. } => .None }
+    let .Some(home) = local else { fail platform.Stop.Journal }
+    provide { platform.Store.Win(home), platform.Fence.Shut, platform.Engine.Win, platform.Cleaner.Live } { app.work(wire, first) }
+}
+
 pub fn main() -> u8 {
-    provide { ui.WindowHost, app.Native } { app.run() }
+    let wire = app.Wire.new()
+    defer wire.release()
+    provide { ui.WindowHost, app.Native, std.tasks.PoolTasks, platform.Windows, std.sys.Clock.Live, std.sys.Random.Live } {
+        // The window closes first. Leaving the scope then waits for the worker's current step.
+        scope {
+            let worker = fork { app.serve(wire) }
+            let code = app.run(wire)
+            wire.hang_up()
+            worker.join_ok()
+            code
+        }
+    }
 }

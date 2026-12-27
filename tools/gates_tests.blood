@@ -91,7 +91,13 @@ test "architecture enforces manifest caps table, test_caps, deps, and missing ca
     assert check_architecture(base).is_empty()
     assert has_msg(check_architecture(ArchInputs { core_pkg: "Package { name: \"core\" caps: [.Fs] }", ..base.clone() }), "cap")
     assert has_msg(check_architecture(ArchInputs { app_pkg: "Package { name: \"app\" deps: [] }", ..base.clone() }), "caps")
-    assert has_msg(check_architecture(ArchInputs { app_pkg: "Package { name: \"app\" caps: [.Fs] }", ..base.clone() }), "cap")
+    assert check_architecture(ArchInputs { app_pkg: "Package { name: \"app\" caps: [.Fs, .Clock, .Random, .Scheduler] }", ..base.clone() }).is_empty()
+    for other in [".Env", ".Net", ".Process", ".Stdio"] {
+        for caps in [other.clone(), ".Fs, .Clock, .Random, .Scheduler, ${other}", ".Fs, .Clock, .Random, ${other}"] {
+            let got = check_architecture(ArchInputs { app_pkg: "Package { name: \"app\" caps: [${caps}] }", ..base.clone() })
+            assert got == ["app/package.blood: disallowed cap '${other}'."]
+        }
+    }
     assert has_msg(check_architecture(ArchInputs { plat_pkg: "Package { name: \"platform\" caps: [.Fs, .Env] }", ..base.clone() }), ".Env")
     assert has_msg(check_architecture(ArchInputs { plat_pkg: "Package { name: \"platform\" caps: [.Fs, .Process] }", ..base.clone() }), ".Process")
     assert has_msg(check_architecture(ArchInputs { plat_pkg: "Package { name: \"platform\" caps: [.Fs, .Net] }", ..base.clone() }), ".Net")

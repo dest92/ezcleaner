@@ -16,47 +16,76 @@ pub enum Line {
 @derive(Copy, Eq, Show)
 pub enum Fate {
     Planned
+    /// The engine looked, and the file is gone.
+    Removed
+    /// Windows took the request and nobody saw the file go.
     Requested
     Skipped(core.Reason)
     Unknown
     Unattempted
 }
 
-@derive(Copy, Eq, Show)
-pub struct Sum {
-    pub files: u64 = 0
-    pub bytes: u64 = 0
-}
-
 priv const REASONS: [core.Reason; 10] = [.Busy, .Changed, .Active, .Recent, .Pending, .Denied, .Unsafe, .Personal, .Clock, .Io]
 
 pub struct Report {
-    pub preview: app.Preview
-    pub done: Option<app.Done> = .None
+    /// Without its skips, which are in `skipped`.
+    pub preview: platform.Preview
+    pub skipped: app.Skips = app.Skips {}
+    pub done: Option<platform.Done> = .None
     pub lines: Vec<app.Line> = []
-    /// Rows of each category, in the order of `CATEGORIES`.
+    /// All rows of each category, by place in `CATEGORIES`.
+    pub found: [app.Sum; 6] = [app.Sum {}; 6]
+    /// The same for the listed categories only.
     pub sums: [app.Sum; 6] = [app.Sum {}; 6]
     pub skips: u64 = 0
     pub tally: app.Tally = app.Tally {}
     /// What the list says above itself.
     pub summary: str = ""
+    /// This build cannot delete, and says so.
+    pub is_locked: bool = LOCKED
     /// The first skip of each category that ends by closing a program.
     priv closes: [Option<u64>; 6] = [.None; 6]
-    /// One per line: its number among the lines whose path looks the same once shortened, or 0.
-    priv numbers: Vec<u32> = []
-    /// Cells a path has in its line.
-    priv room: u64 = 0
+    /// Skips of each category, and how many of them are too recent.
+    priv left: [app.Left; 6] = [app.Left {}; 6]
 }
 
-pub fn Report.new(move preview: app.Preview) -> app.Report {
-    let r = app.Report { preview }
-    for ix in 0..r.preview.skipped.len() {
-        if r.preview.skipped[ix].close is .None { continue }
-        for place in 0..CATEGORY_COUNT {
-            if CATEGORIES[place].category == r.preview.skipped[ix].category && r.closes[place] is .None { r.closes[place] = .Some(ix) }
-        }
+@derive(Copy)
+priv struct Left {
+    count: u64 = 0
+    recent: u64 = 0
+}
+
+pub fn Report.new(move preview: platform.Preview) -> app.Report {
+    let skipped = app.Skips.new(std.mem.take(mut preview.skipped))
+    app.Report.of(move preview, move skipped)
+}
+
+priv fn Report.of(move preview: platform.Preview, move skipped: app.Skips) -> app.Report {
+    let r = app.Report { preview, skipped }
+    for row in r.preview.rows {
+        let place = app.place_of(row.category)
+        r.found[place] = r.found[place].plus(app.Sum { files: 1, bytes: row.bytes })
+    }
+    for ix in 0..r.skipped.all.len() {
+        let skip = r.skipped.all[ix]
+        let place = app.place_of(skip.category)
+        r.left[place].count += 1
+        if skip.reason is .Recent { r.left[place].recent += 1 }
+        if skip.close is .Some(_) && r.closes[place] is .None { r.closes[place] = .Some(ix) }
     }
     r
+}
+
+/// Takes a newer preview of the `scanned` categories and keeps the rest of the old one, which its
+/// ticket does not cover. The new rows go first: the outcomes of a clean are theirs, in order.
+pub fn Report.renew(mut r: app.Report, move preview: platform.Preview, scanned: [bool; 6]) {
+    let next = move preview
+    let skipped = app.Skips.new(std.mem.take(mut next.skipped))
+    skipped.keep(r.skipped, scanned)
+    let rows = std.mem.take(mut r.preview.rows)
+    rows.retain({ row => !scanned[app.place_of(row.category)] })
+    next.rows.append_move(move rows)
+    r = app.Report { is_locked: r.is_locked, ..app.Report.of(move next, move skipped) }
 }
 
 /// Puts the rows of the picked categories in order, then what is skipped in them.
@@ -69,19 +98,17 @@ pub fn Report.arrange(mut r: app.Report, picked: [bool; 6]) {
         let head = r.lines.len()
         r.lines.push(.Head(place))
         for ix in 0..r.preview.rows.len() {
-            if r.preview.rows[ix].category != CATEGORIES[place].category { continue }
-            r.lines.push(.Row(ix))
-            r.sums[place].files += 1
-            r.sums[place].bytes = r.sums[place].bytes.saturating_add(r.preview.rows[ix].bytes)
+            if r.preview.rows[ix].category == CATEGORIES[place] { r.lines.push(.Row(ix)) }
         }
+        r.sums[place] = r.found[place]
         if r.sums[place].files == 0 { r.lines.truncate(head) }
     }
     let head = r.lines.len()
     r.lines.push(.SkipHead)
     for place in 0..CATEGORY_COUNT {
         if !picked[place] { continue }
-        for ix in 0..r.preview.skipped.len() {
-            if r.preview.skipped[ix].category != CATEGORIES[place].category { continue }
+        for ix in 0..r.skipped.all.len() {
+            if r.skipped.all[ix].category != CATEGORIES[place] { continue }
             r.lines.push(.Skip(ix))
             r.skips += 1
         }
@@ -91,21 +118,9 @@ pub fn Report.arrange(mut r: app.Report, picked: [bool; 6]) {
     r.summary = r.summarize()
 }
 
-/// Tells apart the lines that read the same in `room` cells. Call it after `arrange`, and when the
-/// room changes.
-pub fn Report.fit_paths(mut r: app.Report, room: u64) {
-    let paths: Vec<str> = Vec.with_capacity(r.lines.len())
-    for line in r.lines { paths.push(r.path(line)) }
-    r.numbers = app.number_alike(paths, room)
-    r.room = room
-}
-
 pub fn Report.total(r: app.Report) -> app.Sum {
     let all = app.Sum {}
-    for s in r.sums {
-        all.files += s.files
-        all.bytes = all.bytes.saturating_add(s.bytes)
-    }
+    for s in r.sums { all = all.plus(s) }
     all
 }
 
@@ -114,6 +129,7 @@ pub fn Report.fate(r: app.Report, ix: u64) -> app.Fate {
     let .Some(done) = r.done else { return .Planned }
     if ix >= done.outcomes.len() { return .Unknown }
     match done.outcomes[ix] {
+        .Removed => .Removed
         .Requested => .Requested
         .Skipped { reason } => .Skipped(reason)
         .Unknown => .Unknown
@@ -121,8 +137,9 @@ pub fn Report.fate(r: app.Report, ix: u64) -> app.Fate {
     }
 }
 
-/// How the listed rows ended. Only a requested row adds bytes.
+/// How the listed rows ended. Only a removed row was freed.
 pub struct Tally {
+    pub removed: app.Sum = app.Sum {}
     pub requested: app.Sum = app.Sum {}
     pub unknown: u64 = 0
     pub unattempted: u64 = 0
@@ -131,63 +148,84 @@ pub struct Tally {
     pub why: str = ""
 }
 
+/// Whether files may be gone and none is known to be: then no number tells the result.
+pub fn Tally.is_unsure(t: app.Tally) -> bool { t.removed.files == 0 && t.requested.files + t.unknown > 0 }
+
+/// Counts a row of `bytes`.
+pub fn Tally.add(mut t: app.Tally, fate: app.Fate, bytes: u64) {
+    let one = app.Sum { files: 1, bytes }
+    match fate {
+        .Removed => t.removed = t.removed.plus(one)
+        .Requested => t.requested = t.requested.plus(one)
+        .Skipped(_) => t.skipped += 1
+        .Unattempted => t.unattempted += 1
+        .Unknown | .Planned => t.unknown += 1
+    }
+}
+
 priv fn Report.count(r: app.Report) -> app.Tally {
     let t = app.Tally {}
     let kept: [u64; 10] = [0; 10]
     for line in r.lines {
         let .Row(ix) = line else { continue }
-        match r.fate(ix) {
-            .Requested => {
-                t.requested.files += 1
-                t.requested.bytes = t.requested.bytes.saturating_add(r.preview.rows[ix].bytes)
-            }
-            .Skipped(reason) => {
-                t.skipped += 1
-                for i in 0..REASONS.len() { if REASONS[i] == reason { kept[i] += 1 } }
-            }
-            .Unattempted => t.unattempted += 1
-            .Unknown | .Planned => t.unknown += 1
-        }
+        let fate = r.fate(ix)
+        t.add(fate, r.preview.rows[ix].bytes)
+        if fate is .Skipped(reason) { for i in 0..REASONS.len() { if REASONS[i] == reason { kept[i] += 1 } } }
     }
     for i in 0..REASONS.len() {
         if kept[i] == 0 { continue }
-        let text = app.kept_text(kept[i], REASONS[i])
-        t.why = if t.why.is_empty() { text } else { "${t.why} ${text}" }
+        let text = if r.is_locked && REASONS[i] is .Denied { "" } else { app.kept_text(kept[i], REASONS[i]) }
+        t.why = app.joined(t.why, text)
     }
     t
 }
 
 priv fn Report.summarize(r: app.Report) -> str {
     if r.done is .Some(done) {
-        let t = r.tally
-        let text = "${app.many(t.requested.files, "pedido")}, ${app.bytes_text(t.requested.bytes)}."
-        if t.skipped > 0 { text = "${text} ${app.many(t.skipped, "omitido")}." }
-        if t.unknown > 0 { text = "${text} ${app.many(t.unknown, "desconocido")}." }
-        if t.unattempted > 0 { text = "${text} ${t.unattempted} sin intentar." }
-        return if done.stopped is .Some(why) { "${text} ${app.blocked_text(why)}" } else { text }
+        let text = app.tally_text(r.tally)
+        return if done.stopped is .Some(why) { app.joined(text, app.stopped_text(why)) } else { text }
     }
     let all = r.total()
-    let text = "${app.files_text(all.files)}, ${app.bytes_text(all.bytes)}. ${if r.skips == 1 { "1 se omite" } else { "${r.skips} se omiten" }}."
-    if r.preview.unknown == 0 { return text }
-    "${text} ${app.files_text(r.preview.unknown)} de otra limpieza sin confirmar."
+    // What an earlier clean left in doubt is on the first screen, and the list needs the room.
+    "${app.files_text(all.files)}, ${app.bytes_text(all.bytes)}. ${if r.skips == 1 { "1 se omite" } else { "${r.skips} se omiten" }}."
 }
 
-/// The first program to close to clean more of the picked categories, for the first screen.
+/// What the first screen says under the rows, the most important first: what an earlier clean left in
+/// doubt, the first program to close to clean more of the picked categories, and that nothing in
+/// Temp is normal.
 pub fn Report.note(r: app.Report, picked: [bool; 6]) -> str {
+    let text = app.past_text(r.preview.past)
     for place in 0..CATEGORY_COUNT {
         if !picked[place] { continue }
-        if r.closes[place] is .Some(ix) { return app.reason_text(r.preview.skipped[ix].reason, r.preview.skipped[ix].close) }
+        if r.closes[place] is .Some(ix) {
+            text = app.joined(text, app.reason_text(r.skipped.all[ix].reason, r.skipped.all[ix].close))
+            break
+        }
     }
-    ""
+    let temp = app.place_of(.Temp)
+    if picked[temp] && r.found[temp].files == 0 && r.left[temp].recent > 0 { text = app.joined(text, TEMP_IS_NEW) }
+    text
+}
+
+/// Why there is nothing to clean in the category at `place`, in at most 15 characters.
+pub fn Report.why_empty(r: app.Report, place: u64) -> str {
+    let left = r.left[place]
+    if r.closes[place] is .Some(ix) {
+        if r.skipped.all[ix].close is .Some(owner) { return "${app.owner_short(owner)} abierto" }
+    }
+    if left.count == 0 { "nada que borrar" }
+    else if left.recent == left.count { "todo es nuevo" }
+    else if left.recent * 2 > left.count { "casi todo nuevo" }
+    else { "se omite todo" }
 }
 
 /// Full path of a line, with nothing hidden in it. A skip without a path is its whole category.
 pub fn Report.path(r: app.Report, line: app.Line) -> str {
     match line {
         .Row(ix) => app.visible(r.preview.rows[ix].path)
-        .Skip(ix) => match r.preview.skipped[ix].path {
+        .Skip(ix) => match r.skipped.path(ix) {
             .Some(path) => app.visible(path)
-            .None => "${app.category_name(r.preview.skipped[ix].category)}: todo"
+            .None => "${app.category_name(r.skipped.all[ix].category)}: todo"
         }
         .Head(_) | .SkipHead => ""
     }
@@ -196,9 +234,9 @@ pub fn Report.path(r: app.Report, line: app.Line) -> str {
 /// Full path of line `ix`, or nothing past the end.
 pub fn Report.path_at(r: app.Report, ix: u64) -> str { if ix < r.lines.len() { r.path(r.lines[ix]) } else { "" } }
 
-/// Path of line `ix` as `fit_paths` left it. No other line of the list reads the same.
-pub fn Report.path_in_line(r: app.Report, ix: u64) -> str {
-    app.in_line(r.path(r.lines[ix]), r.room, if ix < r.numbers.len() { r.numbers[ix] } else { 0 })
+/// Paths of the lines from `first` to before `end`, in `room` cells each. No two read the same.
+pub fn Report.paths(r: app.Report, first: u64, end: u64, room: u64) -> Vec<str> {
+    app.tell_apart([r.path_at(ix) for ix in first..end], room, first)
 }
 
 /// What a line shows besides its path.
@@ -212,15 +250,20 @@ pub struct Item {
 pub fn Report.item(r: app.Report, line: app.Line) -> app.Item {
     let ix = match line {
         .Row(ix) => ix
-        .Skip(ix) => return app.Item { right: "", below: app.reason_text(r.preview.skipped[ix].reason, r.preview.skipped[ix].close), is_soft: true }
+        .Skip(ix) => return app.Item { right: "", below: app.reason_text(r.skipped.all[ix].reason, r.skipped.all[ix].close), is_soft: true }
         .Head(_) | .SkipHead => return app.Item { right: "" }
     }
-    let size = app.bytes_text(r.preview.rows[ix].bytes)
-    match r.fate(ix) {
-        .Planned => app.Item { right: size }
-        .Requested => app.Item { right: "pedido", below: size }
-        .Skipped(reason) => app.Item { right: "omitido", below: "${size}. ${app.reason_text(reason, .None)}", is_soft: true }
+    app.item_of(r.fate(ix), app.bytes_text(r.preview.rows[ix].bytes), r.is_locked)
+}
+
+/// What the line of a row shows.
+pub fn item_of(fate: app.Fate, size: str, is_locked: bool) -> app.Item {
+    match fate {
+        .Planned => app.Item { right: size.clone() }
+        .Removed => app.Item { right: "borrado", below: size.clone() }
+        .Requested => app.Item { right: "pedido", below: "${size}. sin confirmar que se borró.", is_doubtful: true }
+        .Skipped(reason) => app.Item { right: "omitido", below: "${size}. ${if is_locked && reason is .Denied { LOCKED_ROW } else { app.reason_text(reason, .None) }}", is_soft: true }
         .Unknown => app.Item { right: "desconocido", below: "${size}. no se pudo confirmar si se borró.", is_doubtful: true }
-        .Unattempted => app.Item { right: "no intentado", below: size, is_soft: true }
+        .Unattempted => app.Item { right: "no intentado", below: size.clone(), is_soft: true }
     }
 }

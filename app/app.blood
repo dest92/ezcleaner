@@ -1,0 +1,194 @@
+/// Everything the window holds, and what each message and each answer of the worker does to it.
+namespace app
+
+/// Everything the window draws from.
+pub struct App {
+    pub state: app.State
+    pub motion: app.Motion
+    pub report: app.Report
+    pub browse: app.Browse = app.Browse {}
+    pub fit: app.Fit = app.Fit {}
+    /// Progress of the work under way.
+    pub pace: app.Pace = app.Pace {}
+    /// For the worker, in order.
+    pub orders: Vec<app.Order> = []
+    /// Proof that the damaged journal was asked about.
+    priv reset: Option<platform.Reset> = .None
+    /// Where the pointer was in the last turn.
+    pub pointer: [f32; 2] = [0.0; 2]
+    /// The control the keyboard was on in the last turn.
+    pub focus: ui.Id = ui.NO_KEY
+    /// The screen or its size changed and the pointer may be over something else without having moved.
+    pub is_new_screen: bool = false
+    /// Whether the part that scrolls goes on above and below what is in sight.
+    pub more: [bool; 2] = [false; 2]
+    pub tex: app.Textures = app.Textures {}
+}
+
+/// The app as it opens, with its first scan ordered.
+pub fn App.new() -> app.App {
+    let state = app.State.new()
+    app.App {
+        state, motion: app.Motion.resting(state)
+        report: app.Report.new(platform.Preview { ticket: .None, rows: [], skipped: [], past: platform.Past { unknown: 0, gap: false } })
+        orders: [.Scan([true; 6])]
+    }
+}
+
+/// Applies `msg` and starts what it shows.
+pub fn App.send(mut a: app.App, msg: app.Msg, now_ns: u64) {
+    let before = a.state.clone()
+    app.update(mut a.state, msg, now_ns)
+    if !before.is_busy && a.state.is_busy { a.order(before.screen) }
+    if before.screen is .Confirm && a.state.screen is .Clean { a.void() }
+    let current = a.browse.current()
+    match msg {
+        .Step(step) => a.browse.step(step, a.report.lines)
+        .Scroll { dy, y } => {
+            a.browse.scroll(dy, a.report.lines.len())
+            a.browse.pointed = app.line_at(y, a.browse.top_pt, a.report.lines, a.browse.shown_h)
+        }
+        .Point(at) => a.browse.pointed = at
+        .Choose(ix) => a.browse.cursor = ix
+        .Read(by) => {
+            let to = std.num.max(0, a.browse.path_line.to_i64() + by).to_u64()
+            a.browse.path_line = std.num.min(to, app.path_end(a))
+        }
+        _ => {}
+    }
+    if a.browse.current() != current { a.browse.path_line = 0 }
+    a.settle(before, msg)
+}
+
+/// Orders the work that the current screen waits for.
+priv fn App.order(mut a: app.App, from: app.Screen) {
+    a.pace = app.Pace {}
+    match a.state.screen {
+        .Scan { asks } => match a.reset {
+            .Some(reset) if from is .Reset => a.orders.push(.Empty(reset))
+            _ => a.orders.push(.Scan(if asks { a.state.picked } else { [true; 6] }))
+        }
+        // The confirmation opens only with a ticket, and it is good for one clean.
+        .Work => match a.report.preview.ticket {
+            .Some(ticket) => a.orders.push(.Clean(ticket))
+            .None => a.halt(.Ticket)
+        }
+        .Halt(_) => a.orders.push(.Mend)
+        _ => {}
+    }
+    a.reset = .None
+    a.report.preview.ticket = .None
+}
+
+/// Nothing shown so far may be cleaned any more.
+priv fn App.void(mut a: app.App) {
+    a.report.preview.ticket = .None
+    a.orders.push(.Void)
+}
+
+/// Takes the answer of the worker.
+pub fn App.hear(mut a: app.App, move news: app.News, now_ns: u64) {
+    let before = a.state.clone()
+    let was_ended = before.is_ending
+    a.state.is_busy = false
+    a.state.is_ending = false
+    match move news {
+        .Scanned(preview) => a.take_preview(move preview, was_ended)
+        .Cleaned(done) => {
+            a.report.done = .Some(move done)
+            a.state.screen = .Done
+        }
+        .Damaged(reset) => {
+            a.reset = .Some(reset)
+            a.state.screen = .Reset
+        }
+        // Whatever the user had confirmed, only a new scan follows.
+        .Mended => {
+            a.state.screen = .Scan { asks: false }
+            a.state.is_busy = true
+            a.state.is_ending = was_ended
+            a.order(before.screen)
+        }
+        .Halted(why) => a.halt(why)
+    }
+    a.state.mind(before.screen, now_ns)
+    a.settle(before, .Wake)
+}
+
+priv fn App.halt(mut a: app.App, why: app.Halt) {
+    a.state.is_busy = false
+    a.state.screen = .Halt(why)
+}
+
+/// A cancelled scan is worth nothing, even if it ended first: its numbers are partial.
+priv fn App.take_preview(mut a: app.App, move preview: platform.Preview, was_ended: bool) {
+    let asks = a.state.screen is .Scan { asks: true }
+    if was_ended {
+        a.void()
+        a.state.screen = if asks { .Clean } else { .Halt(.Cancelled) }
+        return
+    }
+    if asks {
+        a.report.renew(move preview, a.state.picked)
+    } else {
+        // Its ticket covers categories that are not ticked. Voiding it also frees its rows.
+        a.report = app.Report.new(move preview)
+        a.void()
+    }
+    a.state.found = a.report.found
+    a.state.screen = if !asks || a.state.total().files == 0 { .Clean } else if a.report.preview.ticket is .None { .Halt(.Ticket) } else { .Confirm }
+}
+
+/// Prepares and animates what changed since `before`.
+priv fn App.settle(mut a: app.App, before: app.State, msg: app.Msg) {
+    let is_new = app.screen_key(before.screen) != app.screen_key(a.state.screen)
+    if is_new {
+        a.is_new_screen = true
+        a.more = [false; 2]
+        a.prepare()
+    }
+    a.motion.react(before, a.state, msg)
+    a.motion.scroll_to(a.browse.top_pt, is_new)
+}
+
+/// The link that opened the list, when `msg` just closed it: the keyboard goes back there.
+pub fn App.focus_after(a: app.App, before: app.Screen) -> Option<ui.Id> {
+    if before is .Review && a.state.screen is .Confirm { return .Some(app.review_id()) }
+    let is_back = (before is .Files && a.state.screen is .Clean) || (before is .Detail && a.state.screen is .Done)
+    if is_back { .Some(app.other_id(a.state.screen)) } else { .None }
+}
+
+/// Whether the screen is a list.
+pub fn is_list(screen: app.Screen) -> bool { screen is .Files || screen is .Review || screen is .Detail }
+
+/// Gives the screen that just opened its data.
+priv fn App.prepare(mut a: app.App) {
+    if app.is_list(a.state.screen) || a.state.screen is .Done {
+        a.report.arrange(a.state.picked)
+    }
+    a.browse = app.Browse { shown_h: a.list_h() }
+}
+
+priv fn App.summary_lines(a: app.App) -> u64 { app.lines_of(a.report.summary, a.fit.line_chars()) }
+
+priv fn App.list_h(a: app.App) -> f32 { a.fit.list_h(a.summary_lines()) }
+
+/// Height of a list and the full path under it.
+pub fn App.browser_h(a: app.App) -> f32 { a.fit.browser_h(a.summary_lines()) }
+
+/// Fits the screen to a window of another size. The list, the focus and what is typed stay where
+/// they are. Returns whether the size changed.
+pub fn App.resize(mut a: app.App, size: ui.Size, now_ns: u64) -> bool {
+    let fit = app.Fit.of(size)
+    if fit == a.fit { return false }
+    a.fit = fit
+    a.is_new_screen = true
+    // The delete button moved, maybe under a still pointer: its wait starts again.
+    if a.state.is_guarded() {
+        a.state.guard = core.Guard.open(now_ns)
+        a.motion.empty_main()
+    }
+    a.browse.refit(a.list_h(), a.report.lines.len())
+    a.motion.scroll_to(a.browse.top_pt, true)
+    true
+}

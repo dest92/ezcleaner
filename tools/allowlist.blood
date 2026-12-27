@@ -69,14 +69,15 @@ fn is_pure_std_ns(ns: str) -> bool {
     ])
 }
 
-/// Effectful `std` names allowed by row ("prod", "test", "regressions", "crash").
+/// Effectful `std` names allowed by row ("prod", "main" for app/main.blood, "test", "regressions", "crash").
 /// `std.os` and `std.net` have no entries here by default.
 fn is_allowed_std_ref(row: str, pkg: str, ns: str, item: str) -> bool {
     if is_pure_std_ns(ns) { return true }
     if ns == "sys" {
         return match row {
             "prod" => pkg == "platform" && in_list(item, ["Clock", "Fs", "IoError", "Random", "utf8_to_utf16_nul"]),
-            "test" => in_list(item, ["Clock", "Command", "Env", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Output", "Process", "Stdio", "argv_command", "command", "run_batch", "utf8_to_utf16_nul", "write_text"]),
+            "main" => in_list(item, ["Clock", "Random"]),
+            "test" => in_list(item, ["Clock", "Command", "Env", "Fs", "Host", "IoError", "MemFs", "Nonzero", "Output", "Process", "Random", "Stdio", "argv_command", "command", "run_batch", "utf8_to_utf16_nul", "write_text"]),
             "regressions" => in_list(item, ["Clock", "Command", "Exit", "Fs", "Host", "IoChild", "IoError", "MemFs", "Nonzero", "Process", "Random", "SpawnOptions", "command", "spawn_io", "utf8_to_utf16_nul", "write_text"]),
             "crash" => in_list(item, ["Clock", "Env", "Fs", "Host", "IoError", "Process", "Random", "write_text"]),
             _ => false,

@@ -36,7 +36,6 @@ priv const SPACING_EM: f32 = 0.04
 @derive(Copy)
 pub struct Textures {
     pub bar: ui.ImageId = ui.ImageId.none()
-    pub chip: ui.ImageId = ui.ImageId.none()
     /// The page itself, dust included: opaque, so nothing has to be painted under it.
     pub page: ui.ImageId = ui.ImageId.none()
     /// What joins a page to its copies on the right and below.
@@ -49,96 +48,6 @@ pub struct Textures {
     pub wear: [ui.ImageId; 2] = [ui.ImageId.none(); 2]
     pub hatch: ui.ImageId = ui.ImageId.none()
     pub mark: ui.ImageId = ui.ImageId.none()
-}
-
-/// Everything the window draws from.
-pub struct App {
-    pub state: app.State
-    pub motion: app.Motion
-    pub report: app.Report
-    pub browse: app.Browse = app.Browse {}
-    pub fit: app.Fit = app.Fit {}
-    /// Where the pointer was in the last turn.
-    pub pointer: [f32; 2] = [0.0; 2]
-    /// The control the keyboard was on in the last turn.
-    pub focus: ui.Id = ui.NO_KEY
-    /// The screen or its size changed and the pointer may be over something else without having moved.
-    pub is_new_screen: bool = false
-    /// Whether the part that scrolls goes on above and below what is in sight.
-    pub more: [bool; 2] = [false; 2]
-    pub tex: app.Textures = app.Textures {}
-}
-
-/// Applies `msg` and starts what it shows.
-pub fn App.send(mut a: app.App, msg: app.Msg, now_ns: u64) {
-    let before = a.state
-    app.update(mut a.state, msg, now_ns)
-    let is_new = app.screen_key(before.screen) != app.screen_key(a.state.screen)
-    if is_new {
-        a.is_new_screen = true
-        a.more = [false; 2]
-        a.prepare(before.screen)
-    }
-    let current = a.browse.current()
-    match msg {
-        .Step(step) => a.browse.step(step, a.report.lines)
-        .Scroll { dy, y } => {
-            a.browse.scroll(dy, a.report.lines.len())
-            a.browse.pointed = app.line_at(y, a.browse.top_pt, a.report.lines, a.browse.shown_h)
-        }
-        .Point(at) => a.browse.pointed = at
-        .Choose(ix) => a.browse.cursor = ix
-        .Read(by) => {
-            let to = std.num.max(0, a.browse.path_line.to_i64() + by).to_u64()
-            a.browse.path_line = std.num.min(to, app.path_end(a))
-        }
-        _ => {}
-    }
-    if a.browse.current() != current { a.browse.path_line = 0 }
-    a.motion.react(before, a.state, msg)
-    a.motion.scroll_to(a.browse.top_pt, is_new)
-}
-
-/// The link that opened the list, when `msg` just closed it: the keyboard goes back there.
-pub fn App.focus_after(a: app.App, before: app.Screen) -> Option<ui.Id> {
-    let is_back = (before is .Files && a.state.screen is .Clean) || (before is .Detail && a.state.screen is .Done)
-    if is_back { .Some(app.other_id(a.state.screen)) } else { .None }
-}
-
-/// Gives the screen that just opened its data. The result is sample data until `platform` cleans.
-priv fn App.prepare(mut a: app.App, from: app.Screen) {
-    if a.state.screen is .Clean { a.report.done = .None }
-    if from is .Confirm && a.state.screen is .Done { a.report.done = .Some(app.sample_done()) }
-    if a.state.screen is .Files || a.state.screen is .Done || a.state.screen is .Detail {
-        a.report.arrange(a.state.picked)
-        a.report.fit_paths(a.fit.path_chars())
-    }
-    a.browse = app.Browse { shown_h: a.list_h() }
-}
-
-priv fn App.summary_lines(a: app.App) -> u64 { app.lines_of(a.report.summary, a.fit.line_chars()) }
-
-priv fn App.list_h(a: app.App) -> f32 { a.fit.list_h(a.summary_lines()) }
-
-/// Height of a list and the full path under it.
-pub fn App.browser_h(a: app.App) -> f32 { a.fit.browser_h(a.summary_lines()) }
-
-/// Fits the screen to a window of another size. The list, the focus and what is typed stay where
-/// they are. Returns whether the size changed.
-pub fn App.resize(mut a: app.App, size: ui.Size, now_ns: u64) -> bool {
-    let fit = app.Fit.of(size)
-    if fit == a.fit { return false }
-    a.fit = fit
-    a.is_new_screen = true
-    // The delete button moved, maybe under a still pointer: its wait starts again.
-    if a.state.is_guarded() {
-        a.state.guard = core.Guard.open(now_ns)
-        a.motion.empty_main()
-    }
-    if a.state.screen is .Files || a.state.screen is .Detail { a.report.fit_paths(fit.path_chars()) }
-    a.browse.refit(a.list_h(), a.report.lines.len())
-    a.motion.scroll_to(a.browse.top_pt, true)
-    true
 }
 
 pub fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
@@ -205,30 +114,32 @@ pub fn spaced(mut v: ui.View<app.Msg>, key: str, text: str, ink: ui.Color, size_
     }
 }
 
-/// More lines than any text has room for.
-priv const PARAGRAPH_LINES: u64 = 6
-
-/// Lines that `paragraph` makes of `text`.
-pub fn lines_of(text: str, room: u64) -> u64 {
+/// All of `text` in lines of at most `room` characters.
+pub fn wrapped(text: str, room: u64) -> Vec<str> {
+    let lines: Vec<str> = []
     let rest = text.clone()
-    for ix in 0..PARAGRAPH_LINES {
-        if rest.is_empty() { return ix }
-        let (_, after) = app.wrap_at(rest, room)
+    while !rest.is_empty() {
+        let (line, after) = app.wrap_at(rest, room)
+        // A word longer than the line is cut: every turn takes something, and nothing is lost.
+        if line.is_empty() {
+            lines.append_move(app.cut(rest, room))
+            break
+        }
+        lines.push(line)
         rest = after
     }
-    PARAGRAPH_LINES
+    lines
 }
 
-/// Body text in lines of `room` characters. pkg/ui ignores line height on Windows, so each line
-/// is placed.
+/// Lines that `paragraph` makes of `text`.
+pub fn lines_of(text: str, room: u64) -> u64 { app.wrapped(text, room).len() }
+
+/// Body text in lines of `room` characters, as many as it needs. pkg/ui ignores line height on
+/// Windows, so each line is placed.
 pub fn paragraph(mut v: ui.View<app.Msg>, key: str, text: str, ink: ui.Color, room: u64, h: f32 = 22.0, size_pt: f32 = 14.0) {
+    let lines = app.wrapped(text, room)
     v.col(key, ui.Box {}) { mut v =>
-        let rest = text.clone()
-        for ix in 0..PARAGRAPH_LINES {
-            let (line, after) = app.wrap_at(rest, room)
-            if !line.is_empty() { v.row_ix(ix, ui.Box {}) { mut v => app.write(mut v, "line", line, ink, h, size_pt) } }
-            rest = after
-        }
+        for ix in 0..lines.len() { v.row_ix(ix, ui.Box {}) { mut v => app.write(mut v, "line", lines[ix], ink, h, size_pt) } }
     }
 }
 
@@ -253,19 +164,16 @@ pub fn passage(mut v: ui.View<app.Msg>, key: str, lead: str, lead_ink: ui.Color,
 /// Worn holes show the background color.
 pub fn headline(mut v: ui.View<app.Msg>, a: app.App, key: str, text: str, ink: ui.Color, size_pt: f32, line_pt: f32, stamp: f32 = 1.0) {
     let room = a.fit.title_chars()
-    let count = app.lines_of(text, room)
+    let lines = app.wrapped(text, room)
     let widest = std.num.min(std.text.char_count(text), room)
     let style = v.style(ui.Style { color: .Some(ink), font: font(FACE_TITLE, size_pt, line_pt) })
-    app.worn(mut v, a.tex, key, line_pt * count.to_f32(), app.title_w(widest, size_pt), stamp) { mut v =>
+    app.worn(mut v, a.tex, key, line_pt * lines.len().to_f32(), app.title_w(widest, size_pt), stamp) { mut v =>
         v.col("lines", ui.Box {}) { mut v =>
-            let rest = text.clone()
-            for ix in 0..count {
-                let (line, after) = app.wrap_at(rest, room)
+            for ix in 0..lines.len() {
                 v.row_ix(ix, ui.Box {}) { mut v =>
-                    v.text_box("text", line, .Fill, .Fixed { pt: line_pt }, style)
+                    v.text_box("text", lines[ix], .Fill, .Fixed { pt: line_pt }, style)
                     v.describe_heading()
                 }
-                rest = after
             }
         }
     }

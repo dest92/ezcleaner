@@ -1,5 +1,5 @@
 /// SAMPLE DATA for the lists: an invented preview and the invented result of cleaning it. The
-/// rows that are cleaned add up to the sizes in sample.blood; the rest are small.
+/// rows that are cleaned add up to `SAMPLE_MB`; the rest are small.
 namespace app
 
 priv const CHROME: str = "C:\\Users\\ana\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data"
@@ -60,29 +60,42 @@ priv const SAMPLE_ROWS: [app.SampleRow; 36] = [
 priv const LOST_ROW: u64 = 33
 priv const UNTRIED_FROM: u64 = 34
 
-/// What a scan would have found.
-pub fn sample_preview() -> app.Preview {
-    let rows: Vec<app.Row> = []
-    for r in SAMPLE_ROWS { rows.push(app.Row { category: r.category, path: "${r.folder}\\${r.name}", bytes: r.bytes }) }
-    let skipped: Vec<app.Skip> = []
-    skipped.push(app.Skip {
+/// By place in `CATEGORIES`.
+priv const SAMPLE_MB: [u64; 6] = [1640, 920, 610, 480, 170, 60]
+priv const ALL: [bool; 6] = [true; 6]
+
+/// What a scan of `places` would have found.
+priv fn sample_scan(places: [bool; 6], ticket: Option<platform.Ticket> = .None) -> platform.Preview {
+    let rows: Vec<platform.Row> = []
+    for r in SAMPLE_ROWS { rows.push(platform.Row { category: r.category, path: "${r.folder}\\${r.name}", bytes: r.bytes }) }
+    let skipped: Vec<platform.Skip> = []
+    skipped.push(platform.Skip {
         category: .Browser
         path: .Some("C:\\Users\\ana\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Cache\\Cache_Data")
         reason: .Active
         close: .Some(.Edge)
     })
-    skipped.push(app.Skip { category: .Temp, path: .Some("${TEMP}\\presupuesto"), reason: .Recent, close: .None })
-    skipped.push(app.Skip { category: .Temp, path: .Some("${TEMP}\\wct9A1.tmp"), reason: .Pending, close: .None })
-    skipped.push(app.Skip { category: .Temp, path: .Some("${TEMP}\\acceso-a-fotos"), reason: .Unsafe, close: .None })
-    skipped.push(app.Skip { category: .Temp, path: .Some("${TEMP}\\camara_2031"), reason: .Clock, close: .None })
-    skipped.push(app.Skip { category: .Shader, path: .Some("${SHADERS}\\viejo.val"), reason: .Denied, close: .None })
-    app.Preview { ticket: .None, rows, skipped, unknown: 0 }
+    skipped.push(platform.Skip { category: .Temp, path: .Some("${TEMP}\\presupuesto"), reason: .Recent })
+    skipped.push(platform.Skip { category: .Temp, path: .Some("${TEMP}\\wct9A1.tmp"), reason: .Pending })
+    skipped.push(platform.Skip { category: .Temp, path: .Some("${TEMP}\\acceso-a-fotos"), reason: .Unsafe })
+    skipped.push(platform.Skip { category: .Temp, path: .Some("${TEMP}\\camara_2031"), reason: .Clock })
+    skipped.push(platform.Skip { category: .Shader, path: .Some("${SHADERS}\\viejo.val"), reason: .Denied })
+    rows.retain({ r => places[app.place_of(r.category)] })
+    skipped.retain({ s => places[app.place_of(s.category)] })
+    preview(move rows, move skipped, ticket)
 }
 
-/// What cleaning `sample_preview` would have answered.
-pub fn sample_done() -> app.Done {
-    let outcomes: Vec<app.Outcome> = []
+priv fn preview(move rows: Vec<platform.Row>, move skipped: Vec<platform.Skip>, ticket: Option<platform.Ticket> = .None) -> platform.Preview {
+    platform.Preview { ticket, rows, skipped, past: platform.Past { unknown: 0, gap: false } }
+}
+
+priv fn sample_preview() -> platform.Preview { sample_scan(ALL) }
+
+/// What cleaning `sample_scan(places)` would have answered.
+priv fn sample_done(places: [bool; 6] = ALL) -> platform.Done {
+    let outcomes: Vec<platform.Outcome> = []
     for ix in 0..SAMPLE_ROWS.len() {
+        if !places[app.place_of(SAMPLE_ROWS[ix].category)] { continue }
         outcomes.push(if SAMPLE_ROWS[ix].kept is .Some(reason) {
             .Skipped { reason }
         } else if ix == LOST_ROW {
@@ -93,5 +106,13 @@ pub fn sample_done() -> app.Done {
             .Requested
         })
     }
-    app.Done { outcomes, stopped: .None }
+    platform.Done { outcomes, stopped: .None }
+}
+
+/// The report of a build that can delete.
+priv fn sample_report() -> app.Report { app.Report { is_locked: false, ..app.Report.new(sample_preview()) } }
+
+/// The first screen after a scan that found the sample.
+priv fn sample_state() -> app.State {
+    app.State { screen: .Clean, is_busy: false, found: sample_report().found, ..app.State.new() }
 }

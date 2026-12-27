@@ -4,16 +4,14 @@ namespace app
 priv const REASON_COUNT: u64 = 10
 
 priv fn sample(picked: [bool; 6]) -> app.Report {
-    let r = app.Report.new(app.sample_preview())
+    let r = sample_report()
     r.arrange(picked)
     r
 }
 
-priv const ALL: [bool; 6] = [true; 6]
-
 test "the sample rows add up to the sizes of the first screen" {
     let r = sample(ALL)
-    for i in 0..CATEGORY_COUNT { assert r.sums[i].bytes / 1_000_000 == CATEGORIES[i].mb }
+    for i in 0..CATEGORY_COUNT { assert r.sums[i].bytes / 1_000_000 == SAMPLE_MB[i] }
 }
 
 test "every row and skip of the picked categories is listed once, under its category" {
@@ -25,45 +23,45 @@ test "every row and skip of the picked categories is listed once, under its cate
         match line {
             .Head(at) => { place = at }
             .Row(ix) => {
-                assert r.preview.rows[ix].category == CATEGORIES[place].category
+                assert r.preview.rows[ix].category == CATEGORIES[place]
                 rows += 1
             }
             .SkipHead => { assert rows == r.preview.rows.len() }
             .Skip(_) => { skips += 1 }
         }
     }
-    assert rows == r.preview.rows.len() && skips == r.preview.skipped.len() && r.skips == skips
+    assert rows == r.preview.rows.len() && skips == r.skipped.all.len() && r.skips == skips
     let none = sample([false; 6])
     assert none.lines.is_empty()
     let only_nuget = sample([false, false, false, true, false, false])
     assert only_nuget.lines.len() == 3 && only_nuget.skips == 0
 }
 
-test "only requested rows add bytes and nothing is rounded up" {
-    let r = app.Report.new(app.sample_preview())
-    r.done = .Some(app.sample_done())
-    r.arrange(app.State.sample().picked)
+test "requested rows add up apart and nothing is rounded up" {
+    let r = sample_report()
+    r.done = .Some(sample_done())
+    r.arrange(sample_state().picked)
     assert r.tally.requested.bytes == 3_400_000_000 && r.tally.requested.files == 17
     assert r.tally.skipped == 14 && r.tally.unknown == 1 && r.tally.unattempted == 2
-    assert r.summary == "17 pedidos, 3,4 GB. 14 omitidos. 1 desconocido. 2 sin intentar."
+    assert r.summary == "17 pedidos sin confirmar, 3,4 GB. 1 desconocido. 14 omitidos. 2 sin intentar."
     assert r.tally.why == "11 en uso. 3 cambiaron desde el análisis."
     assert app.bytes_text(3_399_999_999) == "3,3 GB"
     assert app.bytes_text(999_999) == "999 KB" && app.bytes_text(60) == "60 bytes"
 }
 
 test "a row without a result is unknown and claims nothing" {
-    let r = app.Report.new(app.sample_preview())
-    r.done = .Some(app.Done { outcomes: [], stopped: .Some(.Clock) })
+    let r = sample_report()
+    r.done = .Some(platform.Done { outcomes: [], stopped: .Some(.Clock) })
     r.arrange(ALL)
     assert r.tally.requested == app.Sum {} && r.tally.unknown == r.preview.rows.len()
     assert r.item(.Row(0)).right == "desconocido"
-    assert r.summary.contains("0 pedidos, 0 bytes.") && r.summary.contains("cambió la hora")
+    assert r.summary.ends_with("desconocidos. se detuvo: la hora de windows cambió o no se pudo leer.")
 }
 
 test "each result has its own word and a skipped row says why" {
-    let r = app.Report.new(app.sample_preview())
+    let r = sample_report()
     assert r.item(.Row(0)).right == "45 MB"
-    r.done = .Some(app.sample_done())
+    r.done = .Some(sample_done())
     assert r.item(.Row(0)).right == "pedido"
     assert r.item(.Row(7)).right == "omitido" && r.item(.Row(7)).below == "48 KB. lo está usando otro programa."
     assert r.item(.Row(33)).right == "desconocido" && r.item(.Row(34)).right == "no intentado"
@@ -86,12 +84,12 @@ test "every reason reads differently and an open program is named" {
 }
 
 test "a skip without a path names its category" {
-    let skipped: Vec<app.Skip> = []
-    skipped.push(app.Skip { category: .Temp, path: .None, reason: .Pending, close: .None })
-    let r = app.Report.new(app.Preview { ticket: .None, rows: [], skipped, unknown: 2 })
+    let skipped: Vec<platform.Skip> = []
+    skipped.push(platform.Skip { category: .Temp, path: .None, reason: .Pending, close: .None })
+    let r = app.Report.new(platform.Preview { past: platform.Past { unknown: 2, gap: false }, ..preview([], move skipped) })
     r.arrange(ALL)
     assert r.lines.len() == 2 && r.path_at(1) == "temporales: todo" && r.path_at(9) == ""
-    assert r.summary == "0 archivos, 0 bytes. 1 se omite. 2 archivos de otra limpieza sin confirmar."
+    assert r.summary == "0 archivos, 0 bytes. 1 se omite."
 }
 
 test "no reason claims what platform could not find out" {
@@ -105,8 +103,48 @@ test "no reason claims what platform could not find out" {
 }
 
 test "the note names a program only while its category is picked" {
-    let r = app.Report.new(app.sample_preview())
+    let r = sample_report()
     assert r.note(ALL) == "edge está abierto. se omite hasta que lo cierres."
     // Edge is a skip of the browsers, the first category.
     assert r.note([false, true, true, true, true, true]) == ""
+}
+
+test "skips stored by folder give back every path, reason and program" {
+    let from: Vec<platform.Skip> = [
+        platform.Skip { category: .Temp, path: .Some("C:\\T\\ñandú 日本.tmp"), reason: .Recent }
+        platform.Skip { category: .Temp, path: .Some("C:\\T\\b"), reason: .Io }
+        platform.Skip { category: .Temp, path: .None, reason: .Pending }
+        platform.Skip { category: .Temp, path: .Some("C:\\T\\b\\"), reason: .Busy }
+        platform.Skip { category: .Browser, path: .Some("sin carpeta"), reason: .Active, close: .Some(.Edge) }
+        platform.Skip { category: .Browser, path: .Some(""), reason: .Unsafe }
+        platform.Skip { category: .Temp, path: .Some("C:\\T\\c"), reason: .Recent }
+    ]
+    let s = app.Skips.new(from.clone())
+    let kept = app.Skips {}
+    let is_browser = [false; 6]
+    is_browser[app.place_of(.Browser)] = true
+    kept.keep(s, is_browser)
+    let left: u64 = 0
+    for ix in 0..from.len() {
+        assert s.all[ix].category == from[ix].category && s.all[ix].reason == from[ix].reason
+        assert s.all[ix].close == from[ix].close && s.path(ix) == from[ix].path
+        if from[ix].category is .Browser { continue }
+        assert kept.all[left].reason == from[ix].reason && kept.path(left) == from[ix].path
+        left += 1
+    }
+    assert kept.all.len() == left && left == 5
+}
+
+test "a newer scan of one category keeps the skips of the others" {
+    let old: Vec<platform.Skip> = [
+        platform.Skip { category: .Temp, path: .Some("C:\\T\\viejo"), reason: .Recent }
+        platform.Skip { category: .Browser, path: .Some("C:\\B\\uno"), reason: .Active, close: .Some(.Edge) }
+    ]
+    let r = app.Report.new(preview([], move old))
+    let scanned = [false; 6]
+    scanned[app.place_of(.Temp)] = true
+    r.renew(preview([], [platform.Skip { category: .Temp, path: .Some("C:\\T\\nuevo"), reason: .Recent }]), scanned)
+    assert r.skipped.all.len() == 2 && r.preview.skipped.is_empty()
+    assert r.skipped.path(0) == .Some("C:\\T\\nuevo") && r.skipped.path(1) == .Some("C:\\B\\uno")
+    assert r.why_empty(app.place_of(.Browser)) == "edge abierto"
 }

@@ -1,9 +1,13 @@
 Package {
     name: "app"
     entry: "app.main"
-    caps: []
+    // The worker reads files and clocks, and the ticket is random.
+    caps: [.Fs, .Clock, .Random, .Scheduler]
+    // One test runs the whole engine inside a TempDir.
+    test_caps: [.Fs, .Clock, .Random, .Scheduler, .Env]
     deps: [
         Dep { name: "core" }
+        Dep { name: "platform", caps: [.Fs, .Clock, .Random], allow_ffi: true }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]

@@ -10,7 +10,7 @@ priv struct Rig {
 }
 
 priv fn rig() -> app.Rig {
-    let state = app.State.sample()
+    let state = sample_state()
     let motion = app.Motion.resting(state)
     motion.tick(START)
     app.Rig { state, motion }
@@ -27,9 +27,8 @@ priv fn Rig.send_at(mut r: app.Rig, msg: app.Msg, now_ns: u64) {
 test "at rest nothing moves and values mirror the state" {
     let r = rig()
     assert !r.motion.is_moving()
-    assert r.motion.value(TOTAL) == 3400.0
+    assert r.motion.value(TOTAL) == app.in_mb(r.state.total())
     assert r.motion.value(BAR) == 1.0 && r.motion.value(BAR + 3) == 0.0
-    assert r.motion.value(CHIP) == 1.0 && r.motion.value(CHIP + 1) == 0.0
 }
 
 test "a wipe starts at the first tick, advances and ends exactly" {
@@ -76,7 +75,7 @@ test "the count passes between both totals and lands on the exact one" {
     for i in 1..CATEGORY_COUNT { r.send(.Pick(i)) }
     r.motion.tick(START + 251 * MS)
     r.motion.tick(START + 501 * MS)
-    assert r.motion.value(TOTAL) == r.state.total_mb().to_f32()
+    assert r.motion.value(TOTAL) == app.in_mb(r.state.total())
     assert r.motion.value(TOTAL) == 480.0
 }
 
@@ -117,12 +116,13 @@ test "without animation effects every change is instant and hover still lights" 
     r.motion.enabled = false
     let id = ui.key("a")
     r.send(.Pick(0))
-    r.send(.AskClean)
+    r.state.screen = .Confirm
+    r.state.guard = core.Guard.open(START)
     assert r.motion.value(FILL) == 0.0
     r.send_at(.Wake, START + 500 * MS)
     assert r.motion.value(FILL) == 1.0
     r.send_at(.Clean, START + 500 * MS)
-    assert r.state.screen is .Done
+    assert r.state.screen is .Work
     let _ = r.motion.touch(app.Touch { hover: id })
     assert !r.motion.is_moving()
     assert r.motion.value(BAR) == 0.0 && r.motion.value(TOTAL) == 1760.0
@@ -153,11 +153,10 @@ test "a delete button fills in when it becomes active and only its press leaves 
 
 test "a click during an animation takes effect at once" {
     let r = rig()
-    r.send(.Open(.Tune))
-    r.send(.Flip(0))
-    r.send(.Flip(0))
-    r.send(.Flip(0))
-    assert !r.state.tweak_on(0)
+    r.send(.Pick(0))
+    r.send(.Pick(0))
+    r.send(.Pick(0))
+    assert !r.state.picked[0]
     r.send(.Open(.Advanced))
     assert r.state.screen is .Advanced
 }
@@ -186,7 +185,7 @@ test "the loop takes one turn per frame for the pointer and never sleeps through
 }
 
 test "hover alone is drawn at half the rate, and a press at once at the full one" {
-    let m = app.Motion.resting(app.State.sample())
+    let m = app.Motion.resting(sample_state())
     m.tick(1_000)
     let one = ui.key("one")
     assert m.touch(app.Touch { hover: one })
