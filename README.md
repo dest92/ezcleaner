@@ -14,7 +14,7 @@
 
 </div>
 
-> **Nothing can delete anything yet.** There is no release. The window is on `feat/ui` and a read-only scan is on `feat/scan`.
+> **No build deletes or changes anything yet.** There is no release. The window, scan, deletion engine and four settings are merged on `main`, but the engine and settings stay locked (`RELEASED = false`, `SETTINGS_UNLOCKED = false`).
 
 <img src="docs/assets/rule.png" alt="" width="100%">
 
@@ -37,7 +37,7 @@ Later: Windows.old, update leftovers, Delivery Optimization, memory dumps, the R
 
 ## How it stays safe
 
-These are the rules the engine must meet before it may delete anything. The engine is not written yet.
+These are the rules the engine must meet before it may delete anything. The engine is written and merged, but it stays locked, so no build deletes or changes anything yet.
 
 - Only listed folders are touched; anything else, and any doubt, is skipped.
 - You see the list and confirm before anything is removed.
@@ -45,18 +45,18 @@ These are the rules the engine must meet before it may delete anything. The engi
 - Nothing needs administrator rights.
 - Settings go back to exactly what you had, unless something else changed them since.
 
-The [full contract on `docs/safety`](https://github.com/dest92/ezcleaner/blob/docs/safety/docs/safety.md) has the details.
+The [full contract](docs/safety.md) has the details.
 
 ## What Lean proves
 
 [Lean](https://lean-lang.org/) is a proof checker. We use it on a small model of the deletion rules: whatever is on the disk, and whatever changes while cleaning, the model only removes an item you saw, confirmed and that has not changed since.
 
-It checks the model, not the Blood code or Windows. Tests have to cover that gap, and most are still to be written. The model lives on `docs/verification` and is under review.
+It checks the model, not the Blood code or Windows. Tests have to cover that gap, and most are still to be written. The model is on `main` after review 0026.
 
 | | What it covers today |
 | --- | --- |
 | Proven | In the model, only confirmed and unchanged items are removed, and undo restores the exact old value or refuses. |
-| Tested | The age rule and the final yes or no, in an example written in Blood, not yet in the app. |
+| Tested | The age rule and the final yes or no, in Blood, on production `core`. |
 | Assumed | Windows reports files truthfully, and the app passes that on correctly. |
 
 <img src="docs/assets/rule.png" alt="" width="100%">
@@ -70,7 +70,7 @@ blood build app --dev -o target/ezcleaner.exe
 just check-all
 ```
 
-`blood build` makes the starter window. `just check-all` runs `blood check`, `blood lint`, `blood test`, the repository gates and the formal gate (`formal/gate`).
+`blood build` makes the window. `just check-all` runs `blood check`, `blood lint`, `blood test`, the repository gates and the formal gate (`formal/gate`).
 
 ## How the repository works
 
@@ -90,6 +90,4 @@ docs/        rules, research, specs and reviews
 tools/       repository checks and integration
 ```
 
-On other branches: `feat/scan` (read-only scan), `feat/ui` (six screens, textures, fonts), `docs/safety` (contract and ADR), `docs/verification` (Lean model).
-
-License: [MIT](LICENSE). Built with [Blood](https://blood-lang.org/) and its `pkg/ui`. Tweak research comes from [ChrisTitusTech/winutil](https://github.com/ChrisTitusTech/winutil) (MIT), with sources in [docs/research/tweaks.md](docs/research/tweaks.md). The window on `feat/ui` uses the Anton and OpenMono fonts under the SIL Open Font License.
+License: [MIT](LICENSE). Built with [Blood](https://blood-lang.org/) and its `pkg/ui`. Tweak research comes from [ChrisTitusTech/winutil](https://github.com/ChrisTitusTech/winutil) (MIT), with sources in [docs/research/tweaks.md](docs/research/tweaks.md). The window uses the Anton and OpenMono fonts under the SIL Open Font License.

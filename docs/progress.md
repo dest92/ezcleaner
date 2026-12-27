@@ -24,3 +24,26 @@ On Windows every frame clears and draws the whole window: `win/d3d12_win.c` call
 Blood 0.0.23. When a second `blood build` starts in the same compiler store, one of the two ends with exit code 1 and `source was superseded by a newer owner (pid N, build)`, also when they build different programs. Once it was `the compiler store could not be read`. It only happens when something has to be compiled, so it looks random. A `blood check` next to a build did no harm.
 
 `--slot NAME` gives a build its own store: 2.4 s the first time, 0.7 s after that. A build started inside a test must have one, because `check-all` builds the tools at the same time.
+
+## 2026-12-26: merged state at 23d242a
+
+Merged and reviewed (from `docs/qa`):
+
+- Safety contract and architecture: review 0023 (PASS).
+- Lean model and Blood gate: review 0026 (PASS).
+- Read-only scan: review 0027 (PASS).
+- Repository tools, gates and integration: review 0041 (PASS).
+- Window and locked-engine wiring: reviews 0035 and 0047 (PASS).
+- Deletion engine, merged locked by `RELEASED = false` in `platform/delete.blood`: reviews 0043, 0045 and 0046 (PASS).
+- Four reversible settings, merged locked by `SETTINGS_UNLOCKED = false` in `platform/registry.blood`: reviews 0044 and 0050 (PASS).
+- Supporting docs and research: reviews 0006, 0012, 0015, 0020 and 0025 (PASS).
+
+No build deletes or changes anything yet.
+
+Open:
+
+- Settings tab: the Tune screen still shows `TODAVÍA NADA` (`app/draw.blood:254`); wiring the four settings is open on `feat/wire`.
+- Test the settings writes in a virtual machine; no registry write has run and `SETTINGS_UNLOCKED` stays false until it passes.
+- Memory: about 61 MB at rest and 65 MB at peak, against the 60 MB goal in `docs/conventions.md`.
+- The first real clean with the user's permission; `RELEASED` stays false until then.
+- The disk view after v1.

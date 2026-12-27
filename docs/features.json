@@ -1,5 +1,63 @@
 {
   "project": "ezcleaner",
   "states": ["not_started", "active", "blocked", "passing"],
-  "features": []
+  "features": [
+    {
+      "id": "safety-contract",
+      "state": "passing",
+      "evidence": "docs/qa/review-0023-safety.md"
+    },
+    {
+      "id": "lean-model",
+      "state": "passing",
+      "evidence": "docs/qa/review-0026-verification.md"
+    },
+    {
+      "id": "read-only-scan",
+      "state": "passing",
+      "evidence": "docs/qa/review-0027-scan.md"
+    },
+    {
+      "id": "window",
+      "state": "passing",
+      "evidence": [
+        "docs/qa/review-0035-ui.md",
+        "docs/qa/review-0047-wire.md"
+      ]
+    },
+    {
+      "id": "repository-gates",
+      "state": "passing",
+      "evidence": "docs/qa/review-0041-tools.md"
+    },
+    {
+      "id": "deletion-engine",
+      "state": "active",
+      "depends_on": ["safety-contract", "read-only-scan"],
+      "evidence": [
+        "docs/qa/review-0046-engine.md",
+        "platform/delete.blood"
+      ]
+    },
+    {
+      "id": "reversible-settings",
+      "state": "active",
+      "depends_on": ["safety-contract", "lean-model"],
+      "evidence": [
+        "docs/qa/review-0050-settings.md",
+        "platform/registry.blood"
+      ]
+    },
+    {
+      "id": "settings-tab",
+      "state": "not_started",
+      "depends_on": ["reversible-settings", "window"],
+      "evidence": "app/draw.blood"
+    },
+    {
+      "id": "disk-view",
+      "state": "not_started",
+      "depends_on": ["read-only-scan"]
+    }
+  ]
 }
