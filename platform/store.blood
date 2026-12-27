@@ -9,7 +9,7 @@ pub struct Offset { priv internal: u64 = 0, priv done: u64 = 0, pub at: u64 = 0,
 /// Creating, writing and checking the journal.
 priv shareable extern service JournalApi {
     // In native/journal.c: the folder in LocalAppData, or one of the two files in that folder.
-    fn open_in(parent: i64, what: i32) -> i64 = "ez_journal_at";
+    fn open_in(parent: i64, what: i32, how: i32) -> i64 = "ez_journal_at";
     fn read(handle: i64, @ptr mut out: [u8], count: u32, mut done: Dword, mut at: Offset) -> i32 = "ReadFile";
     fn write(handle: i64, @ptr data: [u8], count: u32, mut done: Dword, mut at: Offset) -> i32 = "WriteFile";
     fn flush(handle: i64) -> i32 = "FlushFileBuffers";
@@ -25,6 +25,11 @@ priv struct Kept { what: i32, name: str, bytes: u64 }
 priv const JOURNAL_FILE: Kept = Kept { what: 0, name: "journal", bytes: JOURNAL_BYTES }
 priv const SETTINGS_FILE: Kept = Kept { what: 2, name: "settings", bytes: SETTINGS_BYTES }
 
+// How a file is opened: FILE_OPEN, FILE_CREATE, FILE_OPEN_IF.
+priv const EXISTING: i32 = 1
+priv const NEW: i32 = 2
+priv const EITHER: i32 = 3
+
 /// Holds the journal below `local`, a verified LocalAppData, until the layer closes. Fails
 /// with `Running` when another process holds it.
 pub layer Store.Win(local: str): Store needs { Kernel32, Userenv, JournalApi } fails { Stop } {
@@ -36,14 +41,37 @@ pub layer Store.Win(local: str): Store needs { Kernel32, Userenv, JournalApi } f
     fn flush() fails { Lost } { sync(h)? }
 }
 
-/// The same for the records of the settings.
+/// The same for the records of the settings, but nothing is created before the first `put`. A
+/// missing file loads as empty. It is looked for only once: one that appears later was never
+/// judged, so `put` refuses it.
 pub layer Store.Settings(local: str): Store needs { Kernel32, Userenv, JournalApi } fails { Stop } {
-    let h: i64 = hold(local, SETTINGS_FILE)?
-    defer close_handle(h)
+    let held: std.sync.Shared<std.sync.Mutex<i64>> = look_once(local)?
+    defer let_go(move held)
 
-    fn load() -> Vec<u8> fails { Lost } { load_file(h, SETTINGS_FILE.bytes)? }
-    fn put(at: u64, bytes: [u8]) fails { Lost } { put_file(h, SETTINGS_FILE.bytes, at, bytes)? }
-    fn flush() fails { Lost } { sync(h)? }
+    fn load() -> Vec<u8> fails { Lost } {
+        let h = std.sync.Shared.with_mutex(held, { mut v => v })
+        if h == 0 { [] } else { load_file(h, SETTINGS_FILE.bytes)? }
+    }
+    fn put(at: u64, bytes: [u8]) fails { Lost } {
+        let h = std.sync.Shared.with_mutex(held, { mut v => v })
+        if h == 0 {
+            h = try { hold_with(local, SETTINGS_FILE, NEW, { _at => () })? } catch { _ => { fail Lost {} } }
+            std.sync.Shared.with_mutex(held, { mut v => v = h })
+        }
+        put_file(h, SETTINGS_FILE.bytes, at, bytes)?
+    }
+    fn flush() fails { Lost } { sync(std.sync.Shared.with_mutex(held, { mut v => v }))? }
+}
+
+/// The handle of the settings, 0 while there is no file.
+priv fn look_once(local: str) -> std.sync.Shared<std.sync.Mutex<i64>> needs { Kernel32, Userenv, JournalApi } fails { Stop } {
+    std.sync.Shared.new_mutex<i64>(hold_with(local, SETTINGS_FILE, EXISTING, { _at => () })?)
+}
+
+priv fn let_go(move held: std.sync.Shared<std.sync.Mutex<i64>>) needs { Kernel32 } {
+    let h = std.sync.Shared.with_mutex(held, { mut v => v })
+    std.sync.Shared.release_mutex(move held)
+    if h != 0 { close_handle(h) }
 }
 
 priv fn load_file(h: i64, limit: u64) -> Vec<u8> needs { Kernel32, JournalApi } fails { Lost } {
@@ -78,14 +106,15 @@ priv fn standard(h: i64, at: u64) -> u64 needs { Kernel32 } fails { Lost } {
 }
 
 priv fn hold(local: str, file: Kept) -> i64 needs { Kernel32, Userenv, JournalApi } fails { Stop } {
-    hold_with(local, file, { _at => () })?
+    hold_with(local, file, EITHER, { _at => () })?
 }
 
 /// Opens the file through its folder and that one through `local`, each held until the file
 /// is verified. Both can still be turned into links while they are empty, and then the next
 /// open fails: nothing is ever created on the far side. `gap` is told before each of the two
-/// opens, so that a test can change something there.
-priv fn hold_with(local: str, file: Kept, gap: str -> ()) -> i64 needs { Kernel32, Userenv, JournalApi } fails { Stop } {
+/// opens, so that a test can change something there. 0 when only an `EXISTING` file is wanted
+/// and it or its folder is not there. Whatever else is in its place fails.
+priv fn hold_with(local: str, file: Kept, how: i32, gap: str -> ()) -> i64 needs { Kernel32, Userenv, JournalApi } fails { Stop } {
     let dir = "${local}\\ezcleaner"
     let wide = std.sys.utf8_to_utf16_nul("\\\\?\\${local}")
     // Sharing read and write, not delete.
@@ -94,12 +123,15 @@ priv fn hold_with(local: str, file: Kept, gap: str -> ()) -> i64 needs { Kernel3
     defer close_handle(parent)
     if !direct(parent, local) { fail Stop.Journal }
     gap("folder")
-    let folder = JournalApi.open_in(parent, 1)
+    let folder = JournalApi.open_in(parent, 1, if how == EXISTING { EXISTING } else { EITHER })
+    // ERROR_FILE_NOT_FOUND
+    if folder == -2 && how == EXISTING { return 0 }
     if folder < 0 { fail Stop.Journal }
     defer close_handle(folder)
     if !direct(folder, dir) { fail Stop.Journal }
     gap("file")
-    let h = JournalApi.open_in(folder, file.what)
+    let h = JournalApi.open_in(folder, file.what, how)
+    if h == -2 && how == EXISTING { return 0 }
     // ERROR_SHARING_VIOLATION
     if h < 0 { fail if h == -32 { Stop.Running } else { Stop.Journal } }
     errdefer close_handle(h)

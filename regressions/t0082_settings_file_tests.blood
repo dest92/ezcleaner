@@ -1,0 +1,176 @@
+/// t0082 (contract S13): looking at the settings leaves nothing on disk. Their file is made by the
+/// first change, and only where there is none. The real store in a TempDir, a scripted registry.
+namespace regressions.settings
+
+priv fn home(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.resolve(path)?.replace("/", "\\").replace("\\\\?\\", "")
+}
+
+/// Everything the app asks without the user changing anything, and what a locked or elevated
+/// app answers to a change.
+priv fn look(p: Pc, expected: platform.Status) needs { platform.Store, platform.Registry, platform.Machine } {
+    for t in core.every_tweak() { assert platform.tweak_status(t) == expected }
+    assert platform.recover().is_empty()
+    for i in 0..2u64 {
+        std.sync.Shared.with_mutex(p.desk, { mut s => s.unlocked = i == 1; s.elevated = i == 1 })
+        let why = if i == 0 { platform.Why.Locked } else { platform.Why.Elevated }
+        for t in core.every_tweak() {
+            assert (try { let _ = platform.turn_on(t)?; platform.Why.Changed } catch { x => x }) == why
+            assert (try { let _ = platform.undo(t, .None)?; platform.Why.Changed } catch { x => x }) == why
+            assert (try { platform.forget_setting(t)?; platform.Why.Changed } catch { x => x }) == why
+        }
+    }
+    std.sync.Shared.with_mutex(p.desk, { mut s => s.unlocked = true; s.elevated = false })
+}
+
+@target(os: "windows")
+test "t0082 reading leaves no file and no folder" {
+    provide { std.sys.Host, platform.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = home(dir.path())?
+        for (name, folder) in [("bare", false), ("folder", true)] {
+            let local = "${root}\\${name}"
+            std.sys.Fs.make_dir_all(if folder { "${local}\\ezcleaner" } else { local.clone() })?
+            let p = pc(desk(.Dark, earlier(.Dark)[1]), regressions.journal.Disk {})
+            defer away(move p)
+            provide { platform.Registry.Desk(p.desk.share(), p.disk.share()), platform.Machine.Desk(p.desk.share()) } {
+                provide { platform.Store.Settings(local) } {
+                    assert platform.Store.load()?.is_empty()
+                    look(p, .Off)
+                    for t in core.every_tweak() {
+                        assert (try { let _ = platform.undo(t, .None)?; platform.Why.Changed } catch { x => x }) == .Already
+                        assert (try { platform.forget_setting(t)?; platform.Why.Changed } catch { x => x }) == .Already
+                    }
+                    provide { platform.SettingsReset.Live } {
+                        assert (try { let _ = platform.SettingsReset.damaged()?; platform.Why.Changed } catch { x => x }) == .Already
+                    }
+                    // A flush alone makes none either.
+                    assert (try platform.Store.flush()).is_err()
+                }
+            }
+            assert std.sys.Fs.list(local)?.len() == (if folder { 1 } else { 0 }) && writes(p) == 0
+            if folder { assert std.sys.Fs.list("${local}\\ezcleaner")?.is_empty() }
+        }
+    }
+}
+
+@target(os: "windows")
+test "t0082 the first change makes the file, holds it, and later starts read it" {
+    provide { std.sys.Host, platform.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let local = home(dir.path())?
+        let file = "${local}\\ezcleaner\\settings"
+        let p = pc(desk(.Dark, earlier(.Dark)[1]), regressions.journal.Disk {})
+        defer away(move p)
+        provide { platform.Registry.Desk(p.desk.share(), p.disk.share()), platform.Machine.Desk(p.desk.share()) } {
+            provide { platform.Store.Settings(local) } {
+                let _ = platform.turn_on(.Dark)?
+                assert platform.tweak_status(.Dark) == .On && platform.Store.load()?.len() == platform.SETTINGS_BYTES
+                // Nobody else can read or open it until this one ends.
+                assert (try std.sys.Fs.read(file)).is_err()
+                let why = try { provide { platform.Store.Settings(local) } { platform.Stop.Ticket } } catch { stop => stop }
+                assert why == platform.Stop.Running
+            }
+            assert std.sys.Fs.list("${local}\\ezcleaner")?.len() == 1
+            let before = std.sys.Fs.read(file)?
+            provide { platform.Store.Settings(local) } {
+                assert platform.Store.load()? == before && platform.tweak_status(.Dark) == .On && platform.recover().is_empty()
+            }
+            assert std.sys.Fs.read(file)? == before
+            provide { platform.Store.Settings(local) } {
+                assert platform.undo(.Dark, .None)? is .Restored { .. } && platform.tweak_status(.Dark) == .Off
+            }
+            assert values(p, .Dark) == earlier(.Dark)[1]
+            // An empty file is there, so it is opened and used.
+            std.sys.Fs.write(file, [])?
+            provide { platform.Store.Settings(local) } {
+                assert platform.tweak_status(.Dark) == .Off
+                let _ = platform.turn_on(.Dark)?
+                assert platform.tweak_status(.Dark) == .On
+            }
+        }
+    }
+}
+
+@target(os: "windows")
+test "t0082 a file that appears after the look is never written over" {
+    provide { std.sys.Host, platform.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = home(dir.path())?
+        for (name, bytes) in [("empty", 0u64), ("short", 700), ("full", 4_096)] {
+            let local = "${root}\\${name}"
+            let file = "${local}\\ezcleaner\\settings"
+            std.sys.Fs.make_dir_all(local)?
+            let theirs: Vec<u8> = Vec.filled<u8>(bytes, 7)
+            let p = pc(desk(.Mouse, earlier(.Mouse)[1]), regressions.journal.Disk {})
+            defer away(move p)
+            provide { platform.Registry.Desk(p.desk.share(), p.disk.share()), platform.Machine.Desk(p.desk.share()) } {
+                provide { platform.Store.Settings(local) } {
+                    assert platform.tweak_status(.Mouse) == .Off
+                    std.sys.Fs.make_dir_all("${local}\\ezcleaner")?
+                    std.sys.Fs.write(file, theirs)?
+                    for _ in 0..2u64 {
+                        assert (try { let _ = platform.turn_on(.Mouse)?; platform.Why.Changed } catch { x => x }) == .Record
+                    }
+                    assert std.sys.Fs.read(file)? == theirs && writes(p) == 0
+                }
+            }
+            assert std.sys.Fs.read(file)? == theirs && values(p, .Mouse) == earlier(.Mouse)[1]
+        }
+    }
+}
+
+priv fn nothing() -> bool needs { platform.Store } {
+    let all: Option<Vec<u8>> = try platform.Store.load()
+    all is .Some(b) && b.is_empty()
+}
+
+priv fn done(line: str) needs { std.sys.Process } {
+    let ran: Option<()> = try regressions.run.sh(line)
+    assert ran is .Some
+}
+
+@target(os: "windows")
+test "t0082 a link or anything else in its place is refused, not missing" {
+    provide { std.sys.Host, platform.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = home(dir.path())?
+        let far = "${root}\\far"
+        std.sys.Fs.make_dir_all(far)?
+        for bad in ["no local", "folder leads away", "folder leads nowhere", "folder is a file", "file leads away",
+            "file leads nowhere", "file is a folder", "second name", "second stream", "read only", "compressed", "other case"] {
+            for late in [false, true] {
+                let local = "${root}\\${bad} ${late}"
+                let own = "${local}\\ezcleaner"
+                let file = "${own}\\settings"
+                let spoil = [
+                    ("folder leads away", "mklink /J \"${own}\" \"${far}\""), ("folder leads nowhere", "mklink /J \"${own}\" \"${root}\\none\""),
+                    ("folder is a file", "echo x> \"${own}\""), ("file leads away", "mklink /J \"${file}\" \"${far}\""),
+                    ("file leads nowhere", "mklink /J \"${file}\" \"${root}\\none\""), ("file is a folder", "mkdir \"${file}\""),
+                    ("second name", "echo x> \"${file}\" && mklink /H \"${own}\\twin\" \"${file}\""),
+                    ("second stream", "echo x> \"${file}\" && echo x> \"${file}:more\""), ("read only", "echo x> \"${file}\" && attrib +r \"${file}\""),
+                    ("compressed", "echo x> \"${file}\" && compact /c \"${file}\""), ("other case", "echo x> \"${own}\\Settings\"")]
+                if bad != "no local" { std.sys.Fs.make_dir_all(if bad.starts_with("folder") { local.clone() } else { own.clone() })? }
+                if bad == "no local" && late { continue }
+                let why = try {
+                    if !late { for (name, line) in spoil { if name == bad { done(line) } } }
+                    provide { platform.Store.Settings(local) } {
+                        // The same things put there after the look, before the first write.
+                        for (name, line) in spoil { if name == bad { done(line) } }
+                        assert late && nothing()
+                        assert (try platform.Store.put(0, [1, 2, 3])).is_err() && nothing()
+                        platform.Stop.Journal
+                    }
+                } catch { stop => stop }
+                assert why == platform.Stop.Journal
+                if bad == "read only" { regressions.run.sh("attrib -r \"${file}\"")? }
+            }
+        }
+        // Nothing went through a link.
+        assert std.sys.Fs.list(far)?.is_empty() && !regressions.run.there("${root}\\none")
+    }
+}
