@@ -128,7 +128,7 @@ priv fn rescan(at: Sample, c: core.Category, unit: Unit, dir: Dir) -> Plan
     let entries = Disk.list(dir)?
     let names = lower_names(entries)
     let pending = try { Machine.pending()? } catch { Unreadable { .. } => fail Fault.Refused(.Pending) }
-    let guards = Guards { synced: [], personal: [], unsure: false, pending, unlisted: false }
+    let guards = Guards { synced: [], personal: [], later: [], unsure: false, pending, unlisted: false }
     // The ages of the scan: the same "now".
     let walk = Walk { now_s: now_s_of(at), seen: Progress { category: c }, plan: new_plan(c) }
     let base = plan_anchor(mut walk.plan, dir.path, lineage_of(dir.path))

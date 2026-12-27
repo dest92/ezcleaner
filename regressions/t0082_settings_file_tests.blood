@@ -47,6 +47,10 @@ test "t0082 reading leaves no file and no folder" {
                     }
                     // A flush alone makes none either.
                     assert (try platform.Store.flush()).is_err()
+                    // Nor does a write that could never fit (review 0051 N2).
+                    for at in [platform.SETTINGS_BYTES - 2, platform.SETTINGS_BYTES + 1, std.u64.MAX] {
+                        assert (try platform.Store.put(at, [1, 2, 3])).is_err()
+                    }
                 }
             }
             assert std.sys.Fs.list(local)?.len() == (if folder { 1 } else { 0 }) && writes(p) == 0
@@ -133,16 +137,23 @@ priv fn done(line: str) needs { std.sys.Process } {
     assert ran is .Some
 }
 
+priv fn going(file: str) -> Vec<i64> needs { std.sys.Process, regressions.run.Native } {
+    done("echo x> \"${file}\"")
+    let held: Option<Vec<i64>> = try regressions.run.going(file)
+    assert held is .Some
+    held ?? []
+}
+
 @target(os: "windows")
 test "t0082 a link or anything else in its place is refused, not missing" {
-    provide { std.sys.Host, platform.Native } {
+    provide { std.sys.Host, regressions.run.Native } {
         let dir = std.r#test.TempDir.with_prefix("ezc")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = home(dir.path())?
         let far = "${root}\\far"
         std.sys.Fs.make_dir_all(far)?
         for bad in ["no local", "folder leads away", "folder leads nowhere", "folder is a file", "file leads away",
-            "file leads nowhere", "file is a folder", "second name", "second stream", "read only", "compressed", "other case"] {
+            "file leads nowhere", "file is a folder", "second name", "second stream", "read only", "compressed", "other case", "folder in capitals", "denied", "going"] {
             for late in [false, true] {
                 let local = "${root}\\${bad} ${late}"
                 let own = "${local}\\ezcleaner"
@@ -153,20 +164,26 @@ test "t0082 a link or anything else in its place is refused, not missing" {
                     ("file leads nowhere", "mklink /J \"${file}\" \"${root}\\none\""), ("file is a folder", "mkdir \"${file}\""),
                     ("second name", "echo x> \"${file}\" && mklink /H \"${own}\\twin\" \"${file}\""),
                     ("second stream", "echo x> \"${file}\" && echo x> \"${file}:more\""), ("read only", "echo x> \"${file}\" && attrib +r \"${file}\""),
-                    ("compressed", "echo x> \"${file}\" && compact /c \"${file}\""), ("other case", "echo x> \"${own}\\Settings\"")]
+                    ("compressed", "echo x> \"${file}\" && compact /c \"${file}\""), ("other case", "echo x> \"${own}\\Settings\""),
+                    ("folder in capitals", "mkdir \"${local}\\EZCLEANER\""), ("denied", "echo x> \"${file}\" && icacls \"${file}\" /deny *S-1-1-0:(R,W)")]
+                let held: Vec<i64> = []
                 if bad != "no local" { std.sys.Fs.make_dir_all(if bad.starts_with("folder") { local.clone() } else { own.clone() })? }
                 if bad == "no local" && late { continue }
                 let why = try {
                     if !late { for (name, line) in spoil { if name == bad { done(line) } } }
+                    if !late && bad == "going" { held = going(file) }
                     provide { platform.Store.Settings(local) } {
                         // The same things put there after the look, before the first write.
                         for (name, line) in spoil { if name == bad { done(line) } }
+                        if bad == "going" { held = going(file) }
                         assert late && nothing()
                         assert (try platform.Store.put(0, [1, 2, 3])).is_err() && nothing()
                         platform.Stop.Journal
                     }
                 } catch { stop => stop }
                 assert why == platform.Stop.Journal
+                regressions.run.let_go(held)
+                if bad == "denied" { regressions.run.sh("icacls \"${file}\" /reset")? }
                 if bad == "read only" { regressions.run.sh("attrib -r \"${file}\"")? }
             }
         }

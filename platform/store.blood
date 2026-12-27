@@ -53,6 +53,8 @@ pub layer Store.Settings(local: str): Store needs { Kernel32, Userenv, JournalAp
         if h == 0 { [] } else { load_file(h, SETTINGS_FILE.bytes)? }
     }
     fn put(at: u64, bytes: [u8]) fails { Lost } {
+        // Before anything is created.
+        room(SETTINGS_FILE.bytes, at, bytes)?
         let h = std.sync.Shared.with_mutex(held, { mut v => v })
         if h == 0 {
             h = try { hold_with(local, SETTINGS_FILE, NEW, { _at => () })? } catch { _ => { fail Lost {} } }
@@ -60,7 +62,11 @@ pub layer Store.Settings(local: str): Store needs { Kernel32, Userenv, JournalAp
         }
         put_file(h, SETTINGS_FILE.bytes, at, bytes)?
     }
-    fn flush() fails { Lost } { sync(std.sync.Shared.with_mutex(held, { mut v => v }))? }
+    fn flush() fails { Lost } {
+        let h = std.sync.Shared.with_mutex(held, { mut v => v })
+        if h == 0 { fail Lost {} }
+        sync(h)?
+    }
 }
 
 /// The handle of the settings, 0 while there is no file.
@@ -87,9 +93,11 @@ priv fn load_file(h: i64, limit: u64) -> Vec<u8> needs { Kernel32, JournalApi } 
     out
 }
 
+/// The space was reserved once. Nothing is ever written past it.
+priv fn room(limit: u64, at: u64, bytes: [u8]) fails { Lost } { if at > limit || bytes.len() > limit - at { fail Lost {} } }
+
 priv fn put_file(h: i64, limit: u64, at: u64, bytes: [u8]) needs { JournalApi } fails { Lost } {
-    // The space was reserved once. Nothing is ever written past it.
-    if at > limit || bytes.len() > limit - at { fail Lost {} }
+    room(limit, at, bytes)?
     let done = Dword {}
     let to = Offset { at }
     if JournalApi.write(h, bytes, bytes.len().to_u32(), mut done, mut to) == 0 { fail Lost {} }

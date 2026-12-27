@@ -63,8 +63,8 @@ Each test runs in an owned [fixture](testing.md#fixture-fence), with a case that
 
 | ID | Assumption | Test |
 | --- | --- | --- |
-| W01 | Root, volume and protection facts are correct | `roots` swaps root IDs and overlaps sync folders in both directions. Remote and SUBST cases are **fake adapter answers**: never create a drive mapping or touch the network |
-| W02 | Relative opens bind each child to its pinned parent | `names` injects short names and case twins. A parent cannot be moved out while a sibling save by rename works (t0003) |
+| W01 | Root, volume and protection facts are correct | `roots` swaps root IDs and overlaps sync folders in both directions. Remote and SUBST cases are **fake adapter answers**: never create a drive mapping or touch the network (t0085) |
+| W02 | Relative opens bind each child to its pinned parent | `names` injects short names (t0083) and case twins. A parent cannot be moved out while a sibling save by rename works (t0003) |
 | W03 | Link and recall flags are reliable before entering | `junction` swaps each component, also after the scan, and injects each cloud attribute and unknown tags. Zero opens below and zero reads |
 | W04 | ID and metadata tell objects apart | `identity` replaces a file with one of the same size, and injects a reused ID with new times |
 | W05 | Links, streams and children are fully reported | `shape` adds a hard link, a stream and a late child, and truncates stream data. Error 38 means "no stream" on a folder only (t0011) |
@@ -72,7 +72,7 @@ Each test runs in an owned [fixture](testing.md#fixture-fence), with a case that
 | W07 | Exclusive opens exclude readers, working directories, running programs and loaded DLLs. They do **not** reveal a file mapped read-only and then closed: an accepted risk | `sharing` holds a reader, a mapped view, a working directory, and a running program or DLL (t0027) |
 | W09 | Deletion acts on the verified handle only | `dispose` records handle IDs and tries read-only, denied and newly filled targets. No retry |
 | W10 | The journal survives a crash | `torn` stops the worker at each write, flush and deletion, and corrupts the tail |
-| W11 | One consent starts one run | `grant` races two consumers, expires the preview and changes the selection |
+| W11 | One consent starts one run | `grant` races two consumers (t0084), expires the preview and changes the selection |
 | W12 | Setting records are genuine and writes are conditional | `restore` uses a fake store with conflicts and damaged records, and a record file that fails the journal's checks |
 
 W08 (isolation from weaker programs) and W13 (Windows handlers) belong to `docs/advanced.md`. IDs are not reused.
