@@ -208,7 +208,20 @@ priv fn open_and_work(wire: app.Wire, move first: app.Order) needs { platform.Wi
     let root = core.Root { base: .Local, parts: [] }
     let local = try { platform.roots()?.path(root) } catch { platform.NoFolder { .. } => .None }
     let .Some(home) = local else { fail platform.Stop.Journal }
-    provide { platform.Store.Win(home), platform.Fence.Shut, platform.Engine.Win, platform.Cleaner.Live, app.Tuner.Absent } { app.work(wire, move first) }
+    provide { platform.Store.Win(home), platform.Fence.Shut, platform.Engine.Win, platform.Cleaner.Live } {
+        // The file of the settings is another one: when it cannot be opened, cleaning still works.
+        let order: Option<app.Order> = .Some(move first)
+        try {
+            provide { platform.Store.Settings(home), platform.SettingsReset.Live, app.Tuner.Live } { app.work_first(wire, mut order) }
+        } catch {
+            platform.Stop.Journal | platform.Stop.Running => { provide { app.Tuner.Lost } { app.work_first(wire, mut order) } }
+            why => { fail why }
+        }
+    }
+}
+
+priv fn work_first(wire: app.Wire, mut order: Option<app.Order>) needs { platform.Cleaner, app.Tuner } {
+    if std.mem.take(mut order) is .Some(first) { app.work(wire, move first) }
 }
 
 pub fn main() -> u8 {

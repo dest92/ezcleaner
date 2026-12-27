@@ -94,6 +94,69 @@ test "a first start that was cut and a wiped journal read the same: no question,
     }
 }
 
+/// Every value absent, in place of the real registry, and locked: a write fails the test.
+priv layer platform.Registry.Bare: platform.Registry needs { platform.Registry } {
+    fn unlocked() -> bool { false }
+    fn user() -> Vec<u8> fails { platform.Why } { [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0] }
+    fn managed(_t: core.Tweak) -> bool fails { platform.Why } { false }
+    fn contrast() -> bool fails { platform.Why } { false }
+    fn read(_t: core.Tweak, _spot: u64) -> Option<core.Value> fails { platform.Why } { .None }
+    fn write(_t: core.Tweak, _spot: u64, _v: Option<core.Value>) fails { platform.Why } { assert false }
+    fn flush(_t: core.Tweak) fails { platform.Why } { assert false }
+    ..
+}
+
+/// Which files of ezcleaner there are after the app opened, scanned, showed the settings and closed.
+/// A real registry is only read here: no test may press anything on it.
+test "opening the app and its settings creates no file for them, and a strange one stops only them" {
+    provide { std.sys.Host } {
+        for strange in [false, true] {
+            let t = std.r#test.TempDir.with_prefix("ezc")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let home = t.path().replace("/", "\\")
+            let own = "${home}\\AppData\\Local\\ezcleaner"
+            std.sys.Fs.make_dir_all(if strange { "${own}\\settings" } else { "${home}\\AppData\\Local" })?
+            for reads_windows in [true, false] {
+                if reads_windows {
+                    provide { Native, std.tasks.PoolTasks, platform.Windows, platform.Folders.Temp(home), std.sys.Clock.Later } {
+                        assert !platform.Registry.unlocked()
+                        let a = visit(false)
+                        assert a.setup.is_locked && a.state.screen is .Tune && app.is_refused(a.state.tuned) == strange
+                    }
+                } else {
+                    provide { Native, std.tasks.PoolTasks, platform.Windows, platform.Registry.Bare, platform.Folders.Temp(home), std.sys.Clock.Later } {
+                        let a = visit(true)
+                        assert a.setup.notes[0].contains("no se cambió nada") == !strange && a.state.tuned[0] != .Some(platform.Status.On)
+                    }
+                }
+                let names: Vec<str> = [f.name.clone() for f in std.sys.Fs.list(own)?]
+                assert names.contains("journal") && names.contains("settings") == strange && names.len() == if strange { 2 } else { 1 }
+            }
+        }
+    }
+}
+
+/// The app until its settings are read, and after pressing the first one if `presses`.
+priv fn visit(presses: bool) -> app.App needs { Native, std.tasks.Tasks, platform.Windows, std.sys.Clock, std.sys.Random } {
+    let wire = app.Wire.new()
+    let a = app.App.new()
+    scope {
+        let worker = fork { serve(wire) }
+        let _ = wait_for(mut a, wire)
+        assert a.state.screen is .Clean
+        a.send(.Open(.Tune), OPENED)
+        let _ = wait_for(mut a, wire)
+        if presses {
+            a.send(.Flip(0), OPENED)
+            let _ = wait_for(mut a, wire)
+        }
+        wire.hang_up()
+        worker.join_ok()
+    }
+    wire.release()
+    a
+}
+
 priv layer platform.Machine.Boss: platform.Machine needs { platform.Machine } {
     fn elevated() -> bool fails { platform.Unreadable } { true }
     ..

@@ -101,3 +101,15 @@ pub layer platform.Machine.Pc(move p: std.sync.Shared<std.sync.Mutex<Pc>>): plat
     fn lineage(_dir: str) -> Vec<platform.FileId> fails { platform.Fault } { [] }
     fn ticks_ms() -> u64 { 0 }
 }
+
+/// A registry that nothing may read or write.
+pub layer platform.Registry.Locked: platform.Registry {
+    fn unlocked() -> bool { false }
+    fn user() -> Vec<u8> fails { platform.Why } { fail platform.Why.Unreadable }
+    fn managed(_t: core.Tweak) -> bool fails { platform.Why } { fail platform.Why.Unreadable }
+    fn contrast() -> bool fails { platform.Why } { fail platform.Why.Unreadable }
+    fn read(_t: core.Tweak, _spot: u64) -> Option<core.Value> fails { platform.Why } { fail platform.Why.Unreadable }
+    fn write(_t: core.Tweak, _spot: u64, _v: Option<core.Value>) fails { platform.Why } { assert false }
+    fn flush(_t: core.Tweak) fails { platform.Why } { assert false }
+    fn announce(t: core.Tweak, _now: Vec<Option<core.Value>>) -> core.See { t.see() }
+}

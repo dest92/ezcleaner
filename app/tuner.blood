@@ -29,7 +29,7 @@ pub enum End {
 
 pub struct Tuned {
     pub end: app.End
-    /// Read after the task, by place in `TWEAKS`. Empty when this build has no settings.
+    /// Read after the task, by place in `TWEAKS`.
     pub states: Vec<platform.Status>
     pub is_locked: bool
     /// What the start of the app did about changes cut short. Told once.
@@ -59,16 +59,16 @@ pub layer Tuner.Live: app.Tuner needs { platform.Store, platform.Registry, platf
     fn renounce(r: platform.Reset) fails { platform.Why } { platform.SettingsReset.reset(r)? }
 }
 
-/// Offers no settings, until reading them leaves no file behind.
-pub layer Tuner.Absent: app.Tuner {
+/// For a file of records that could not be opened. Cleaning works without it, so only the tab says so.
+pub layer Tuner.Lost: app.Tuner needs { platform.Registry } {
     fn recover() -> Vec<(core.Tweak, platform.Status)> { [] }
-    fn states() -> Vec<platform.Status> { [] }
-    fn is_locked() -> bool { true }
-    fn turn_on(_t: core.Tweak) -> core.See fails { platform.Why } { fail platform.Why.Locked }
-    fn undo(_t: core.Tweak, _answer: Option<platform.Answer>) -> platform.Undone fails { platform.Why } { fail platform.Why.Locked }
-    fn forget(_t: core.Tweak) fails { platform.Why } { fail platform.Why.Locked }
-    fn question() -> platform.Reset fails { platform.Why } { fail platform.Why.Locked }
-    fn renounce(_r: platform.Reset) fails { platform.Why } { fail platform.Why.Locked }
+    fn states() -> Vec<platform.Status> { [platform.Status.Skipped { why: .Record } for _ in TWEAKS] }
+    fn is_locked() -> bool { !platform.Registry.unlocked() }
+    fn turn_on(_t: core.Tweak) -> core.See fails { platform.Why } { fail platform.Why.Record }
+    fn undo(_t: core.Tweak, _answer: Option<platform.Answer>) -> platform.Undone fails { platform.Why } { fail platform.Why.Record }
+    fn forget(_t: core.Tweak) fails { platform.Why } { fail platform.Why.Record }
+    fn question() -> platform.Reset fails { platform.Why } { fail platform.Why.Record }
+    fn renounce(_r: platform.Reset) fails { platform.Why } { fail platform.Why.Record }
 }
 
 /// Carries out `task` and reads every setting again.

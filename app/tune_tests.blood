@@ -117,8 +117,11 @@ test "a value changed by someone else is asked about, and the answer holds only 
             assert d.app.state.screen is .Settle { .. }
             do_(mut d, .Back)
             assert d.app.state.screen is .Tune && written(p) == wrote
-            // It changes again while the question is open: asked again, about the new value.
+            // Asked later, it is about what is there then.
+            put_value(p, 10, .Some(core.Value { kind: 1, data: ['5', 0, 0, 0] }))
             do_(mut d, .Flip(3))
+            assert shows(d, ["MouseThreshold1: 5."])
+            // It changes again while the question is open: asked again, about the new value.
             put_value(p, 10, .Some(core.Value { kind: 1, data: ['9', 0, 0, 0] }))
             accept(mut d)
             assert d.app.state.screen is .Settle { .. } && shows(d, ["MouseThreshold1: 9."]) && written(p) == wrote
@@ -163,6 +166,7 @@ test "damaged settings are offered together, each by its name, and only those ar
             std.sync.Shared.with_mutex(p, { mut s => for i in 0..1_024u64 { s.file[i] = 0; s.file[2_048 + i] = 0 } })
             do_(mut d, .Open(.Tune))
             assert app.damaged(d.app.state.tuned) == [0u64, 2]
+            assert shows(d, ["dañados: mostrar extensiones de archivo, modo oscuro."])
             do_(mut d, .AskForget)
             assert shows(d, ["mostrar extensiones de archivo.", "modo oscuro.", "se pierde el valor que tenían"])
             assert !words(d).contains("mostrar archivos ocultos") && !words(d).contains("mouse")

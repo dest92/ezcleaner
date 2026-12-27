@@ -4,10 +4,6 @@ namespace app
 /// The settings and what is true of each. Nothing here waits: the worker reads them.
 pub fn tune(mut v: ui.View<app.Msg>, a: app.App) {
     let u = a.setup
-    if u.is_read && a.state.tuned[0] is .None {
-        app.message(mut v, a, "TODAVÍA NADA", "esta versión solo limpia archivos: no lee ni cambia ningún ajuste de windows.")
-        return
-    }
     let room = a.fit.line_chars()
     v.col("body", app.body(mut v, a)) { mut v => app.rest(mut v, a, 28.0, 0.0) { mut v =>
         app.section(mut v, "settings", "ajustes")

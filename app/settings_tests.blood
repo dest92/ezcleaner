@@ -53,7 +53,8 @@ test "every state and every reason has its own words, whole at every size" {
         }
         // One that appears while the app is open is judged only at the next start.
         assert app.why_text(.Record).contains("volver a abrirlo")
-        for see in [core.See.Now, .NewWindow, .Reopen, .SignOut] { assert fits_with(.On, app.see_text(see)) }
+        // Only what is already in use may say so.
+        for see in [core.See.Now, .NewWindow, .Reopen, .SignOut] { assert app.see_text(see).contains("en uso") == (see is .Now) && fits_with(.On, app.see_text(see)) }
         assert app.see_text(.NewWindow).contains("otra ventana") && app.see_text(.SignOut).contains("cerrá sesión") && app.see_text(.Now) == "ya está en uso."
     }
 }

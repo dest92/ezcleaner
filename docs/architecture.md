@@ -81,6 +81,7 @@ pub service Cleaner {
 - `app` turns enums into text, sends the ticket only on confirmation and cancels on dismissal.
 - `app` calls `Cleaner` from one worker thread, in `app/worker.blood`. The window gives it one order at a time and looks at its progress only while it works. Closing the window ends the work after its current step.
 - A ticket covers every row of its scan. So the first scan reads all categories and its ticket is voided at once; asking to clean scans exactly the ticked ones, and the confirmation shows the rows of that ticket.
+- The same thread reads and changes the settings, through `Tuner` in `app/tuner.blood`: their file is another `Store` than the journal, and when it cannot be opened only their tab stops. `recover` runs once, before the first order. The tab reads the states each time it opens; whether a build is locked comes from `Registry.unlocked`.
 - `LOCKED` in `app/main.blood` makes the window say that this build deletes nothing. It changes together with the `Fence` that `main` provides; a test compares both.
 
 | `Reason` | Used for |

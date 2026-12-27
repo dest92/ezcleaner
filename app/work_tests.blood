@@ -281,14 +281,15 @@ test "the slower first start of games is told before confirming, only when shade
     }
 }
 
-test "a build without settings says so and offers nothing" {
-    provide { Still } {
+test "when their file cannot be opened the settings say so, and nothing is tried" {
+    provide { Still, platform.Registry.Locked, app.Tuner.Lost } {
         let d = waiting(.Clean)
         d.app.send(.Open(.Tune), d.now_ns)
         assert d.app.orders.len() == 1 && d.app.orders[0] is .Tune(.Look)
-        let answer = provide { app.Tuner.Absent } { app.tuned(.Look, []) }
-        hear(mut d, .Tuned(move answer))
-        assert shows(d, ["TODAVÍA NADA", "esta versión solo limpia archivos"]) && !words(d).contains("mouse")
+        hear(mut d, .Tuned(app.tuned(.Look, app.Tuner.recover())))
+        assert d.app.state.tuned == [.Some(platform.Status.Skipped { why: .Record }); 4] && shows(d, ["registro de ajustes", "no cambia ningún ajuste."])
+        assert app.tuned(.On(.Mouse), []).end is .Failed(.Record) && app.tuned(.Undo { t: .Mouse, answer: .None }, []).end is .Failed(.Record)
+        assert app.tuned(.Ask, []).end is .Failed(.Record) && app.tuned(.Forget([.Mouse]), []).end is .Forgot(failed) && failed.len() == 1
     }
 }
 
