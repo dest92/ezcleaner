@@ -21,6 +21,7 @@ pub struct Pc {
     /// The file as it was at the first write to the registry: what a power cut leaves.
     cut: Vec<u8> = []
     puts: u64 = 0
+    asked: u64 = 0
 }
 
 priv fn pc() -> std.sync.Shared<std.sync.Mutex<Pc>> {
@@ -44,6 +45,17 @@ priv fn touch(p: std.sync.Shared<std.sync.Mutex<Pc>>) -> bool needs { std.tasks.
     })
     if ms > 0 { try { std.tasks.sleep(std.time.nanos(ms * 1_000_000))? } catch { std.tasks.Cancelled { .. } => { assert false } } }
     ok
+}
+
+/// Counts the questions about the file: each one voids the one before.
+pub layer app.Tuner.Counted(move p: std.sync.Shared<std.sync.Mutex<Pc>>): app.Tuner needs { app.Tuner } {
+    defer drop_pc(move p)
+
+    fn question() -> platform.Reset fails { platform.Why } {
+        std.sync.Shared.with_mutex(p, { mut s => s.asked += 1 })
+        app.Tuner.question()?
+    }
+    ..
 }
 
 pub layer platform.Store.Pc(move p: std.sync.Shared<std.sync.Mutex<Pc>>): platform.Store {

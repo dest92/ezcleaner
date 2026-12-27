@@ -287,7 +287,7 @@ test "when their file cannot be opened the settings say so, and nothing is tried
         d.app.send(.Open(.Tune), d.now_ns)
         assert d.app.orders.len() == 1 && d.app.orders[0] is .Tune(.Look)
         hear(mut d, .Tuned(app.tuned(.Look, app.Tuner.recover())))
-        assert d.app.state.tuned == [.Some(platform.Status.Skipped { why: .Record }); 4] && shows(d, ["registro de ajustes", "no cambia ningún ajuste."])
+        assert d.app.state.tuned == each(platform.Status.Skipped { why: .Record }) && shows(d, ["registro de ajustes", "no cambia ningún ajuste."])
         assert app.tuned(.On(.Mouse), []).end is .Failed(.Record) && app.tuned(.Undo { t: .Mouse, answer: .None }, []).end is .Failed(.Record)
         assert app.tuned(.Ask, []).end is .Failed(.Record) && app.tuned(.Forget([.Mouse]), []).end is .Forgot(failed) && failed.len() == 1
     }

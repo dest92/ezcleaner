@@ -127,6 +127,14 @@ test "B1 std allowlist applies to *_tests.blood, regressions, and crash (no std.
     assert gw_errs("crash/crash.blood", "fn f(s: str) { let _ = std.num.parse_u64(s)? }").is_empty()
 }
 
+test "no test can leave itself out: a skipped one would pass every gate (review 0056 F1)" {
+    for p in ["regressions/t0083_short_names_tests.blood", "platform/win_tests.blood", "core/core_tests.blood", "app/fit_tests.blood", "tools/gates_tests.blood", "crash/clean.blood", "platform/scan.blood"] {
+        for call in ["std.r#test.skip", "std.test.skip"] {
+            assert has_msg(gw_errs(p, "test \"x\" { return ${call}(\"later\") }"), "std.test.skip")
+        }
+    }
+}
+
 test "B2 Service.method wrapper table restricts callers to exact owning files" {
     assert has_msg(gw_errs("platform/evil.blood", "pub fn raw_open(p: [u16]) -> i64 needs { Kernel32 } { Kernel32.create_file(p, 0x0001_0000, 0, 0, 3, 0, 0) }"), "Kernel32.create_file")
     assert has_msg(gw_errs("platform/evil.blood", "pub fn raw_del(h: i64) -> i32 needs { DeleteApi } { DeleteApi.dispose(h, 4, [1u8], 1) }"), "DeleteApi.dispose")

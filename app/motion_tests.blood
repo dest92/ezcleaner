@@ -19,7 +19,7 @@ priv fn rig() -> app.Rig {
 priv fn Rig.send(mut r: app.Rig, msg: app.Msg) { r.send_at(msg, START) }
 
 priv fn Rig.send_at(mut r: app.Rig, msg: app.Msg, now_ns: u64) {
-    let before = r.state
+    let before = r.state.clone()
     app.update(mut r.state, msg, now_ns)
     r.motion.react(before, r.state, msg)
 }

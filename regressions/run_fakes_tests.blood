@@ -80,7 +80,7 @@ pub layer platform.Folders.Home(home: str, move w: std.sync.Shared<std.sync.Mute
             .Roaming => "${home}\\AppData\\Roaming",
             .Documents => {
                 let d = std.sync.Shared.with_mutex(w, { mut s => s.documents.clone() })
-                if d.is_empty() { "${home}\\Mine" } else { d }
+                if d == "?" { fail platform.NoFolder { missing: false } } else if d.is_empty() { "${home}\\Mine" } else { d }
             }
             .Desktop | .Pictures | .Music | .Videos | .Downloads | .OneDrive => "${home}\\Mine",
         }
@@ -190,6 +190,7 @@ pub struct Ran {
     pub skipped: Vec<platform.Skip> = []
     pub outcomes: Vec<platform.Outcome> = []
     pub stopped: Option<platform.Stop> = .None
+    pub unplaced: Vec<platform.Unplaced> = []
 }
 
 /// The outcome of the row that ends in `tail`.
@@ -265,23 +266,31 @@ priv fn session(w: std.sync.Shared<std.sync.Mutex<World>>, categories: [core.Cat
                     std.sync.Shared.with_mutex(w, { mut s => s.finished.push(n) })
                     Plot.go(std.sync.Shared.with_mutex(w, { mut s => s.asked += 1; s.asked - 1 }))
                 })?
-                Ran { rows, skipped, outcomes: done.outcomes.clone(), stopped: done.stopped }
+                Ran { rows, skipped, outcomes: done.outcomes.clone(), stopped: done.stopped, unplaced: done.unplaced.clone() }
             }
-            .None => Ran { rows, skipped },
+            .None => Ran { rows, skipped, unplaced: std.mem.take(mut p.unplaced) },
         }
     } catch { why => Ran { stopped: .Some(why) } }
 }
 
 /// Opens a file for reading, or a file or folder for `access`, and shares `share` with others.
-pub fn hold(path: str, share: u32, access: u32 = 0x8000_0000) -> i64 needs { Reader } fails { std.NotFound } {
+pub fn hold(path: str, share: u32, access: u32 = 0x8000_0000, how: u32 = 0x0200_0000) -> i64 needs { Reader } fails { std.NotFound } {
     let wide = std.sys.utf8_to_utf16_nul(path)
-    // GENERIC_READ, then OPEN_EXISTING and FILE_FLAG_BACKUP_SEMANTICS, which a folder needs.
-    let h = Reader.open(wide.view_of(), access, share, 0, 3, 0x0200_0000, 0)
+    // GENERIC_READ and FILE_FLAG_BACKUP_SEMANTICS, which a folder needs, unless told. Then OPEN_EXISTING.
+    let h = Reader.open(wide.view_of(), access, share, 0, 3, how, 0)
     if h == -1 { fail std.NotFound {} }
     h
 }
 
 pub fn let_go(held: Vec<i64>) needs { Reader } { for h in held { let _ = Reader.close(h) } }
+
+/// Asks for the deletion of `file`, which stays, unusable, until the handles returned are let go.
+pub fn going(file: str) -> Vec<i64> needs { Reader } fails { std.NotFound } {
+    let user = hold(file, 7)?
+    // GENERIC_READ | DELETE and FILE_FLAG_DELETE_ON_CLOSE.
+    let_go([hold(file, 7, 0x8001_0000, 0x0400_0000)?])
+    [user]
+}
 
 /// A folder of its own for each case.
 pub fn made(t: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {

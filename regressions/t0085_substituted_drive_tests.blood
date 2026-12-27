@@ -1,0 +1,77 @@
+/// t0085 (contract S02 and S03, W01): SUBST makes a drive letter stand for a folder. The answers of
+/// Windows are faked, as no drive is ever made here: an open below `S:` gives the folder it leads
+/// to, and that folder still tells its real path and identity.
+namespace regressions.t0085
+
+/// What `S:\...` really is, when it leads to `far`.
+priv fn real(path: str, far: str) -> str { if path.starts_with("S:\\") { "${far}\\${path[3..]}" } else { path.clone() } }
+
+layer platform.Disk.Subst(far: str): platform.Disk needs { platform.Disk } {
+    fn open_root(root: str) -> platform.Dir fails { platform.Fault } {
+        let d = platform.Disk.open_root(real(root, far))?
+        platform.Dir { handle: d.handle, path: root.clone() }
+    }
+    ..
+}
+
+/// Real identities, and `S:\locked` tells none. Without `far` there is no such drive.
+/// Nothing runs and nothing is pending.
+layer platform.Machine.Subst(far: str): platform.Machine needs { platform.Machine } {
+    fn lineage(dir: str) -> Vec<platform.FileId> fails { platform.Fault } {
+        if dir == "S:\\locked" { fail platform.Fault.Refused(.Denied) }
+        if far.is_empty() && dir.starts_with("S:\\") { fail platform.Fault.Missing }
+        let p = real(dir, far)
+        platform.Machine.lineage(if p.ends_with("\\") { p[0..p.len() - 1].clone() } else { p })?
+    }
+    fn running() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn pending() -> Vec<platform.Target> fails { platform.Unreadable } { [] }
+    fn sync_roots() -> Vec<str> fails { platform.Unreadable } { [] }
+    fn ticks_ms() -> u64 { 0 }
+    fn elevated() -> bool fails { platform.Unreadable } { false }
+    ..
+}
+
+/// The rows Temp has for the user of `home`, and why it was skipped.
+pub fn seen(home: str, documents: str, far: str) -> (u64, Vec<core.Reason>) needs { platform.Native }
+    fails { platform.NoFolder, platform.Blocked } {
+    let w = regressions.run.world(regressions.run.World { documents: documents.clone() })
+    defer regressions.run.release(move w)
+    provide { platform.Volumes.Win, platform.Disk.Win, platform.Disk.Subst(far), platform.Machine.Win, platform.Machine.Subst(far),
+        platform.Folders.Home(home, w.share()), std.sys.Clock.Later } {
+        let r = platform.scan(platform.roots()?, [.Temp], { _p => true })?
+        (r.plans[0].items.len(), [s.reason for s in r.skipped])
+    }
+}
+
+/// Long after every file here was made.
+layer std.sys.Clock.Later: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 4_000_000_000_000_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+@target(os: "windows")
+test "t0085 a substituted drive is no root, and what it holds is still personal" {
+    provide { std.sys.Host, platform.Native } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = regressions.run.yard(regressions.run.made(t.path(), "u")?)?.path
+        let local = "${home}\\AppData\\Local"
+        regressions.run.put("${local}\\Temp\\mine\\letter")?
+        let none: Vec<core.Reason> = []
+        assert seen(home, "", home)? == (1, none.clone())
+        // Windows answers the drive for the profile, the same all three times. Its real path is another.
+        assert seen("S:", "", home)? == (0, [core.Reason.Changed])
+        // Documents is on the drive: Temp, a folder in it, the one above, and some that are not there yet.
+        for (far, papers) in [("${local}\\Temp", "S:\\"), (local.clone(), "S:\\Temp\\mine"), (home.clone(), "S:\\AppData"),
+            (local.clone(), "S:\\Temp\\later"), ("${local}\\Temp", "S:\\not\\yet"),
+            ("${local}\\Temp\\mine", "S:\\later"), ("${home}\\Other", "S:\\locked\\papers")] {
+            assert seen(home, papers, far)? == (0, [core.Reason.Personal])
+        }
+        // A drive that leads somewhere else keeps nothing, nor does what may appear next to AppData.
+        std.sys.Fs.make_dir_all("${home}\\Other")?
+        assert seen(home, "S:\\later", home)? == (1, none.clone())
+        for papers in ["S:\\", "S:\\not\\yet"] { assert seen(home, papers, "${home}\\Other")? == (1, none.clone()) }
+    }
+}

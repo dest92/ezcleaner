@@ -97,7 +97,8 @@ test "no reason claims what platform could not find out" {
     // synchronized folder, Denied for a read-only file and Io for any other error.
     assert app.reason_text(.Pending, .None).starts_with("puede ") && app.kept_text(3, .Pending).contains("pueden ")
     assert app.reason_text(.Active, .None).contains("puede estar") && app.kept_text(3, .Active).contains("quizás")
-    for text in [app.reason_text(.Personal, .None), app.kept_text(3, .Personal)] { assert text.contains("sincronizada") && text.contains("puede") }
+    // It stands also for everything while some other folder cannot be placed: what is skipped is not called personal.
+    for text in [app.reason_text(.Personal, .None), app.kept_text(1, .Personal), app.kept_text(3, .Personal)] { assert text.contains("tocar algo personal o sincronizado") && text.contains("puede") }
     for text in [app.reason_text(.Denied, .None), app.kept_text(3, .Denied)] { assert text.contains("permiso") && text.contains("solo lectura") }
     for text in [app.reason_text(.Io, .None), app.kept_text(3, .Io)] { assert text.contains("leer") && text.contains("borrar") }
 }
@@ -107,6 +108,22 @@ test "the note names a program only while its category is picked" {
     assert r.note(ALL) == "edge está abierto. se omite hasta que lo cierres."
     // Edge is a skip of the browsers, the first category.
     assert r.note([false, true, true, true, true, true]) == ""
+}
+
+test "the folder that keeps everything is named, before and after a clean" {
+    let r = sample_report()
+    r.preview.unplaced = [.At("\\\\nas\\papeles")]
+    assert r.note([false; 6]) == ""
+    r.done = .Some(platform.Done { unplaced: [.At("Z:\\a\u{202E}b"), .At("Z:\\c"), .At("Z:\\d")], ..sample_done() })
+    r.arrange(ALL)
+    assert r.summary.contains("sincronizada: ${app.visible("Z:\\a\u{202E}b")} y 2 más.") && !r.summary.contains("nas")
+    // One of any length leaves room for the rest.
+    assert std.text.char_count(app.unplaced_text([.At("Z:\\${"p".repeat(900)}")])) <= 105
+    // Two causes have no path, and the list is never counted as a folder.
+    let list = "no se pudo leer la lista de carpetas sincronizadas."
+    assert app.unplaced_text([]) == "" && app.unplaced_text([.SyncRoots]) == list
+    assert app.unplaced_text([.KnownFolder]) == "no se pudo saber dónde está una carpeta personal o sincronizada."
+    assert app.unplaced_text([.SyncRoots, .At("Z:\\c")]) == "no se pudo comprobar una carpeta personal o sincronizada: Z:\\c. ${list}"
 }
 
 test "skips stored by folder give back every path, reason and program" {

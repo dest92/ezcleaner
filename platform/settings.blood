@@ -40,11 +40,14 @@ pub shareable service Registry {
     fn announce(t: core.Tweak, now: Vec<Option<core.Value>>) -> core.See;
 }
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum Status {
     /// Off, or on without us.
     Off, Already,
+    /// On by us, and Windows still has our values.
     On,
+    /// On by us, and something in Windows changed since: this is there now. The user can undo.
+    Changed { now: Vec<Option<core.Value>> },
     /// A change was cut short. `recover` handles it.
     Open,
     /// Not finished and not retried alone. The user can undo.
@@ -97,11 +100,17 @@ pub fn tweak_status(t: core.Tweak) -> Status needs { Store, Registry, Machine } 
             .Hurt { r } => { mine(r, me)?; .Stuck }
             .Clean { r } => {
                 mine(r, me)?
-                match r.state { .Open => .Open, .On => .On, .Stuck => .Stuck, .Closed => untouched(t)? }
+                match r.state { .Open => .Open, .On => in_place(r)?, .Stuck => .Stuck, .Closed => untouched(t)? }
             }
             .Nothing => untouched(t)?,
         }
     } catch { why => .Skipped(why) }
+}
+
+/// The record says that we turned it on. Whether it still is, only Windows knows.
+priv fn in_place(r: Rec) -> Status needs { Registry } fails { Why } {
+    let now = live(r.tweak)?
+    if now == r.after { .On } else { .Changed(now) }
 }
 
 priv fn untouched(t: core.Tweak) -> Status needs { Registry } fails { Why } {

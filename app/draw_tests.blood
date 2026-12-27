@@ -57,15 +57,18 @@ priv fn showing(screen: app.Screen) -> app.Desk needs { std.sys.Clock, std.sys.R
     report.arrange(state.picked)
     let motion = app.Motion.resting(state)
     motion.enabled = false
-    let setup = app.Setup { is_read: true, now: [dword(1), .None, .None] }
+    let setup = app.Setup { now: [dword(1), .None, .None] }
     app.Desk { app: app.App { state, motion, report, setup }, proofs }
 }
+
+/// Every setting in the state `s`.
+priv fn each(s: platform.Status) -> [Option<platform.Status>; 4] { [.Some(s.clone()), .Some(s.clone()), .Some(s.clone()), .Some(s.clone())] }
 
 /// An answer of the worker that finds the settings as `states`.
 priv fn told(move end: app.End, states: [Option<platform.Status>; 4], locked: bool = false) -> app.Tuned {
     let all: Vec<platform.Status> = []
-    for s in states { if s is .Some(x) { all.push(x) } }
-    app.Tuned { end, states: all, is_locked: locked, recovered: [] }
+    for s in states { if s is .Some(x) { all.push(x.clone()) } }
+    app.Tuned { end, states: all, is_locked: locked, can_empty: app.is_refused(states), recovered: [] }
 }
 
 priv fn step(mut w: ui.Scene<app.Msg>, d: app.Desk) {

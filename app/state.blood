@@ -144,7 +144,9 @@ pub struct State {
     /// What the last scan found, by place in `CATEGORIES`.
     pub found: [app.Sum; 6] = [app.Sum {}; 6]
     /// What the worker last read of each setting, by place in `TWEAKS`.
-    pub tuned: [Option<platform.Status>; 4] = [.None; 4]
+    pub tuned: [Option<platform.Status>; 4] = [.None, .None, .None, .None]
+    /// Their file of records is refused as a whole, and the platform can empty it.
+    pub can_empty: bool = false
     /// What the worker does, or did last, to the settings.
     pub job: app.Job = .Look
     /// The worker owes an answer. Until it comes, no other work starts.
@@ -208,7 +210,7 @@ priv fn apply(mut s: app.State, msg: app.Msg, now_ns: u64) {
         .Flip(ix) => if s.screen is .Tune && ix < TWEAK_COUNT && s.job_of(ix) is .Some(job) { s.tune(job) }
         .AskKeep => if s.screen is .Settle { place, can_restore } { s.screen = .Keep { place, can_restore } }
         .AskForget => if s.screen is .Tune && !s.is_busy && !app.damaged(s.tuned).is_empty() { s.screen = .Forget }
-        .AskRenounce => if s.screen is .Tune && app.is_refused(s.tuned) { s.tune(.Ask) }
+        .AskRenounce => if s.screen is .Tune && s.can_empty { s.tune(.Ask) }
         .Back => back(mut s)
         .Rescan => if s.screen is .Done || s.screen is .Halt(_) { s.begin(.Scan { asks: false }) }
         .Cancel => if s.is_busy && (s.screen is .Scan { .. } || s.screen is .Work) { s.is_ending = true }

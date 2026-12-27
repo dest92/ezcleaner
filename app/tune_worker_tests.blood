@@ -135,3 +135,68 @@ test "the worker looks for a change cut short before anything else, once" {
         }
     }
 }
+
+test "a failure at any step of a change is told, and the row shows what is true after it" {
+    provide { Still, std.tasks.PoolTasks } {
+        for undoes in [false, true] {
+            for ix in 0..TWEAK_COUNT {
+                let ended = false
+                for k in 0..60u64 {
+                    let p = pc()
+                    provide { platform.Store.Pc(p.share()), platform.Registry.Pc(p.share()), platform.Machine.Pc(p.share()), platform.SettingsReset.Live, app.Tuner.Live } {
+                        let d = fresh_desk()
+                        do_(mut d, .Open(.Tune))
+                        if undoes { do_(mut d, .Flip(ix)) }
+                        std.sync.Shared.with_mutex(p, { mut s => s.ops = 0; s.fail_at = .Some(k) })
+                        do_(mut d, .Flip(ix))
+                        std.sync.Shared.with_mutex(p, { mut s => s.fail_at = .None })
+                        let note = d.app.setup.notes[ix].clone()
+                        let now = d.app.state.tuned[ix].clone()
+                        let wanted: platform.Status = if undoes { .Off } else { .On }
+                        do_(mut d, .Open(.Tune))
+                        if note.starts_with("no se completó") {
+                            assert now == d.app.state.tuned[ix] && now != .Some(wanted) && !note.contains("ya está en uso")
+                        } else {
+                            assert d.app.state.tuned[ix] == .Some(wanted.clone())
+                            if now == .Some(wanted) { ended = true }
+                        }
+                    }
+                    drop_pc(move p)
+                    if ended { break }
+                }
+                assert ended
+            }
+        }
+    }
+}
+
+test "a change cut short is put back at the start and told once, and a locked build only shows it" {
+    provide { Still, std.tasks.PoolTasks } {
+        for unlocked in [true, false] {
+            let p = pc()
+            let before = values_of(p)
+            provide { platform.Store.Pc(p.share()), platform.Registry.Pc(p.share()), platform.Machine.Pc(p.share()), platform.SettingsReset.Live, app.Tuner.Live } {
+                let _ = app.tuned(.On(.Dark), [])
+                std.sync.Shared.with_mutex(p, { mut s =>
+                    s.file = s.cut.clone()
+                    s.values[7] = .None
+                    s.unlocked = unlocked
+                })
+                let wrote = written(p)
+                let d = fresh_desk()
+                let recovered = app.Tuner.recover()
+                assert recovered.len() == 1 && (written(p) == wrote) == !unlocked
+                d.app.send(.Open(.Tune), d.now_ns)
+                hear(mut d, .Tuned(app.tuned(.Look, move recovered)))
+                if unlocked {
+                    assert d.app.state.tuned[2] == .Some(platform.Status.Off) && values_of(p) == before
+                    assert shows(d, ["un cambio había quedado a medias"])
+                } else {
+                    assert d.app.state.tuned[2] == .Some(platform.Status.Open)
+                    assert shows(d, ["un cambio quedó a medias"]) && d.app.setup.notes[2].contains("no cambia ajustes")
+                }
+            }
+            drop_pc(move p)
+        }
+    }
+}

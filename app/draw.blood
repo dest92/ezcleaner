@@ -137,7 +137,10 @@ priv fn clean(mut v: ui.View<app.Msg>, a: app.App) {
     // Only the large number counts. The button always names the amount it would delete.
     let moving = a.motion.value(TOTAL)
     let counted = if moving == app.in_mb(total) { app.amount_text(total) } else { app.size_text(std.f32.round(moving).to_u64() * 1_000_000) }
-    app.overview(mut v, a, counted, if total.files == 0 { SOFT } else { RED }, "para borrar.", "tus archivos personales no se tocan.", a.report.note(a.state.picked))
+    // What keeps everything takes the place of the promise, right under the number.
+    let cause = app.unplaced_text(a.report.preview.unplaced.view_of())
+    let lead = if cause.is_empty() { "para borrar." } else if total.files == 0 { "para borrar. se omite todo porque ${cause}" } else { "para borrar. ${cause}" }
+    app.overview(mut v, a, counted, if total.files == 0 { SOFT } else { RED }, lead, if cause.is_empty() { "tus archivos personales no se tocan." } else { "" }, a.report.note(a.state.picked))
     app.actions(mut v, a, a.tex.stamp_red, "borrar ${app.amount_text(total)}", total.files > 0 && !a.state.is_busy, .AskClean, "ver archivos", .ShowFiles)
 }
 
@@ -180,7 +183,7 @@ priv fn category(mut v: ui.View<app.Msg>, a: app.App, ix: u64, h: f32) {
     let size = app.amount_text(found)
     let why = if found.files == 0 { a.report.why_empty(ix) } else { "" }
     let label = if why.is_empty() { "${name}, ${size}" } else { "${name}, ${size}, ${why}" }
-    app.row_switch(mut v, a, "category-${ix}", h, label, picked, .Pick(ix), true) { mut v, lit =>
+    app.row_switch(mut v, a, "category-${ix}", h, label, if picked { .On } else { .Off }, .Pick(ix)) { mut v, lit =>
         let ink = if picked { app.blend(INK, INK_LIT, lit) } else { app.blend(SOFT, INK, lit) }
         app.tick_box(mut v, picked, if picked { a.motion.stamp_scale(TICK + ix) } else { 1.0 })
         v.row("name", app.fixed(a.fit.name_w(), 22.0)) { mut v => app.write(mut v, "text", name, ink) }

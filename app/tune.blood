@@ -34,7 +34,7 @@ pub fn State.is_asking(s: app.State) -> bool {
 pub fn State.job_of(s: app.State, place: u64) -> Option<app.Job> {
     match s.tuned[place] {
         .Some(.Off) => .Some(.On(place))
-        .Some(.On) | .Some(.Open) | .Some(.Stuck) => .Some(.Undo(place))
+        .Some(.On) | .Some(.Changed { .. }) | .Some(.Open) | .Some(.Stuck) => .Some(.Undo(place))
         _ => .None
     }
 }
@@ -56,7 +56,6 @@ pub fn State.tune(mut s: app.State, job: app.Job) {
 }
 
 pub struct Setup {
-    pub is_read: bool = false
     pub is_locked: bool = false
     /// What came of the last change of each setting, and of all of them.
     pub notes: Vec<str> = ["", "", "", ""]
@@ -92,7 +91,7 @@ pub fn damaged(states: [Option<platform.Status>; 4]) -> Vec<u64> {
     out
 }
 
-/// Whether the file of records may be refused as a whole. Only the platform knows, when asked.
+/// Whether the file of records could not be used. `State.can_empty` says if emptying it is a way out.
 pub fn is_refused(states: [Option<platform.Status>; 4]) -> bool {
     for s in states { if s == .Some(platform.Status.Skipped { why: .Record }) { return true } }
     false
@@ -100,11 +99,11 @@ pub fn is_refused(states: [Option<platform.Status>; 4]) -> bool {
 
 /// Takes the answer to the job of `s` and says what came of it. A question changes the screen.
 pub fn Setup.take(mut u: app.Setup, mut s: app.State, move news: app.Tuned) {
-    let before = s.tuned
-    for ix in 0..TWEAK_COUNT { s.tuned[ix] = if ix < news.states.len() { .Some(news.states[ix]) } else { .None } }
+    let before = s.tuned.clone()
+    for ix in 0..TWEAK_COUNT { s.tuned[ix] = if ix < news.states.len() { .Some(news.states[ix].clone()) } else { .None } }
+    s.can_empty = news.can_empty
     // A note is about the state it was written for.
     for ix in 0..TWEAK_COUNT { if s.tuned[ix] != before[ix] { u.notes[ix] = "" } }
-    u.is_read = true
     u.is_locked = news.is_locked
     for r in news.recovered {
         let (t, status) = r
@@ -146,7 +145,7 @@ priv fn can_restore(t: core.Tweak, now: Vec<Option<core.Value>>) -> bool {
     true
 }
 
-/// "sí", "no", or a mark when that is not known.
+/// "sí", "no", or a mark when it is neither or not known.
 pub fn state_word(s: Option<platform.Status>) -> str {
     match s {
         .Some(.On) | .Some(.Already) => "sí"
@@ -159,11 +158,14 @@ pub fn state_word(s: Option<platform.Status>) -> str {
 pub fn state_text(s: platform.Status) -> str {
     match s {
         .Off => ""
-        .Already => "ya estaba así: no lo cambió ezcleaner."
+        // Also after its record was forgotten: who changed it is not known.
+        .Already => "ya está así: no hay nada que cambiar."
         .On => "lo activó ezcleaner. tocalo para deshacer."
+        // The value now may be the one from before ezcleaner, and then undoing asks nothing.
+        .Changed { .. } => "lo activó ezcleaner, y ahora windows tiene otro valor. tocalo para deshacer."
         .Open => "un cambio quedó a medias. tocalo para deshacer."
-        // Also when only one of its two records is damaged.
-        .Stuck => "el último cambio quedó sin confirmar. tocalo para deshacer."
+        // Either of both: the platform does not tell which.
+        .Stuck => "tiene un cambio sin confirmar o una copia dañada de su registro. tocalo para deshacer."
         .Damaged => "su registro está dañado: puede haberse perdido el valor anterior."
         .Skipped { why } => "no se toca: ${app.why_text(why)}"
     }
@@ -175,7 +177,7 @@ pub fn why_text(why: platform.Why) -> str {
         .Elevated => "ezcleaner está abierto como administrador."
         .Policy => "lo decide una política de windows."
         .Contrast => "hay un tema de contraste activo."
-        .Missing => "este windows no tiene ese ajuste."
+        .Missing => "windows no tiene dónde guardar ese ajuste."
         .Unexpected => "tiene un valor que ezcleaner no conoce."
         .Unreadable => "windows no lo dejó leer."
         .Unwritable => "windows no lo dejó cambiar."
@@ -184,8 +186,8 @@ pub fn why_text(why: platform.Why) -> str {
         .AnotherUser => "su registro es de otro usuario de windows."
         .Already => "ya no hacía falta."
         .Unfinished => "antes hay que deshacer otro cambio."
-        .Changed => "otro programa lo cambió al mismo tiempo."
-        .Ticket => "la pregunta venció. empezá de nuevo."
+        .Changed => "cambió fuera de ezcleaner al mismo tiempo."
+        .Ticket => "esa pregunta ya no vale. empezá de nuevo."
     }
 }
 
@@ -210,7 +212,7 @@ priv fn recovered_text(s: platform.Status) -> str {
     match s {
         .Off | .Already => "un cambio había quedado a medias: volvió a como estaba antes. si no se ve, cerrá sesión."
         .Skipped { why } => "un cambio quedó a medias y sigue así: ${app.why_text(why)}"
-        .On | .Open | .Stuck | .Damaged => ""
+        .On | .Changed { .. } | .Open | .Stuck | .Damaged => ""
     }
 }
 

@@ -225,6 +225,25 @@ test "the known folders of this user agree and give a root" {
     }
 }
 
+@target(os: "windows")
+test "a name that opens but is not listed is refused, and one that is not there is missing" {
+    provide { std.sys.Host, Kernel32 } {
+        let t = std.r#test.TempDir.with_prefix("ezc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let local = home(t.path().replace("/", "\\"))?
+        provide { Volumes.Win, Disk.Win } {
+            let dir = Disk.open_root(local)?
+            defer Disk.close(dir)
+            // As with an 8.3 name, which not every volume makes (t0083).
+            for (name, unsafe_) in [("Temp::$$INDEX_ALLOCATION", true), ("TEMP~1", false)] {
+                let why: Option<Fault> = try { Disk.close(descend(dir, name)?); .None } catch { why => .Some(why) }
+                assert if unsafe_ { why is .Some(.Refused { why: .Unsafe }) } else { why is .Some(.Missing) }
+            }
+            Disk.close(descend(dir, "TEMP")?)
+        }
+    }
+}
+
 /// The real machine, with ticks that stand still like the scripted clock.
 layer Machine.Still: Machine needs { Machine } {
     fn ticks_ms() -> u64 { 0 }
@@ -258,6 +277,10 @@ test "processes and the pending list can be read" {
         assert Machine.running()?.len() > 1
         let _ = Machine.pending()?
         let _ = Machine.sync_roots()?
+        provide { std.sys.Host } {
+            let told = std.sys.Process.run(std.sys.Command.win_shell("cmd.exe", "%SystemRoot%\\System32\\whoami.exe /user /fo csv /nh"))?.stdout
+            assert told.contains("\"${sid_text(user_sid()?)}\"")
+        }
         assert Machine.lineage("C:\\Windows")?.len() == 2
     }
 }

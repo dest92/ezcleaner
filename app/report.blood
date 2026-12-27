@@ -182,7 +182,7 @@ priv fn Report.count(r: app.Report) -> app.Tally {
 
 priv fn Report.summarize(r: app.Report) -> str {
     if r.done is .Some(done) {
-        let text = app.tally_text(r.tally)
+        let text = app.joined(app.tally_text(r.tally), app.unplaced_text(done.unplaced.view_of()))
         return if done.stopped is .Some(why) { app.joined(text, app.stopped_text(why)) } else { text }
     }
     let all = r.total()

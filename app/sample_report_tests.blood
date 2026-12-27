@@ -116,5 +116,5 @@ priv const SAMPLE_TUNED: [Option<platform.Status>; 4] = [.Some(.On), .Some(.Off)
 
 /// The first screen after a scan that found the sample.
 priv fn sample_state() -> app.State {
-    app.State { screen: .Clean, is_busy: false, found: sample_report().found, tuned: SAMPLE_TUNED, ..app.State.new() }
+    app.State { screen: .Clean, is_busy: false, found: sample_report().found, tuned: SAMPLE_TUNED, can_empty: true, ..app.State.new() }
 }

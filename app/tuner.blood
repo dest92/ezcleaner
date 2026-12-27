@@ -32,6 +32,8 @@ pub struct Tuned {
     /// Read after the task, by place in `TWEAKS`.
     pub states: Vec<platform.Status>
     pub is_locked: bool
+    /// The file of records is refused as a whole, and the platform can empty it.
+    pub can_empty: bool = false
     /// What the start of the app did about changes cut short. Told once.
     pub recovered: Vec<(core.Tweak, platform.Status)>
 }
@@ -74,7 +76,19 @@ pub layer Tuner.Lost: app.Tuner needs { platform.Registry } {
 /// Carries out `task` and reads every setting again.
 pub fn tuned(move task: app.Task, move recovered: Vec<(core.Tweak, platform.Status)>) -> app.Tuned needs { app.Tuner } {
     let end = try { app.carry_out(move task)? } catch { why => app.End.Failed(why) }
-    app.Tuned { end, states: app.Tuner.states(), is_locked: app.Tuner.is_locked(), recovered }
+    let states = app.Tuner.states()
+    // Asking again would void the question that was just asked.
+    let can_empty = end is .Asked(_) || (states.contains(platform.Status.Skipped { why: .Record }) && app.can_ask())
+    app.Tuned { end, states, is_locked: app.Tuner.is_locked(), can_empty, recovered }
+}
+
+/// Only the platform knows whether the file can be emptied, and it answers with a question.
+priv fn can_ask() -> bool needs { app.Tuner } {
+    let refusal: Option<platform.Why> = try {
+        let _ = app.Tuner.question()?
+        .None
+    } catch { why => .Some(why) }
+    refusal is .None
 }
 
 priv fn carry_out(move task: app.Task) -> app.End needs { app.Tuner } fails { platform.Why } {

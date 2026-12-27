@@ -20,7 +20,7 @@ pub service Machine {
     fn running() -> Vec<str> fails { Unreadable };
     /// Every path Windows will change at the next restart.
     fn pending() -> Vec<Target> fails { Unreadable };
-    /// The registered cloud sync roots of every user. No registration is an empty list.
+    /// The registered cloud sync roots of this user. No registration is an empty list.
     fn sync_roots() -> Vec<str> fails { Unreadable };
     /// Identity of `dir`, links followed, then of each directory above it.
     fn lineage(dir: str) -> Vec<FileId> fails { Fault };

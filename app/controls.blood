@@ -132,12 +132,16 @@ pub fn link(mut v: ui.View<app.Msg>, a: app.App, key: str, text: str, label: str
 /// Id of `link` `key` inside the scope being drawn.
 pub fn link_id(v: ui.View<app.Msg>, key: str) -> ui.Id { v.scope_id().child(key).child("action") }
 
-/// A row that is one switch, `h` tall, or only text when it is not `enabled`. `face` draws it and gets how lit it is.
-pub fn row_switch(mut v: ui.View<app.Msg>, a: app.App, key: str, h: f32, label: str, checked: bool, msg: app.Msg, enabled: bool, face: |mut ui.View<app.Msg>, f32| -> ()) {
+/// What a row does: a switch that is on or off, or only text.
+@derive(Copy, Eq, Show)
+pub enum Turn { On, Off, Fixed }
+
+/// A row that is one switch, `h` tall. `face` draws it and gets how lit it is.
+pub fn row_switch(mut v: ui.View<app.Msg>, a: app.App, key: str, h: f32, label: str, turn: app.Turn, msg: app.Msg, face: |mut ui.View<app.Msg>, f32| -> ()) {
     v.stack(key, ui.Box { h: .Fixed { pt: h } }) { mut v =>
         let lit = a.motion.lit(action_id(v))
-        app.action(mut v, label, enabled, msg)
-        if enabled { v.describe_switch(checked) }
+        app.action(mut v, label, !(turn is .Fixed), msg)
+        if !(turn is .Fixed) { v.describe_switch(turn is .On) }
         v.row("face", ui.Box { h: .Fill, gap: 14.0, align: .Center, style: app.ring(mut v) }) { mut v =>
             v.decorative()
             face(mut v, lit)

@@ -1,0 +1,80 @@
+/// t0086 (contract S13): a setting we turned on is On only while Windows still has our values.
+/// Looking decides it with one read of each value, and writes nothing.
+namespace regressions.settings
+
+/// What a value may be instead of ours: the usual ones, absent, and one of a type nobody knows.
+priv fn others(t: core.Tweak) -> Vec<Option<core.Value>> {
+    let odd: Option<core.Value> = .Some(core.Value { kind: 3, data: [7] })
+    match t {
+        .Extensions | .Dark => [dword(1), .None, odd],
+        .Hidden => [dword(0), dword(2), .None, odd],
+        .Mouse => [text("1"), text("10"), .None, odd],
+    }
+}
+
+/// The state, which must cost one read of each value and no write to Windows or to the record.
+priv fn looked(p: Pc, t: core.Tweak) -> platform.Status {
+    let (reads, records) = ops(p)
+    let n = writes(p)
+    let s = state(p, t)
+    let (now, after) = ops(p)
+    assert now == reads + t.spots().len() && after == records && writes(p) == n
+    s
+}
+
+test "t0086 one value changed in Windows is told, with what is there now" {
+    for t in core.every_tweak() {
+        for before in earlier(t) {
+            for spot in 0..t.spots().len() {
+                for v in others(t) {
+                    let p = pc(desk(t, before), regressions.journal.Disk {})
+                    defer away(move p)
+                    assert turn(p, t) is .None && looked(p, t) == .On
+                    set(p, t, spot, v)
+                    let now = values(p, t)
+                    assert looked(p, t) == .Changed(now.clone()) && start(p).is_empty() && values(p, t) == now
+                    // Ours again, whoever did it.
+                    set(p, t, spot, on(t)[spot].clone())
+                    assert looked(p, t) == .On
+                }
+            }
+        }
+    }
+}
+
+test "t0086 turned off in Windows, all of it, is told and undone without a question" {
+    for t in core.every_tweak() {
+        for before in earlier(t) {
+            let p = pc(desk(t, before), regressions.journal.Disk {})
+            defer away(move p)
+            assert turn(p, t) is .None
+            for i in 0..before.len() { set(p, t, i, before[i].clone()) }
+            assert looked(p, t) == .Changed(before.clone())
+            assert back(p, t, .None) is .Restored && values(p, t) == before && state(p, t) == .Off
+        }
+    }
+}
+
+test "t0086 what cannot be read or is not ours to decide gives its reason" {
+    for t in core.every_tweak() {
+        for touched in [false, true] {
+            let p = pc(desk(t, earlier(t)[0]), regressions.journal.Disk {})
+            defer away(move p)
+            assert turn(p, t) is .None
+            if touched { set(p, t, 0, others(t)[0].clone()) }
+            for k in 0..t.spots().len() {
+                fail_next(p, .Some(k))
+                assert state(p, t) == .Skipped(.Unreadable)
+            }
+            fail_next(p, .None)
+            std.sync.Shared.with_mutex(p.desk, { mut s => s.missing = true })
+            assert state(p, t) == .Skipped(.Missing)
+            std.sync.Shared.with_mutex(p.desk, { mut s => s.missing = false; s.managed = .Some(.Policy) })
+            assert state(p, t) == .Skipped(.Policy)
+            std.sync.Shared.with_mutex(p.desk, { mut s => s.managed = .None; s.elevated = true })
+            assert state(p, t) == .Skipped(.Elevated)
+            std.sync.Shared.with_mutex(p.desk, { mut s => s.elevated = false })
+            assert (state(p, t) is .On) != touched
+        }
+    }
+}

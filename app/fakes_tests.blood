@@ -47,7 +47,9 @@ priv layer platform.Machine.One: platform.Machine {
     fn running() -> Vec<str> fails { platform.Unreadable } { [] }
     fn pending() -> Vec<platform.Target> fails { platform.Unreadable } { [] }
     fn sync_roots() -> Vec<str> fails { platform.Unreadable } { [] }
-    fn lineage(_dir: str) -> Vec<platform.FileId> fails { platform.Fault } { fail platform.Fault.Missing }
+    fn lineage(dir: str) -> Vec<platform.FileId> fails { platform.Fault } {
+        if dir.ends_with(":\\") { [platform.FileId { volume: 9, high: 0, low: 5 }] } else { fail platform.Fault.Missing }
+    }
     fn ticks_ms() -> u64 { 1_000 }
     fn elevated() -> bool fails { platform.Unreadable } { false }
 }

@@ -7,13 +7,13 @@ priv layer std.sys.Clock.Later: std.sys.Clock needs { std.sys.Clock } {
     ..
 }
 
-/// `LocalAppData` inside a TempDir, and everything personal nowhere.
+/// `LocalAppData` inside a TempDir, and everything personal in a folder that is not there yet.
 priv layer platform.Folders.Temp(home: str): platform.Folders needs { platform.Folders } {
     fn known(f: platform.Folder, _fallback: bool) -> str fails { platform.NoFolder } {
         match f {
             .Local => "${home}\\AppData\\Local"
             .Roaming => "${home}\\AppData\\Roaming"
-            .Documents | .Desktop | .Pictures | .Music | .Videos | .Downloads | .OneDrive => "Z:\\Mine"
+            .Documents | .Desktop | .Pictures | .Music | .Videos | .Downloads | .OneDrive => "${home}\\Mine"
         }
     }
     fn profile() -> str fails { platform.NoFolder } { home.clone() }

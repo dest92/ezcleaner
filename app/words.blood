@@ -55,7 +55,7 @@ pub fn reason_text(reason: core.Reason, close: Option<core.Owner>) -> str {
         }
         .Changed => "cambió desde el análisis."
         .Clock => "la fecha del archivo no es confiable."
-        .Personal => "puede ser carpeta personal o sincronizada."
+        .Personal => "puede tocar algo personal o sincronizado."
         .Denied => "sin permiso o de solo lectura."
         .Io => "windows no pudo leerlo o borrarlo."
     }
@@ -72,7 +72,7 @@ pub fn kept_text(count: u64, reason: core.Reason) -> str {
         .Active => "${count} con su programa quizás abierto."
         .Changed => if one { "1 cambió desde el análisis." } else { "${count} cambiaron desde el análisis." }
         .Clock => "${count} con fecha dudosa."
-        .Personal => "${count} en carpetas que pueden ser personales o sincronizadas."
+        .Personal => if one { "1 que puede tocar algo personal o sincronizado." } else { "${count} que pueden tocar algo personal o sincronizado." }
         .Denied => "${count} sin permiso o de solo lectura."
         .Io => "${count} que windows no pudo leer o borrar."
     }
@@ -123,6 +123,22 @@ pub fn past_text(past: platform.Past) -> str {
         "en la limpieza anterior quedaron ${past.unknown} archivos sin confirmar: no se sabe si se borraron."
     }
     app.joined(files, if past.gap { PAST_GAP } else { "" })
+}
+
+/// What keeps things from being cleaned, because it is not known where every personal folder is.
+pub fn unplaced_text(all: [platform.Unplaced]) -> str {
+    let paths: Vec<str> = []
+    let other = ""
+    for u in all {
+        match u {
+            .At { path } => paths.push(path.clone())
+            .SyncRoots => other = app.joined(other, "no se pudo leer la lista de carpetas sincronizadas.")
+            .KnownFolder => other = app.joined(other, "no se pudo saber dónde está una carpeta personal o sincronizada.")
+        }
+    }
+    if paths.is_empty() { return other }
+    let more = if paths.len() == 1 { "" } else { " y ${paths.len() - 1} más" }
+    app.joined("no se pudo comprobar una carpeta personal o sincronizada: ${app.shorten(app.visible(paths[0]), 40)}${more}.", other)
 }
 
 pub const PAST_GAP: str = "el registro de limpiezas está incompleto: si falta alguna, no se sabe qué borró."

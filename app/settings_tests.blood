@@ -3,12 +3,12 @@ namespace app
 
 priv const WHYS: [platform.Why; 15] = [.Locked, .Elevated, .Policy, .Contrast, .Missing, .Unexpected, .Unreadable, .Unwritable,
     .Record, .Damaged, .AnotherUser, .Already, .Unfinished, .Changed, .Ticket]
-priv const STATES: [platform.Status; 6] = [.Off, .Already, .On, .Open, .Stuck, .Damaged]
+priv fn all_states() -> Vec<platform.Status> { [.Off, .Already, .On, .Changed([dword(1)]), .Open, .Stuck, .Damaged] }
 
 /// The tab with every row in `state`, and a long note under each.
 priv fn tab_with(state: platform.Status, note: str) -> Desk needs { std.sys.Clock, std.sys.Random } {
     let d = waiting(.Tune)
-    d.app.state.tuned = [.Some(state); 4]
+    d.app.state.tuned = each(state)
     d.app.setup.is_locked = true
     for ix in 0..TWEAK_COUNT { d.app.setup.notes[ix] = note.clone() }
     d
@@ -37,11 +37,12 @@ priv fn stops_with(state: platform.Status) -> u64 needs { std.sys.Clock, std.sys
 test "every state and every reason has its own words, whole at every size" {
     provide { Still } {
         let seen: Vec<str> = []
-        for s in STATES {
+        for s in all_states() {
             let d = tab_with(s, app.failed_text(.Record))
             let text = app.state_text(s)
             assert text.is_empty() == (s is .Off) && !seen.contains(text) && fits(mut d)
-            assert (app.state_word(.Some(s)) == "sí") == (s is .On || s is .Already) && (app.state_word(.Some(s)) == "no") == (s is .Off)
+            let word = app.state_word(.Some(s.clone()))
+            assert (word == "sí") == (s is .On || s is .Already) && (word == "no") == (s is .Off)
             seen.push(text)
         }
         for why in WHYS {
@@ -64,8 +65,7 @@ test "the tab names no startup entry and says when nothing was read yet" {
         let d = tab_with(.Off, "")
         assert !words(d).contains("SE ABREN") && !words(d).contains("inicio") && !words(d).contains("discord")
         assert shows(d, ["AJUSTES", "mostrar extensiones de archivo", "mostrar archivos ocultos", "modo oscuro", "mouse sin aceleración"])
-        d.app.state.tuned = [.None; 4]
-        d.app.setup.is_read = false
+        d.app.state.tuned = [.None, .None, .None, .None]
         assert shows(d, ["leyendo."]) && tab_stops_of(mut d) == TAB_COUNT
     }
 }
@@ -83,13 +83,49 @@ priv fn tab_stops_of(mut d: Desk) -> u64 {
 
 test "only what the worker can change is a control" {
     provide { Still } {
-        for s in STATES {
-            let changes = s is .Off || s is .On || s is .Open || s is .Stuck
+        for s in all_states() {
+            let changes = s is .Off || s is .On || s is .Changed { .. } || s is .Open || s is .Stuck
             let offers: u64 = if s is .Damaged { 1 } else { 0 }
             assert stops_with(s) == TAB_COUNT + offers + if changes { TWEAK_COUNT } else { 0 }
         }
         assert stops_with(.Skipped { why: .Policy }) == TAB_COUNT
         assert stops_with(.Skipped { why: .Record }) == TAB_COUNT + 1
+        let d = tab_with(.Skipped { why: .Record }, "")
+        d.app.state.can_empty = false
+        assert tab_stops_of(mut d) == TAB_COUNT
+    }
+}
+
+test "a screen reader hears whether a switch is on" {
+    provide { Still } {
+        for is_on in [true, false] {
+            let d = tab_with(if is_on { .On } else { .Off }, "")
+            let w = opened(d)
+            let said = w.a11y.speak(app.rest_id(.Tune).child("all").child("setting-1").child("action"))
+            assert said.contains(", switch") && said.ends_with(", checked") == is_on
+        }
+        let d = waiting(.Clean)
+        let w = opened(d)
+        for ix in 0..CATEGORY_COUNT {
+            let said = w.a11y.speak(app.rest_id(.Clean).child("all").child("category-${ix}").child("action"))
+            assert said.contains(", switch") && said.ends_with(", checked") == d.app.state.picked[ix]
+        }
+    }
+}
+
+test "only the damaged settings are ordered to be forgotten, and the others get no note" {
+    provide { Still } {
+        let d = waiting(.Tune)
+        let states: [Option<platform.Status>; 4] = [.Some(.Damaged), .Some(.Off), .Some(.Damaged), .Some(.On)]
+        d.app.state.tuned = states
+        d.app.send(.AskForget, d.now_ns)
+        d.now_ns += 5_000 * MS
+        d.app.send(.Wake, d.now_ns)
+        d.app.send(.Accept, d.now_ns)
+        assert d.app.orders.len() == 1 && d.app.orders[0] is .Tune(.Forget(all)) && all == [core.Tweak.Extensions, .Dark]
+        hear(mut d, .Tuned(told(.Forgot([(.Dark, .Record)]), [.Some(.Off), .Some(.Off), .Some(.Damaged), .Some(.On)])))
+        let notes = d.app.setup.notes.clone()
+        assert notes[0].contains("se olvidó") && notes[2] == app.failed_text(.Record) && notes[1] == "" && notes[3] == ""
     }
 }
 
@@ -139,10 +175,10 @@ test "reading the settings keeps nobody on their tab, and changing one does unti
         assert d.app.state.screen is .Clean && d.app.state.is_busy
         d.app.send(.AskClean, d.now_ns)
         assert d.app.state.screen is .Clean && d.app.orders.len() == 1
-        hear(mut d, .Tuned(told(.Looked, [.Some(.Off); 4])))
+        hear(mut d, .Tuned(told(.Looked, each(.Off))))
         assert d.app.state.screen is .Clean && !d.app.state.is_busy
         d.app.send(.Open(.Tune), d.now_ns)
-        hear(mut d, .Tuned(told(.Looked, [.Some(.Off); 4])))
+        hear(mut d, .Tuned(told(.Looked, each(.Off))))
         d.app.send(.Flip(0), d.now_ns)
         d.app.send(.Open(.Clean), d.now_ns)
         assert d.app.state.screen is .Tune && d.app.orders.len() == 1

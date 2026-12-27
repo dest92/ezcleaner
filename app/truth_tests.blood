@@ -113,6 +113,35 @@ test "no note is cut, and what does not fit is reached by scrolling" {
     }
 }
 
+test "what keeps everything is told whole, right under the number, and blames no category" {
+    provide { Still } {
+        let path = "\\\\nas\\papeles"
+        let cause = "no se pudo comprobar una carpeta personal o sincronizada: ${path}. no se pudo leer la lista de carpetas sincronizadas."
+        let first = waiting(.Scan { asks: false })
+        let skipped: Vec<platform.Skip> = [platform.Skip { category: c, path: .None, reason: .Personal, close: .None } for c in CATEGORIES]
+        hear(mut first, .Scanned(platform.Preview { unplaced: [.At(path.clone()), .SyncRoots], ..preview([], move skipped) }))
+        assert first.app.state.screen is .Clean && first.app.report.note(ALL) == "" && shows(first, ["0 bytes", path.clone()])
+        let all = words(first)
+        assert !all.contains("tus archivos personales") && !all.contains("es normal") && !all.contains("carpeta personal o sincronizada.")
+        assert is_whole(mut first, "para borrar. se omite todo porque ${cause}")
+        first.app.send(.ShowFiles, first.now_ns)
+        assert shows(first, ["puede tocar algo personal o sincronizado."])
+        // Kept from an earlier scan there may be something to clean, and then not all is skipped.
+        let some = waiting(.Clean)
+        some.app.report.preview.unplaced = [.KnownFolder]
+        assert is_whole(mut some, "para borrar. no se pudo saber dónde está una carpeta personal o sincronizada.") && !words(some).contains("se omite todo")
+        let last = waiting(.Work)
+        last.app.report.is_locked = false
+        let outcomes: Vec<platform.Outcome> = []
+        for _ in last.app.report.preview.rows { outcomes.push(.Skipped { reason: .Personal }) }
+        hear(mut last, .Cleaned(platform.Done { outcomes, stopped: .None, unplaced: [.At(path.clone()), .SyncRoots] }))
+        assert shows(last, ["0 bytes", "no se borró nada.", path.clone()]) && is_whole(mut last, cause)
+        let told = words(last)
+        assert (told.find("no se pudo comprobar") ?? 9_999) < (told.find("quedaron como estaban") ?? 0)
+        assert !words(waiting(.Done)).contains("no se pudo") && !words(waiting(.Clean)).contains("no se pudo")
+    }
+}
+
 test "a word longer than its line is cut and nothing of it is lost" {
     let lines = app.wrapped("uno ${"x".repeat(25)} dos", 10)
     assert std.text.join(lines, "").replace(" ", "") == "uno${"x".repeat(25)}dos"

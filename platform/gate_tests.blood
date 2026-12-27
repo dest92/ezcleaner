@@ -107,6 +107,9 @@ test "gate: foreign functions are declared in one file and handles only list" {
         let sync = std.sys.Fs.read_text("platform/syncroots.blood")?.replace("\r\n", "\n")
         assert sync.contains("const KEY_ACCESS: u32 = 0x2_0119\n")
         assert sync.contains("open_key(LOCAL_MACHINE, wide.view_of(), 0, KEY_ACCESS, mut key)")
+        // Whose values count: the SID of this process or a doubt, for every value.
+        assert sync.contains("let me = sid_text(try { user_sid()? } catch { _ => fail Unreadable {} })\n")
+        assert sync.contains("if user_tree(whose, me, ") && !sync.contains("out.push(tree_path(")
         let ids = std.sys.Fs.read_text("platform/machine_win.blood")?.replace("\r\n", "\n")
         for line in ["const ID_ACCESS: u32 = 0x80\n", "const ID_FLAGS: u32 = 0x0210_0000\n",
             "create_file(wide.view_of(), ID_ACCESS, SHARE_ALL, 0, OPEN_EXISTING, ID_FLAGS, 0)"] {
@@ -132,6 +135,8 @@ test "gate: only one file can write, only our two files, and they are never shar
         for line in ["Kept { what: 0, name: \"journal\", bytes: JOURNAL_BYTES }\n",
             "Kept { what: 2, name: \"settings\", bytes: SETTINGS_BYTES }\n"] { assert store.contains(line) }
         assert store.split("Kept {").len() == 4
+        // Without a file there is no handle to flush.
+        assert store.contains("        if h == 0 { fail Lost {} }\n        sync(h)?\n")
         // The folder in LocalAppData, one of the files in that folder, and one write.
         for call in ["JournalApi.open_in(parent, 1, if how == EXISTING { EXISTING } else { EITHER })", "JournalApi.open_in(folder, file.what, how)", "JournalApi.write("] {
             assert store.split(call).len() == 2

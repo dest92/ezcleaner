@@ -79,10 +79,17 @@ pub layer Disk.Win: Disk needs { Kernel32, Volumes } {
     fn close(dir: Dir) { close_handle(dir.handle) }
 }
 
-/// The child of `parent` called `part`.
+/// The child of `parent` called `part`. One that opens but is listed under another name, as with
+/// an 8.3 name, is there and refused.
 priv fn descend(parent: Dir, part: str) -> Dir needs { Kernel32 } fails { Fault } {
     let entries = read_entries(parent.handle)?
-    let at = listed(entries, part)?
+    let at = try { listed(entries, part)? } catch {
+        Fault.Missing => {
+            close_handle(open_at(parent.handle, part, false)?)
+            fail Fault.Refused(.Unsafe)
+        }
+        why => fail why,
+    }
     open_listed(parent, entries[at])?
 }
 

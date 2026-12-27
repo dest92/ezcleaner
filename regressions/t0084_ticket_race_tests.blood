@@ -1,0 +1,34 @@
+/// t0084 (contract S14, W11): two threads with the same ticket at the same moment. One cleans, and
+/// the other is refused, whoever is first.
+namespace regressions.t0084
+
+/// Waits until both are here, then asks.
+priv fn race(t: platform.Ticket, ready: std.sync.Atomic<u64>) -> Option<platform.Stop> needs { platform.Cleaner } {
+    let _ = ready.fetch_add(1, .AcqRel)
+    while ready.load(.Acquire) < 2 { () }
+    regressions.cleaner.refusal(t)
+}
+
+test "t0084 of two threads with one ticket exactly one cleans" {
+    let w = regressions.cleaner.world(regressions.cleaner.World {})
+    defer regressions.cleaner.release(move w)
+    provide { std.tasks.PoolTasks, platform.Machine.Hand(w.share()), std.sys.Clock.Hand(w.share()), std.sys.Random.Count(w.share()),
+        platform.Disk.Hand(w.share()), platform.Folders.Script, platform.Engine.Spy(w.share()), platform.Cleaner.Live } {
+        // Without a second thread this would wait for ever, or prove nothing.
+        assert std.tasks.Tasks.width() >= 2
+        for round in 0..200u64 {
+            let t = platform.Cleaner.scan([.Temp], { _p => true })?.ticket.get()?
+            let ready = std.sync.Atomic.new(0u64)
+            let (a, b) = scope {
+                let other = fork { race(t, ready) }
+                let mine = race(t, ready)
+                (other.join_ok(), mine)
+            }
+            assert (a is .None) != (b is .None)
+            for end in [a, b] { assert end is .None || end == .Some(.Ticket) || end == .Some(.Running) }
+            // Two rows a round: never a third, whatever the loser met.
+            assert regressions.cleaner.ran(w).len() == 2 * (round + 1)
+            assert regressions.cleaner.refusal(t) == .Some(.Ticket)
+        }
+    }
+}
