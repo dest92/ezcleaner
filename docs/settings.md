@@ -27,10 +27,11 @@ All under `HKCU`. The table is `core/tweak.blood`; nothing outside it can be wri
 | --- | --- | --- | --- |
 | none, `Closed` | Nothing of ours is in place | nothing | turn it on |
 | `Open` | A change or an undo was cut short | `recover` puts the earlier values back, once | undo |
-| `On` | All values written, read back and flushed | nothing | undo |
+| `On` | All values were written, read back and flushed | nothing | undo |
 | `Stuck` | Putting back failed, or a slot is damaged | reported, never tried alone | undo |
 | `Damaged` | No record can be used, so an earlier value may be lost | reported | `forget_setting` |
 
+- **On or changed:** the record alone never says On. Each look reads the values once: all ours is `On`, anything else is `Changed` with what is there now, and a value that cannot be read, or a policy, gives its reason. Looking writes nothing, and undo asks as below.
 - **Turn on:** checks, read, `Open`, then write and read back each value, [`RegFlushKey`](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey), `On`. Any failure puts the values back in reverse order.
 - **Undo:** `Open`, put back in reverse order, read back, flush, `Closed`. A value that is neither ours nor the earlier one changes nothing: the user is asked whether to restore it or keep it, and the answer holds only for the values shown.
 - **Damaged:** the setting cannot be changed or undone until the user confirms `forget_setting`, which empties its two slots and leaves Windows and the other settings as they are. A short file is judged as a whole, one of full size setting by setting: there, a setting with two sound unused records counts as never changed. So `forget_setting` in a short file first turns all of it to zeros, as the reset below does, and the others stay `Damaged`. A file that is longer is refused.
