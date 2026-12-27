@@ -133,19 +133,26 @@ test "gate: only one file can write, only our two files, and they are never shar
             "Kept { what: 2, name: \"settings\", bytes: SETTINGS_BYTES }\n"] { assert store.contains(line) }
         assert store.split("Kept {").len() == 4
         // The folder in LocalAppData, one of the files in that folder, and one write.
-        for call in ["JournalApi.open_in(parent, 1)", "JournalApi.open_in(folder, file.what)", "JournalApi.write("] {
+        for call in ["JournalApi.open_in(parent, 1, if how == EXISTING { EXISTING } else { EITHER })", "JournalApi.open_in(folder, file.what, how)", "JournalApi.write("] {
             assert store.split(call).len() == 2
         }
         assert store.split("JournalApi.open_in(").len() == 3
+        // FILE_OPEN, FILE_CREATE and FILE_OPEN_IF. The journal is opened or made, the settings are
+        // only opened, and made by the first write.
+        for line in ["const EXISTING: i32 = 1\n", "const NEW: i32 = 2\n", "const EITHER: i32 = 3\n", "hold(local, JOURNAL_FILE)?\n",
+            "hold_with(local, file, EITHER, {", "hold_with(local, SETTINGS_FILE, EXISTING, {", "hold_with(local, SETTINGS_FILE, NEW, {"] {
+            assert store.split(line).len() == 2
+        }
+        assert store.split(" hold_with(").len() + store.split("(hold_with(").len() == 6
         let c = std.sys.Fs.read_text("platform/native/journal.c")?.replace("\r\n", "\n")
         assert c.split("NtCreateFile(").len() == 2 && c.split("access = ").len() == 3 && c.split("share = ").len() == 3
         for line in ["ACCESS_MASK access = GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE;\n", "ULONG share = 0;\n",
             "access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;\n",
             "share = FILE_SHARE_READ | FILE_SHARE_WRITE;\n", "options |= FILE_NON_DIRECTORY_FILE | FILE_OPEN_NO_RECALL;\n",
             "ULONG options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;\n",
-            "what < 0 || what > 2)\n", "    if (what == 1) {\n",
+            "what < 0 || what > 2 || how < FILE_OPEN || how > FILE_OPEN_IF)\n", "    if (what == 1) {\n",
             "what == 1 ? L\"ezcleaner\" : what == 2 ? L\"settings\" : L\"journal\");\n", "(HANDLE)(intptr_t)parent, NULL);\n",
-            "FILE_ATTRIBUTE_NORMAL, share, FILE_OPEN_IF,\n"] { assert c.contains(line) }
+            "FILE_ATTRIBUTE_NORMAL, share, (ULONG)how,\n"] { assert c.contains(line) }
         for bad in ["| DELETE", "= DELETE", "FILE_DELETE", "FILE_SHARE_DELETE", "FILE_OVERWRITE", "FILE_SUPERSEDE",
             "MAXIMUM_ALLOWED", "WRITE_DAC", "WRITE_OWNER", "NtSet", "NtDelete", "NtWrite", "DeleteFile", "MoveFile",
             "SetFile", "RemoveDirectory", "LoadLibrary", "GetProcAddress"] { assert !c.contains(bad) }
