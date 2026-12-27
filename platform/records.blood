@@ -139,6 +139,7 @@ priv fn reserve() needs { Store } fails { Why } {
 /// the new size, cannot bring one of its records back.
 priv fn blank() needs { Store } fails { Why } {
     let size = load_records()?.len()
+    if size > SETTINGS_BYTES { fail Why.Record }
     if size == SETTINGS_BYTES { return }
     keep_bytes(0, Vec.filled<u8>(size, 0).view_of())?
     keep_bytes(size, Vec.filled<u8>(SETTINGS_BYTES - size, 0).view_of())?

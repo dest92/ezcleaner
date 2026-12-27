@@ -109,3 +109,50 @@ test "t0081 path 2: a reset cut at any set of its sectors, and then one setting 
     }
     assert landed > 0
 }
+
+/// Another program makes the file too long right before the load with number `at`.
+priv layer platform.Store.Grown(at: u64, move w: std.sync.Shared<std.sync.Mutex<regressions.cleaner.World>>,
+    move d: std.sync.Shared<std.sync.Mutex<regressions.journal.Disk>>): platform.Store needs { platform.Store } {
+    defer regressions.cleaner.release(move w)
+    defer regressions.journal.release(move d)
+    fn load() -> Vec<u8> fails { platform.Lost } {
+        let n = std.sync.Shared.with_mutex(w, { mut s => s.resets += 1; s.resets })
+        if n == at { std.sync.Shared.with_mutex(d, { mut s => while s.safe.len() < 4_097 { s.safe.push(5) } }) }
+        platform.Store.load()?
+    }
+    ..
+}
+
+test "t0081 review 0049 F1: a file that grows too long between two looks is left as it is" {
+    let p = pc(desk(.Extensions, on(.Extensions)), regressions.journal.Disk {})
+    defer away(move p)
+    // Giving up loads twice. The reset loads for the question, for the answer and to write.
+    for (resetting, at) in [(false, 1u64), (false, 2), (true, 1), (true, 2), (true, 3)] {
+        let q = with_file(p, Vec.filled<u8>(700, if resetting { 7 } else { 0 }))
+        defer away(move q)
+        let w = regressions.cleaner.world(regressions.cleaner.World {})
+        defer regressions.cleaner.release(move w)
+        provide {
+            platform.Store.Memory(q.disk.share())
+            platform.Registry.Desk(q.desk.share(), q.disk.share())
+            platform.Machine.Desk(q.desk.share())
+            std.sys.Random.Count(w.share())
+        } {
+            provide { platform.Store.Grown(at, w.share(), q.disk.share()) } {
+                provide { platform.SettingsReset.Live } {
+                    let why: Option<platform.Why> = try {
+                        if resetting { platform.SettingsReset.reset(platform.SettingsReset.damaged()?)? }
+                        else { platform.forget_setting(.Dark)? }
+                        .None
+                    } catch { x => .Some(x) }
+                    assert why == .Some(.Record)
+                }
+            }
+        }
+        // It grew at the last look, so nothing came after it. No write was even tried.
+        assert std.sync.Shared.with_mutex(w, { mut s => s.resets }) == at
+        let raw = file(q)
+        assert raw.len() == 4_097 && raw[0] == (if resetting { 7 } else { 0 }) && raw[4_096] == 5
+        assert std.sync.Shared.with_mutex(q.disk, { mut s => s.ops }) == 0 && writes(q) == 0
+    }
+}
